@@ -1242,3 +1242,51 @@ fn aborting_the_merge_takes_a_second_press() {
         "abort must leave a clean tree:\n{status}"
     );
 }
+
+// ---- key reference -----------------------------------------------------
+
+#[test]
+fn the_key_reference_lists_what_works_here() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("?"));
+    assert!(frame.contains("keys"), "{frame}");
+    assert!(frame.contains("CHANGES"), "{frame}");
+    assert!(frame.contains("EVERYWHERE"), "{frame}");
+    assert!(frame.contains("stage or unstage"), "{frame}");
+    assert_snapshot("help.txt", &frame);
+}
+
+#[test]
+fn the_key_reference_follows_the_place() {
+    let fixture = busy_repo();
+    let history = render(&fixture.root, Some("2,?"));
+    assert!(history.contains("HISTORY"), "{history}");
+    assert!(
+        !history.contains("CHANGES"),
+        "the reference must not list another place's keys:\n{history}"
+    );
+
+    let merge = render(&fixture.root, Some("5,?"));
+    assert!(merge.contains("CONFLICT RESOLVER"), "{merge}");
+}
+
+#[test]
+fn a_second_press_closes_the_reference() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("?,?"));
+    assert!(
+        !frame.contains("EVERYWHERE"),
+        "help should be closed:\n{frame}"
+    );
+    assert!(frame.contains("Staged (3)"), "{frame}");
+}
+
+#[test]
+fn f1_opens_the_reference_even_while_typing_a_commit() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("c,f1"));
+    assert!(frame.contains("keys"), "{frame}");
+    // `?` is text in a message, so it must stay in the subject line.
+    let typed = render(&fixture.root, Some("c,?"));
+    assert!(!typed.contains("EVERYWHERE"), "{typed}");
+}

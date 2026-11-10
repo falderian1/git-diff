@@ -1,0 +1,33 @@
+# Maintainer: git-diff contributors
+# Binary package: installs the static musl build from the GitHub release, so no
+# Rust toolchain is ever installed on the user's machine. This is the package to
+# recommend first; `git-diff` builds from source and needs `rust` temporarily.
+
+pkgname=git-diff-bin
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='VS Code style Git SCM in the terminal (prebuilt static binary)'
+arch=('x86_64')
+url='https://github.com/ranxianglei/git-diff'
+license=('MIT')
+depends=('git')
+provides=('git-diff')
+conflicts=('git-diff')
+options=('!strip' '!debug')
+
+_asset="git-diff-$pkgver-x86_64-unknown-linux-musl"
+
+source=("$url/releases/download/v$pkgver/$_asset.tar.gz"
+        "$url/releases/download/v$pkgver/$_asset.tar.gz.sha256")
+# Both sums are the release's own; fill them in from the release page before
+# publishing (`sha256sum` of each downloaded file), so `makepkg` verifies that
+# the binary the user gets is the binary CI built.
+sha256sums=('SKIP' 'SKIP')
+
+package() {
+  # The archive holds `git-diff`, `git-diff.1` and `LICENSE` at its root.
+  cd "$srcdir"
+  install -Dm755 git-diff "$pkgdir/usr/bin/git-diff"
+  install -Dm644 git-diff.1 "$pkgdir/usr/share/man/man1/git-diff.1"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

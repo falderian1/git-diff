@@ -225,6 +225,10 @@ pub enum Overlay {
     Prompt(Prompt),
     Reset(ResetMenu),
     Scope(ScopeMenu),
+    /// The key reference, with how far it has been scrolled.
+    Help {
+        offset: usize,
+    },
 }
 
 /// Which place the app is showing: the two keys out of five that exist so far.
@@ -604,6 +608,9 @@ pub struct App {
     /// Rows the history list can show, written by the renderer and read by the
     /// key handler: paging and cursor clamping both need it.
     pub history_height: usize,
+    /// Height of the whole frame, so a full-screen overlay can clamp its own
+    /// scrolling without asking the renderer for a number twice.
+    pub screen_height: usize,
     pub branches: Branches,
     pub stash: Stash,
     /// The file being resolved, when the merge place has one open.
@@ -672,6 +679,7 @@ impl App {
             place: Place::Changes,
             history: History::new(),
             history_height: 1,
+            screen_height: 24,
             branches: Branches::new(),
             stash: Stash::new(),
             branches_height: 1,
@@ -774,6 +782,30 @@ impl App {
 
     /// Run the queue and the watcher once. Returns `true` when the screen
     /// changed and needs a redraw.
+    fn handle_help_key(&mut self, key: KeyEvent, offset: usize, height: usize) -> bool {
+        let max = crate::ui::help::max_offset(self, height as u16) as isize;
+        let next = match key.code {
+            KeyCode::Char('j') | KeyCode::Down => Some(offset as isize + 1),
+            KeyCode::Char('k') | KeyCode::Up => Some(offset as isize - 1),
+            KeyCode::Char(' ') | KeyCode::PageDown => Some(offset as isize + 10),
+            KeyCode::PageUp => Some(offset as isize - 10),
+            KeyCode::Char('g') | KeyCode::Home => Some(0),
+            KeyCode::Char('G') | KeyCode::End => Some(max),
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => {
+                self.overlay = None;
+                return true;
+            }
+            _ => None,
+        };
+        if let Some(next) = next {
+            self.overlay = Some(Overlay::Help {
+                offset: next.clamp(0, max) as usize,
+            });
+            return true;
+        }
+        false
+    }
+
     pub fn tick(&mut self) -> bool {
         let synced = self.poll_sync();
         let outcomes = self.jobs.pump();
@@ -1130,6 +1162,14 @@ impl App {
             return true;
         }
 
+        // F1 is a function key, so it can never be text: it opens the reference
+        // even from inside the composer, where `?` is a character the user
+        // wants to type.
+        if key.code == KeyCode::F(1) && !matches!(self.overlay, Some(Overlay::Help { .. })) {
+            self.overlay = Some(Overlay::Help { offset: 0 });
+            return true;
+        }
+
         if self.overlay.is_some() {
             return match self.overlay {
                 Some(Overlay::Composer(_)) => self.handle_composer_key(key),
@@ -1138,8 +1178,20 @@ impl App {
                 Some(Overlay::Prompt(_)) => self.handle_prompt_key(key, ctrl),
                 Some(Overlay::Reset(_)) => self.handle_reset_key(key),
                 Some(Overlay::Scope(_)) => self.handle_scope_key(key),
+                Some(Overlay::Help { offset }) => {
+                    let height = self.screen_height;
+                    self.handle_help_key(key, offset, height)
+                }
                 None => false,
             };
+        }
+
+        // The reference is reachable from every surface, including from inside
+        // a search box, because "which key was it" is exactly what a user asks
+        // while stuck.
+        if matches!(key.code, KeyCode::Char('?')) || key.code == KeyCode::F(1) {
+            self.overlay = Some(Overlay::Help { offset: 0 });
+            return true;
         }
 
         // A search box swallows digits: `1` in a query is a character, not a

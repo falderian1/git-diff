@@ -10,7 +10,7 @@ use crate::app::{App, Confirm, Focus, Overlay, Place};
 use crate::cli::Layout as SidebarLayout;
 use crate::git::jobs::JobState;
 use crate::git::status::{Counts, Head};
-use crate::ui::{branches, commit, diff, history, merge, stash, worktree};
+use crate::ui::{branches, commit, diff, help, history, merge, stash, worktree};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal.
@@ -27,6 +27,7 @@ fn sidebar_width(width: u16, diff_open: bool) -> u16 {
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+    app.screen_height = area.height as usize;
 
     // Overlays own the whole screen: a modal that shares space with the list it
     // is about to change invites mis-readings.
@@ -60,6 +61,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         Some(Overlay::Jobs) => {
             draw_jobs(frame, app, area);
+            return;
+        }
+        Some(Overlay::Help { offset }) => {
+            help::draw(frame, app, area, *offset);
             return;
         }
         Some(Overlay::Prompt(_)) => {

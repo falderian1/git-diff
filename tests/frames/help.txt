@@ -1,0 +1,39 @@
+
+                      ┌ keys  ·  esc closes ─────────────────────────────────────────────────────┐
+                      │ CHANGES                                                                  │
+                      │   j / k     move (arrows too)                                            │
+                      │   g / G     first / last                                                 │
+                      │   Space     stage or unstage                                             │
+                      │   x         discard                                                      │
+                      │   m         mark  (Shift+J/K extends)                                    │
+                      │   Enter     open the diff, or the resolver on a conflict                 │
+                      │   c / a     commit / amend                                               │
+                      │   t         tree or flat list                                            │
+                      │   Ctrl+Z    undo the last commit                                         │
+                      │   Ctrl+K    cancel queued writes                                         │
+                      │   r         refresh                                                      │
+                      │                                                                          │
+                      │ EVERYWHERE                                                               │
+                      │   1 – 5     changes · history · branches · stash · merge                 │
+                      │   ?         this help (F1)                                               │
+                      │   F2        job log                                                      │
+                      │   q         quit (waits for a running write)                             │
+                      │   Ctrl+C    quit now                                                     │
+                      │   Esc       back one level                                               │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │                                                                          │
+                      │   ?  or  esc  closes                                                     │
+                      └──────────────────────────────────────────────────────────────────────────┘

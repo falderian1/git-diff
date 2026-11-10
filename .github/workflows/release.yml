@@ -1,0 +1,108 @@
+name: release
+
+# Tag `v0.1.0` and this builds the two static binaries the packages install:
+# musl targets, so the only runtime dependency is `git` itself. The `ldd` gate is
+# the point of the whole file — a build that quietly links glibc would work on the
+# machine that made it and fail on someone else's, and nothing in the test suite
+# can catch that.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            linker: musl-gcc
+            packages: musl-tools
+          - target: aarch64-unknown-linux-musl
+            linker: aarch64-linux-gnu-gcc
+            packages: gcc-aarch64-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: install the cross linker
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
+
+      - name: build
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.target == 'x86_64-unknown-linux-musl' && matrix.linker || '' }}
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: ${{ matrix.target == 'aarch64-unknown-linux-musl' && matrix.linker || '' }}
+        run: cargo build --release --locked --target ${{ matrix.target }}
+
+      # The gate. `file` says "statically linked" and `ldd` says it is not a
+      # dynamic executable; both must hold, and the build fails loudly if not.
+      - name: assert the binary is static
+        run: |
+          binary="target/${{ matrix.target }}/release/git-diff"
+          file "$binary"
+          if ldd "$binary" 2>&1 | grep -vq 'not a dynamic executable'; then
+            echo "::error::$binary is dynamically linked"
+            ldd "$binary" || true
+            exit 1
+          fi
+          size=$(stat -c%s "$binary")
+          echo "binary is $size bytes"
+          if [ "$size" -gt 9437184 ]; then
+            echo "::error::binary is larger than the 9 MB budget"
+            exit 1
+          fi
+
+      - name: stage the release archive
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          [ -n "$version" ] || version="0.0.0-dev"
+          name="git-diff-$version-${{ matrix.target }}"
+          mkdir -p dist
+          cp "target/${{ matrix.target }}/release/git-diff" dist/
+          cp docs/git-diff.1 dist/
+          cp LICENSE dist/
+          tar -czf "dist/$name.tar.gz" -C dist git-diff git-diff.1 LICENSE
+          ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
+          cat "dist/$name.tar.gz.sha256"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: list the assets
+        run: ls -l dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

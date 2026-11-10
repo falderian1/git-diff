@@ -39,5 +39,13 @@ jobs:
       - name: Tests
         run: cargo test --locked
 
-      # `release.yml` (M6) adds the musl builds, the `ldd` gate and the
-      # checksummed assets; this job only keeps the tree honest.
+      # The lighter build is a supported configuration, not a courtesy: it is
+      # the one that works without a C toolchain, so it gets its own pass.
+      - name: Lints without syntax highlighting
+        run: cargo clippy --all-targets --locked --no-default-features -- -D warnings
+
+      - name: Tests without syntax highlighting
+        run: cargo test --locked --no-default-features
+
+      # `release.yml` adds the musl builds, the `ldd` gate and the checksummed
+      # assets; this job only keeps the tree honest.

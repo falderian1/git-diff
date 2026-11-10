@@ -1,0 +1,176 @@
+.TH GIT-DIFF 1 "2026" "git-diff 0.1.0" "User Commands"
+.SH NAME
+git-diff \- VS Code style Git SCM in the terminal
+.SH SYNOPSIS
+.B git-diff
+.RI [ PATH ]
+.RB [ \-\-frame
+.RI [ \-\-keys
+.IR KEYS ]]
+.RB [ \-\-layout
+.IR flat | tree ]
+.RB [ \-\-color
+.IR auto | always | never ]
+.RB [ \-\-no-syntax ]
+.SH DESCRIPTION
+.B git-diff
+shows a repository the way VS Code's Source Control view does: a staged and
+unstaged file list, per-file diffs in the editor's inline and split modes, a
+paged commit graph, branches/remotes/tags, the stash, and a three-column
+conflict resolver.
+.PP
+It shells out to
+.BR git (1)
+for everything, so rename detection, path quoting, CRLF handling and merge
+behaviour are git's own. It needs a terminal; there is no server, no daemon and
+no configuration file.
+.SH OPTIONS
+.TP
+.I PATH
+Repository to open. Defaults to the current directory; the nearest enclosing
+repository upward is used.
+.TP
+.B \-\-frame
+Render one frame, print it to stdout, exit. Needs no terminal, so it works over
+a pipe, in CI and in tests.
+.TP
+.BI \-\-keys " KEYS"
+Replay keys before rendering
+.BR \-\-frame .
+Comma separated: single characters plus
+.BR space ,
+.BR enter ,
+.BR esc ,
+.BR tab ,
+.BR up ,
+.BR down ,
+.BR left ,
+.BR right ,
+.BR home ,
+.BR end ,
+.BR pageup ,
+.BR pagedown ,
+.B F1
+to
+.BR F12 ,
+each optionally prefixed with
+.BR ctrl\- ,
+.B shift\-
+or
+.BR alt\- .
+The keys are real: replaying
+.B space
+stages a file.
+.TP
+.BI \-\-layout " flat|tree"
+Initial shape of the file list. Defaults to
+.BR flat ;
+.B tree
+groups files under their directories.
+.TP
+.BI \-\-color " auto|always|never"
+Colour policy. Defaults to
+.BR auto ,
+which honours
+.B NO_COLOR
+and picks the best depth the terminal advertises.
+.TP
+.B \-\-no-syntax
+Skip syntax colouring, even in a build that has it.
+.TP
+.BR \-h ", " \-\-help ", " \-V ", " \-\-version
+The usual.
+.SH KEYS
+.B q
+quits (waiting for a running write),
+.B Ctrl+C
+quits now.
+.B 1
+to
+.B 5
+switch place: changes, history, branches, stash, merge.
+.B ?
+or
+.B F1
+shows the keys that work where you are;
+.B F2
+shows the job log.
+.PP
+In the file list:
+.B j
+/
+.B k
+move,
+.B space
+stages or unstages,
+.B x
+discards,
+.B m
+marks,
+.B enter
+opens the diff (a directory folds, an unmerged file opens the resolver),
+.B t
+switches flat and tree.
+.PP
+In a diff:
+.B n
+/
+.B p
+jump between change blocks,
+.B |
+switches split and inline,
+.B /
+searches,
+.B space
+stages the block,
+.B v
+starts a line selection.
+.PP
+The resolver takes
+.B o
+ours,
+.B t
+theirs,
+.B b
+both,
+.B x
+neither,
+.B r
+base,
+.B u
+to undo,
+.B s
+to save,
+.B m
+to save and stage,
+.B c
+to continue the operation and
+.B a
+to abort it.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+Any non-empty value disables colour in
+.B \-\-color auto
+mode.
+.TP
+.B COLORTERM
+.B truecolor
+or
+.B 24bit
+selects 24-bit colour in
+.B auto
+mode.
+.TP
+.B TERM
+A
+.B *256color*
+name selects 256-colour mode.
+.SH EXIT STATUS
+0 on success, 1 on a failed command or an unusable repository.
+.SH SEE ALSO
+.BR git (1),
+.BR git-status (1),
+.BR git-diff (1)
+.SH BUGS
+Report them on the project's issue tracker; `--frame` renders the screen you saw.

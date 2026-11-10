@@ -4,18 +4,30 @@ VS Code's Source Control view, in the terminal: staged/unstaged lists, per-file
 diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and a
 3-pane conflict resolver — one static binary that shells out to your `git`.
 
-**Status: M5.** The worktree list, staging and committing work: repo discovery,
-branch/upstream header, staged/changes/conflicts/untracked sections, per-file
-diffs in two VS Code-style modes, change-block navigation, in-diff search, syntax colouring,
-stage/unstage/discard per file, hunk or selected line, a commit composer with
-amend/signoff, a cancellable FIFO write queue with a job log, and a worktree
-watcher that refreshes on outside edits — plus a headless `--frame` renderer
-that the snapshot tests run against. History and the graph are in: paged log,
-lanes, ref pills, `+x −y` per commit, a commit inspector with the patch in the
-same diff view, and checkout/branch/tag/cherry-pick/revert/reset. Branches,
-remotes, tags and stash are in too, with fetch/pull/push in the background and a
-passthrough for credentials the UI cannot type, a tree view for the list, and a
-three-column conflict resolver that finishes or aborts the merge for you.
+**Status: feature complete.** Every surface PLAN.md describes is implemented:
+
+- **Changes** — staged/changes/conflicts/untracked sections, flat or tree,
+  stage/unstage/discard per file, per hunk or per selected line, multi-select,
+  a commit composer with amend and signoff, and a cancellable write queue with
+  a job log (`F2`).
+- **Diff** — a copy of the VS Code diff editor: whole file, no hunk headers,
+  inline and split, the editor's four washes, an overview ruler, word-level
+  emphasis, and lazy syntax colouring that never stops working on a big file.
+- **History** — paged log with a lane graph, ref pills, dates, `+x −y`, a commit
+  inspector whose file patches open in that same diff pane, and
+  checkout/branch/tag/cherry-pick/revert/reset.
+- **Branches, remotes, tags, stash** — tracking state, checkout with a dirty-tree
+  check, rename/delete/set-upstream, merge/rebase with conflict handoff, fetch,
+  push (`--force-with-lease`), pull with progress in the footer and a terminal
+  hand-off when git needs to ask for credentials, plus stash push/apply/pop/drop
+  and a two-pane peek.
+- **Merge** — three columns (ours · base · theirs) with every conflict block,
+  base text rebuilt from the index stages, block choices, save/save-and-stage,
+  continue and a double-press abort.
+
+`?` (or `F1`) shows the keys for wherever you are. The repository is watched, so
+a save in your editor shows up here; `--frame` renders one screen headlessly,
+which is how the snapshot suite and any bug report work.
 
 Five places, switched from anywhere: `1` changes · `2` history · `3`
 branches/remotes/tags · `4` stash · `5` merge.
@@ -38,7 +50,8 @@ first/last · `PageUp`/`PageDown` · `r` refresh · `t` toggle tree · `Enter`/`
 open the diff (a directory folds or unfolds; an unmerged file opens the resolver) ·
 `Space` stage or unstage · `x` discard
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
-`Ctrl+Z` undo the last commit · `F2` job log · `Ctrl+K` cancel queued writes.
+`Ctrl+Z` undo the last commit · `F2` job log · `Ctrl+K` cancel queued writes ·
+`?` (or `F1`) the keys for wherever you are.
 
 Places: `1` changes · `2` history · `3` branches/remotes/tags · `4` stash ·
 `5` merge. `Esc` walks back one level at a time.
@@ -158,6 +171,46 @@ git-diff --frame --keys "j,j,space" /path/to/repo
 
 `--keys` replays real keys, side effects included — `space` stages. Replay it
 against a scratch clone, not a checkout you care about.
+
+## Errors
+
+There are three kinds, and they are told apart by where they appear:
+
+- **Refusals** — a write that would lose something, or that git would reject:
+  staging an unmerged file, discarding a directory that is not all untracked,
+  continuing a merge with unresolved blocks, deleting the checked-out branch,
+  committing with an empty subject. These come from git-diff itself, name the
+  file and the count, and leave the state untouched. They appear in the footer
+  and do not close what you were typing into.
+- **Git's own failures** — a hook that exits non-zero, a patch that no longer
+  applies, a checkout blocked by a modified file. git-diff passes the first
+  meaningful line through, prefixed with the action (`stage failed: …`), keeps
+  the draft commit message, and lists the full output under `F2`.
+- **Environment failures** — not a repository, no terminal, an unreadable
+  index. These are printed to stderr as `git-diff: …` after the terminal has
+  been restored, and exit 1. The terminal is restored on a panic too, so a crash
+  never leaves a shell in raw mode.
+
+`--frame` and `--keys` replay the same code paths, so a bug you can describe as
+a keystroke sequence can be reproduced in a plain-text frame.
+
+## Install
+
+Arch, from the packaged builds (see `packaging/README.md`):
+
+```sh
+yay -S git-diff-bin    # prebuilt static binary, no toolchain on your machine
+yay -S git-diff        # builds from source, `rust` installed temporarily
+```
+
+From source anywhere:
+
+```sh
+cargo build --release --locked
+install -Dm755 target/release/git-diff /usr/local/bin/git-diff
+install -Dm644 docs/git-diff.1 /usr/local/share/man/man1/git-diff.1
+man git-diff
+```
 
 ## Development
 

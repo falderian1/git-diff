@@ -48,7 +48,9 @@ fn draw_header(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme,
         };
         spans.push(Span::styled(label, style));
     }
-    spans.push(Span::styled("  tab switches", theme.dim));
+    // The section tabs are visible above; spending 14 columns saying "tab
+    // switches" would push the verbs off a 120-column footer.
+    spans.push(Span::styled("", theme.dim));
 
     if let Some(sync) = &app.sync {
         spans.push(Span::styled(
@@ -59,12 +61,10 @@ fn draw_header(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme,
     } else {
         let hint = match branches.section {
             Section::Local => {
-                "  enter checkout  n new  R rename  d delete  u upstream  m merge  b rebase  f fetch  p push  l pull"
+                "  enter checkout  n new  R rename  d delete  u upstream  m/b merge·rebase  f/p/l sync  ?"
             }
-            Section::Remotes => {
-                "  f fetch  P prune  n add  R rename  U url  d remove  enter branch here  p push"
-            }
-            Section::Tags => "  n new tag  d delete  p push tag  enter shows the commit",
+            Section::Remotes => "  f fetch  P prune  n add  R rename  U url  d remove  p push  ?",
+            Section::Tags => "  n new tag  d delete  p push tag  enter shows the commit  ?",
         };
         spans.push(Span::styled(hint, theme.dim));
     }

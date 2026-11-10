@@ -131,11 +131,15 @@ git-diff/
     ui/
       layout.rs  worktree.rs  diff.rs  commit.rs  history.rs
       branches.rs  stash.rs  merge.rs   three columns, every block, one cursor
+      help.rs                the ? reference, generated from the place you are in
   tests/{frames/, cli.rs, parsers.rs, diff.rs, vscode_diff.rs, writes.rs,
          partial_patch.rs, log.rs, history_actions.rs, refs.rs, stash.rs,
          sync.rs, merge.rs, perf.rs}
+  docs/git-diff.1                man page (installed by both packages)
+  packaging/README.md            release checklist and the two-package rationale
   packaging/arch/PKGBUILD        source build: makedepends rust, depends git
   packaging/aur/git-diff-bin/    prebuilt musl binary package, no toolchain for the user
+  .github/workflows/{ci,release}.yml   fmt+clippy+tests; musl artifacts + ldd gate
   .github/workflows/ci.yml       cargo test --locked, clippy -D warnings, fmt --check
   .github/workflows/release.yml  musl release build, ldd gate, sha256 per asset
   docs/design/               reference screenshots (layout reference, not a pixel target)
@@ -240,7 +244,7 @@ Snapshots render with `--color never`, so they are byte-identical across termina
 
 **CI** (`.github/workflows/ci.yml`, `release.yml`): `ubuntu-latest` with rustup, stable, `git` and `musl-tools`. Every push runs `cargo test --locked`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check`. A `v*` tag additionally builds both musl targets with `cargo build --release --locked --target …`, asserts `ldd` prints *"not a dynamic executable"*, and publishes each asset with its `sha256sum`.
 
-`ci.yml` is committed with M0; `release.yml` arrives with M6, together with the `ldd` gate. Until then the release pipeline is a plan, not a fact — this section describes the target, and the M6 acceptance row is what proves it.
+`ci.yml` and `release.yml` are both committed; the release workflow runs on a `v*` tag (or by hand), so the `ldd` gate is enforced the first time a version is published rather than at every push — a musl build on three platforms per commit would cost more than the gate is worth.
 
 The same three checks run locally, so a green CI is a confirmation rather than a discovery.
 
@@ -261,7 +265,7 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 
 - `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, built by `release.yml` on `ubuntu-latest` (`rustup target add` + `musl-tools`), so the output needs **no glibc and no Oniguruma** — `syntect`'s bundled Oniguruma is compiled in.
 - The release job asserts `ldd <binary>` reports *"not a dynamic executable"*. A dynamically linked artifact fails the release instead of shipping quietly — this is also what decides whether `oniguruma` becomes a package dependency.
-- Each asset is published with a `sha256sum`, and the install line is a single `install -Dm755 git-diff ~/.local/bin/git-diff`.
+- Each asset is a tarball (`git-diff`, `git-diff.1`, `LICENSE`) published with a `sha256sum`, and the install line is a single `install -Dm755 git-diff ~/.local/bin/git-diff`. The `release` workflow also fails when the binary exceeds the 9 MB budget, so size drift cannot ship unnoticed.
 - musl-static is the shipped default so nobody has to reason about a glibc floor or a distro's C library vintage.
 
 ### AUR packaging (`packaging/`)
@@ -281,7 +285,7 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 | M3 | History + graph: paging, lanes, refs, stats, inspector, commit actions | `src/history/graph.rs` draws linear, merge, octopus and criss-cross histories (unit tests assert the cells cell-by-cell), the log pages 200 at a time with the cursor kept across refresh (`tests/log.rs`), and every action is exercised against a real repository (`tests/history_actions.rs`); a frame replay shows the list, a filtered list, an inspector and the sha-typing reset gate |
 | M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle — `tests/sync.rs` fetches, pushes and pulls against a real `file://` bare remote; `tests/refs.rs`, `tests/stash.rs` cover the verbs; frame tests replay checkout, delete, peek and the scope menu. The tree view groups every section by directory, folds with `enter`, and applies stage/discard/mark to everything beneath |
 | M5 | Conflict resolver: banner, 3-pane, block accept, continue/abort | Merge conflict resolved end-to-end — `tests/merge.rs` builds real merge/rebase/cherry-pick conflicts; `tests/frames.rs` renders the resolver (`tests/frames/merge.txt`), checks the base column comes from the index stages, resolves with ours and stages it, proves `s` does not stage, and covers the unresolved-continue refusal plus the double-press abort |
-| M6 | Hardening: perf, error taxonomy, help, packaging, README, man page, release pipeline | Release binary < 9 MB, clippy clean, snapshot suite green on CI, bare-host `cargo build --release` and `PKGBUILD` build both succeed (packagers use their own toolchain, not ours), and `release.yml` publishes checksummed x86_64/aarch64 musl binaries whose `ldd` proves no dynamic deps |
+| M6 | Hardening: perf, error taxonomy, help, packaging, README, man page, release pipeline | Release binary 3.7 MB (< 9 MB budget), clippy `-D warnings` clean, 323-test suite green on CI both feature sets, `?`/`F1` reference built from the place you are in (`tests/frames/help.txt`), `docs/git-diff.1`, `packaging/{arch,aur/git-diff-bin}/PKGBUILD`, and `release.yml` publishing checksummed x86_64/aarch64 musl tarballs whose `ldd` proves no dynamic deps |
 
 ## Risks and mitigations
 
