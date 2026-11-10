@@ -57,6 +57,8 @@ Dependency budget (approximate, release + LTO + strip): ratatui, crossterm, clap
 - `Enter` opens the commit inspector: metadata, full message, changed files with numstat, and the selected file's patch in the same diff view.
 - Actions: checkout branch at commit, create branch/tag here, cherry-pick, revert, reset (soft/mixed/hard menu, hard requires typing the SHA), copy SHA, diff commit against worktree, filter history by author/message/path (`git log --author/--grep/-- <path>`).
 
+Reference frames for these surfaces live in `docs/design/` (`screenshot_20261110_0952*.png`). They are layout references — lanes, ref pills, badges, density — not pixel targets.
+
 ### 5. Branches / remotes / tags / stash
 
 - Three sections in one place (local, remotes, tags) with upstream tracking words (`↑2 ↓3`, `gone`, `not published`).
@@ -110,7 +112,8 @@ git-diff/
   packaging/aur/git-diff-bin/    prebuilt musl binary package, no toolchain for the user
   .github/workflows/release.yml  musl release build inside the dev image, with an ldd gate
   Dockerfile                 dev/CI build + test stages (not shipped; the release is a plain binary)
-  .dockerignore              target/, tests/frames/, .git/
+  .dockerignore              target/, .git/, docs/, *.png
+  docs/design/               reference screenshots (layout reference, not a pixel target)
 ```
 
 Core types (the contracts everything else depends on):
@@ -181,8 +184,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       git build-essential pkg-config libonig-dev ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
-COPY Cargo.toml Cargo.lock ./
-RUN mkdir src && echo 'fn main() {}' > src/main.rs \
+COPY Cargo.toml Cargo.lock* ./
+RUN [ -f Cargo.lock ] || cargo generate-lockfile     # bootstrap only; the lock is committed after the first build
+RUN mkdir -p src && echo 'fn main() {}' > src/main.rs \
     && cargo build --release --locked          # compile dependencies once, cached
 COPY . .
 RUN touch src/main.rs && cargo build --release --locked
@@ -193,7 +197,7 @@ RUN git config --system user.name 'git-diff tests' \
     && cargo test --locked --no-fail-fast
 ```
 
-`Cargo.lock` is committed from M0 onward, and the dummy-`main.rs` step keeps dependency compilation cached across source edits. There is deliberately **no runtime stage**: nothing is distributed as an image, and the `build` stage is itself runnable for manual smoke tests.
+`Cargo.lock` is committed from M0 onward. Until the first image build produces it there is nothing to commit — that is why the `COPY` accepts a missing lock and the `[ -f Cargo.lock ]` line generates one; after the first build, copy it out and commit it, and `--locked` is the contract from then on. The dummy-`main.rs` step keeps dependency compilation cached across source edits. There is deliberately **no runtime stage**: nothing is distributed as an image, and the `build` stage is itself runnable for manual smoke tests.
 
 Image contract:
 
