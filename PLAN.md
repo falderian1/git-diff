@@ -13,10 +13,10 @@ Locked by the answers so far: **full SCM surface**, **standalone repo browser** 
 | Git backend | Shell out to system `git` | Exact semantics for filters, `core.autocrlf`, sparse checkout, submodules, hooks, credentials. No libgit2, no C toolchain for a vendored git. Cost: ~5–15 ms per spawn, mitigated by batching + background threads. At runtime we use the user's `git`; in CI the image's `git` is the pinned test target. |
 | Async model | `std` threads + `mpsc`, no tokio | One read thread, one serialized write thread, one watcher, N sync jobs. No async runtime to debug, no executor starvation under a 16 ms frame budget. |
 | Diff source | `git diff` output, parsed; never our own file comparison | Guarantees the patch we display is the patch we can apply for hunk/line staging. |
-| Intra-line emphasis | Token LCS on paired ± lines via `similar::TextDiff::from_words`, then char-level refine | Word-level LCS is O(n·d) on short lines; char-level on the whole line explodes on minified files. Skip emphasis when either side > 4096 bytes. |
+| Intra-line emphasis | Character-level `similar::TextDiff::from_chars` on paired ± lines, then each region snapped outward to token boundaries | Implemented as measured rather than as first planned: `from_words` first then a char refine is two passes for the same result on the lines people actually edit, while snapping char regions to `[A-Za-z0-9_]`/`-`/`.` boundaries keeps the underline readable. Bounded by 4096 chars per side, 16 regions per line, and 2 000 changed pairs per file (below that, emphasis is skipped and the header says so) — a whole-file rewrite would otherwise pay a character diff per line for nothing. |
 | 3-way merge | `git merge-file -p --diff3` produces canonical markers; we parse regions | No merge-algorithm crate, and the output matches what `git` itself will accept. |
 | Graph lanes | Compute lanes from `git log --parents --topo-order` metadata | `git log --graph` ASCII art is not a contract; lane data must drive selection, refs, and scrolling. |
-| Syntax highlighting | `syntect` + `two-face`, behind a default `syntax` feature | Broad language coverage from one dependency; `--no-default-features` gives a ~2 MB lighter build that still works. |
+| Syntax highlighting | `syntect` + `two-face`, behind a default `syntax` feature, computed once per opened file and capped at 2 000 patch lines | Broad language coverage from one dependency; `--no-default-features` gives a ~2 MB lighter build that still works. The cap is measured: ~45 µs per line, so 2 000 lines ≈ 90 ms — the most latency opening a file may add; a 50 000-line file would take 2.3 s. Old and new side are two separate passes because a hunk's `-old +new` interleaving is not a valid single file. |
 | CLI parsing | `clap` derive | ~200 KB of binary for correct `--`/`=`/repeated-flag handling; hand-rolled parsing is a bug farm. |
 | Storage | git itself owns all repo state; only config/state files are ours, written atomically | Nothing we invent on disk can corrupt a repository. |
 | Build & test environment | Distro toolchain on the host (`cargo check`/`test`/`clippy`/`fmt`); `ubuntu-latest` + rustup in CI | Fast iteration is the whole reason this is a TUI project; a container adds seconds to every edit. CI reproduces the checks from scratch, so drift shows up as a red build rather than as a mystery on someone else's machine. |
@@ -42,13 +42,14 @@ Dependency budget (approximate, release + LTO + strip): ratatui, crossterm, clap
 
 ### 3. Diff viewer
 
-- Three layouts, cycled with `|` and persisted: **stacked** (unified inline), **split** (aligned side-by-side), **aligned** (full-file side-by-side including unchanged runs with line numbers).
+- Three layouts, cycled with `|` (persistence lands with the config file in M6): **stacked** (unified inline), **split** (aligned side-by-side), **aligned** (full-file side-by-side including unchanged runs with line numbers).
 - Split/aligned views share one vertical scroll offset and one horizontal pan offset, so paired rows stay paired.
 - Paired del/add rows underline only the changed tokens, on both sides; the same emphasis is drawn in stacked mode.
 - Hunk headers as reversed bands; `n`/`p` jump hunks, `/` searches with match stepping, `g`/`G` jump file ends, `Ctrl+U/D` half-page.
 - Line mode `v`: `▸` cursor + `▪` range; `Space` stages (or unstages) exactly that range, `d d` discards it.
 - Gutter actions on the hunk under the cursor: stage hunk, unstage hunk, discard hunk, revert hunk (all confirmed where destructive).
 - Large input guards: > 2 MB or > 200k lines renders a truncated view with an explicit notice instead of hanging.
+- Degradation is explicit, never silent: a file too large for the syntax pass says "syntax highlighting off: file too large" in the panel header; a patch too large for emphasis simply draws plain lines. Both limits are measured, not guessed (`cargo test --release --test perf -- --ignored`).
 
 ### 4. History + graph
 
@@ -240,7 +241,7 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 | # | Deliverable | Done when |
 |---|---|---|
 | M0 | Scaffold: crate, terminal guard, event loop, config, repo discovery, status list, git fixtures | `cargo test` green on the host, `cargo clippy --all-targets -- -D warnings` clean, goldens committed, `--frame` shows a correct file list for any repo |
-| M1 | Diff viewer: parse, stacked, syntax, hunk nav, search, split + aligned, word emphasis | All three layouts on a 50k-line file within budget |
+| M1 | Diff viewer: parse, stacked, syntax, hunk nav, search, split + aligned, word emphasis | All three layouts on a 50k-line file within budget — measured: 100k-line file, first paint 90 ms, 0.7 ms per frame in release (`tests/perf.rs`) |
 | M2 | Staging + commit: tree, multi-select, hunk/line stage/unstage/discard, composer, watcher, job log | Property tests pass; external edits refresh without losing the cursor |
 | M3 | History + graph: paging, lanes, refs, stats, inspector, commit actions | Graph matches parent topology on criss-cross fixtures |
 | M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle |

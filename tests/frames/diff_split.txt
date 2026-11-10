@@ -1,0 +1,40 @@
+repo  main
+3 staged  1 changes  0 conflicts  1 untracked
+Staged (3)                              │ Cargo.toml  unstaged  split  +1  -1
+  M Cargo.toml                          │ @@ -1,6 +1,6 @@
+  M README.md                           │  1   [package]                        │  1   [package]
+  R src/core.rs  <- src/lib.rs          │  2   name = "demo"                    │  2   name = "demo"
+                                        │  3 - version = "0.1.0"                │  3 + version = "0.2.0"
+Changes (1)                             │  4   edition = "2021"                 │  4   edition = "2021"
+  M Cargo.toml                          │  5   license = "MIT"                  │  5   license = "MIT"
+                                        │  6   description = "demo crate"       │  6   description = "demo crate"
+Untracked (1)                           │
+  ? notes.txt                           │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+Cargo.toml   q quit  esc back  j/k move  n/p hunk  | layout  / find  r reload

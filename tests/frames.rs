@@ -67,7 +67,13 @@ fn busy_repo() -> Fixture {
 
     git(&root, &["init", "-b", "main"]);
     write(&root, "README.md", "one\n");
-    write(&root, "Cargo.toml", "[package]\nname = \"demo\"\n");
+    // Long enough that the aligned view (whole file) and stacked view (three
+    // context lines) cannot possibly look the same.
+    write(
+        &root,
+        "Cargo.toml",
+        "[package]\nname = \"demo\"\nedition = \"2021\"\nlicense = \"MIT\"\ndescription = \"demo crate\"\n\n[dependencies]\nserde = \"1\"\n",
+    );
     write(&root, "src/lib.rs", "pub fn one() {}\n");
     write(&root, "notes.txt", "scratch\n");
     git(&root, &["add", "README.md", "Cargo.toml", "src/lib.rs"]);
@@ -78,17 +84,10 @@ fn busy_repo() -> Fixture {
     git(&root, &["add", "README.md"]);
 
     // Staged, then modified again in the worktree ("MM").
-    write(
-        &root,
-        "Cargo.toml",
-        "[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
-    );
+    let staged = "[package]\nname = \"demo\"\nversion = \"0.1.0\"\nedition = \"2021\"\nlicense = \"MIT\"\ndescription = \"demo crate\"\n\n[dependencies]\nserde = \"1\"\n";
+    write(&root, "Cargo.toml", staged);
     git(&root, &["add", "Cargo.toml"]);
-    write(
-        &root,
-        "Cargo.toml",
-        "[package]\nname = \"demo\"\nversion = \"0.2.0\"\n",
-    );
+    write(&root, "Cargo.toml", &staged.replace("0.1.0", "0.2.0"));
 
     // Staged rename.
     git(&root, &["mv", "src/lib.rs", "src/core.rs"]);
@@ -114,6 +113,7 @@ fn render(root: &Path, keys: Option<&str>) -> String {
         keys: keys.map(str::to_owned),
         layout: Layout::Flat,
         color: ColorMode::Never,
+        no_syntax: false,
     };
     let repo = Repo::discover(root).expect("fixture should be a repository");
     git_diff::render_frame(&cli, repo).expect("frame should render")
@@ -232,5 +232,95 @@ fn frame_never_leaks_absolute_paths() {
     assert!(
         !frame.contains(&temp),
         "frame contains the absolute path {temp}:\n{frame}"
+    );
+}
+
+#[test]
+fn diff_pane_shows_the_patch_for_the_selected_file() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("l"));
+
+    assert!(
+        frame.contains("Cargo.toml"),
+        "missing file header:\n{frame}"
+    );
+    assert!(frame.contains("unstaged"), "missing side label:\n{frame}");
+    assert!(frame.contains("@@ -"), "missing hunk header band:\n{frame}");
+    assert!(
+        frame.contains("- version = \"0.1.0\""),
+        "missing removed line:\n{frame}"
+    );
+    assert!(
+        frame.contains("+ version = \"0.2.0\""),
+        "missing added line:\n{frame}"
+    );
+    assert_snapshot("diff_stacked.txt", &frame);
+}
+
+#[test]
+fn every_layout_renders_the_same_hunk_differently() {
+    let fixture = busy_repo();
+    let stacked = render(&fixture.root, Some("l"));
+    let split = render(&fixture.root, Some("l,|"));
+    let aligned = render(&fixture.root, Some("l,|,|"));
+    let back = render(&fixture.root, Some("l,|,|,|"));
+
+    assert_ne!(stacked, split, "`|` should switch to the split layout");
+    assert_ne!(split, aligned, "`|` should switch to the aligned layout");
+    assert_eq!(stacked, back, "layouts should cycle back to stacked");
+
+    assert!(split.contains("split"), "split layout not labelled");
+    assert!(split.contains("│"), "split layout has no column divider");
+    assert!(aligned.contains("aligned"), "aligned layout not labelled");
+
+    // Aligned asks git for the whole file, so changes far outside the three
+    // context lines show up too.
+    assert!(
+        aligned.contains("serde = \"1\""),
+        "aligned view should include the whole file:\n{aligned}"
+    );
+    assert!(
+        !stacked.contains("serde = \"1\""),
+        "stacked view should stop after the context lines:\n{stacked}"
+    );
+    assert_snapshot("diff_split.txt", &split);
+}
+
+#[test]
+fn search_jumps_to_a_matching_line() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("l,/,v,e,r,s,i,o,n,enter"));
+    assert!(
+        frame.contains("/version"),
+        "search prompt not shown:\n{frame}"
+    );
+    assert!(
+        frame.contains("row "),
+        "search did not report a matching row:\n{frame}"
+    );
+}
+
+#[test]
+fn untracked_file_explains_why_there_is_no_diff() {
+    let fixture = busy_repo();
+    // `G` selects the last entry, which is the untracked file.
+    let frame = render(&fixture.root, Some("G,l"));
+    assert!(
+        frame.contains("untracked file"),
+        "untracked file needs an explanation, not a parser note:\n{frame}"
+    );
+    assert!(
+        !frame.contains("no textual changes"),
+        "the generic note is wrong for an untracked file:\n{frame}"
+    );
+}
+
+#[test]
+fn search_reports_when_nothing_matches() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("l,/,z,z,z,enter"));
+    assert!(
+        frame.contains("no match"),
+        "a failed search must say so:\n{frame}"
     );
 }

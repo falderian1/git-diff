@@ -1,14 +1,21 @@
-//! Screen frame: a two-line header, the worktree body, a one-line footer.
+//! Screen frame: a two-line header, the sidebar and diff panes, a footer.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
+use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::App;
+use crate::app::{App, Focus};
+use crate::cli::Layout as SidebarLayout;
 use crate::git::status::{Counts, Head};
-use crate::ui::worktree;
+use crate::ui::{diff, worktree};
+
+/// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
+/// eating the diff pane on a narrow terminal.
+fn sidebar_width(width: u16) -> u16 {
+    (width / 3).clamp(20, 40).min(width.saturating_sub(24))
+}
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -20,7 +27,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     .split(area);
 
     frame.render_widget(Paragraph::new(header_lines(app)), chunks[0]);
-    worktree::draw(frame, chunks[1], app);
+
+    let body = chunks[1];
+    let width = sidebar_width(body.width);
+    let panes = Layout::horizontal([
+        Constraint::Length(width),
+        Constraint::Length(1),
+        Constraint::Min(10),
+    ])
+    .split(body);
+
+    worktree::draw(frame, panes[0], app);
+    frame.render_widget(
+        Block::new()
+            .borders(Borders::LEFT)
+            .border_style(app.theme.dim),
+        panes[1],
+    );
+    diff::draw(frame, app, panes[2]);
+
     frame.render_widget(Paragraph::new(footer_line(app)), chunks[2]);
 }
 
@@ -90,8 +115,8 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
         ));
     }
 
-    if app.layout == crate::cli::Layout::Tree {
-        spans.push(Span::styled("  [tree: M1]", theme.dim));
+    if app.layout == SidebarLayout::Tree {
+        spans.push(Span::styled("  [tree: M4]", theme.dim));
     }
 
     spans
@@ -103,9 +128,27 @@ fn footer_line(app: &App) -> Line<'static> {
         return Line::from(Span::styled(notice.clone(), theme.modified));
     }
 
+    let keys = match app.focus {
+        Focus::Diff => "q quit  esc back  j/k move  n/p hunk  | layout  / find  r reload",
+        Focus::Worktree if app.rows.is_empty() => "q quit  r refresh",
+        Focus::Worktree => "q quit  enter diff  j/k move  r refresh  t tree",
+    };
+
+    if app.focus == Focus::Diff {
+        let path = app
+            .diff
+            .as_ref()
+            .map(|diff| diff.path.clone())
+            .unwrap_or_default();
+        return Line::from(vec![
+            Span::styled(path, theme.path),
+            Span::styled(format!("   {keys}"), theme.dim),
+        ]);
+    }
+
     if app.rows.is_empty() {
         // The body already says the tree is clean; the footer is only the hint.
-        return Line::from(Span::styled("q quit  r refresh", theme.dim));
+        return Line::from(Span::styled(keys, theme.dim));
     }
 
     let path = app
@@ -115,6 +158,6 @@ fn footer_line(app: &App) -> Line<'static> {
 
     Line::from(vec![
         Span::styled(path, theme.path),
-        Span::styled("   q quit  j/k move  r refresh  t tree", theme.dim),
+        Span::styled(format!("   {keys}"), theme.dim),
     ])
 }

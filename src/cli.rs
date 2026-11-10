@@ -56,6 +56,10 @@ pub struct Cli {
     /// Colour policy.
     #[arg(long, value_enum, default_value = "auto")]
     pub color: ColorMode,
+
+    /// Never run the syntax pass, even in a build that has it.
+    #[arg(long)]
+    pub no_syntax: bool,
 }
 
 impl Cli {

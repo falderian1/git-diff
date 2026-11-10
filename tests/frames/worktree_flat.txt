@@ -1,40 +1,40 @@
 repo  main
 3 staged  1 changes  0 conflicts  1 untracked
-Staged (3)
-  M Cargo.toml
-  M README.md
-  R src/core.rs  <- src/lib.rs
-
-Changes (1)
-  M Cargo.toml
-
-Untracked (1)
-  ? notes.txt
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-Cargo.toml   q quit  j/k move  r refresh  t tree
+Staged (3)                              │
+  M Cargo.toml                          │  Select a file and press enter to see its diff.
+  M README.md                           │
+  R src/core.rs  <- src/lib.rs          │
+                                        │
+Changes (1)                             │
+  M Cargo.toml                          │
+                                        │
+Untracked (1)                           │
+  ? notes.txt                           │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+                                        │
+Cargo.toml   q quit  enter diff  j/k move  r refresh  t tree

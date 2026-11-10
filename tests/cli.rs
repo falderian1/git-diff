@@ -54,3 +54,11 @@ fn unknown_layout_is_an_error() {
     let err = Cli::try_parse_from(["git-diff", "--layout", "grid"]).expect_err("must be rejected");
     assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
 }
+
+#[test]
+fn no_syntax_flag_is_accepted() {
+    let cli = Cli::try_parse_from(["git-diff", "--no-syntax"]).expect("flag should parse");
+    assert!(cli.no_syntax);
+    let cli = Cli::try_parse_from(["git-diff"]).expect("defaults should parse");
+    assert!(!cli.no_syntax);
+}

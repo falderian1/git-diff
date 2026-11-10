@@ -8,10 +8,26 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 
 use crate::cli::{Cli, Layout};
+use crate::diff::unified::{FilePatch, LineKind};
+use crate::diff::view::{self, Layout as DiffLayout, Model, Row as DiffRow};
 use crate::git::Repo;
 use crate::git::repo::{Operation, RepoError};
 use crate::git::status::{Counts, Entry, Kind, Snapshot};
+use crate::syntax::{self, PatchStyles};
 use crate::term::theme::{self, Theme};
+
+/// Context lines around a hunk. The aligned view asks git for the whole file
+/// instead of reading the file itself: one source of truth for content,
+/// renames and normalisation.
+const CONTEXT: u32 = 3;
+const ALIGNED_CONTEXT: u32 = 100_000;
+
+/// Which pane receives keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Focus {
+    Worktree,
+    Diff,
+}
 
 /// The four sections of the worktree view, in display order.
 ///
@@ -61,6 +77,118 @@ pub enum Row {
     Entry { index: usize },
 }
 
+/// One file's diff, plus everything needed to draw and navigate it.
+pub struct DiffState {
+    pub path: String,
+    pub staged: bool,
+    pub patch: FilePatch,
+    pub model: Model,
+    pub styles: PatchStyles,
+    /// Cursor row inside `model`.
+    pub row: usize,
+    /// First visible row. Shared by split and aligned because they are one
+    /// model; stacked has different rows but the same invariant.
+    pub offset: usize,
+    /// First visible column (characters, not bytes).
+    pub pan: usize,
+    pub query: Option<String>,
+    pub searching: bool,
+    pub added: usize,
+    pub deleted: usize,
+}
+
+impl DiffState {
+    /// Replace the "nothing to show" placeholder line, if that is all the model
+    /// has. Used to explain *why* there is nothing (an untracked file, say)
+    /// instead of the generic parser message.
+    pub fn set_note(&mut self, note: &str) {
+        if self.model.rows.len() == 1
+            && let Some(row) = self.model.rows.first_mut()
+            && matches!(row, crate::diff::view::Row::Note(_))
+        {
+            *row = crate::diff::view::Row::Note(note.to_owned());
+        }
+    }
+
+    pub fn new(path: String, staged: bool, patch: FilePatch, layout: DiffLayout) -> Self {
+        let model = view::build(&patch, layout);
+        let styles = syntax::highlight(&patch, true);
+        let added = patch
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.kind == LineKind::Add)
+            .count();
+        let deleted = patch
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .filter(|line| line.kind == LineKind::Del)
+            .count();
+        let row = model.first_content_row();
+        Self {
+            path,
+            staged,
+            patch,
+            model,
+            styles,
+            row,
+            offset: 0,
+            pan: 0,
+            query: None,
+            searching: false,
+            added,
+            deleted,
+        }
+    }
+
+    pub fn ensure_visible(&mut self, height: usize) {
+        if height == 0 {
+            return;
+        }
+        if self.row < self.offset {
+            self.offset = self.row;
+        } else if self.row >= self.offset + height {
+            self.offset = self.row + 1 - height;
+        }
+        self.offset = self.offset.min(self.model.len().saturating_sub(height));
+    }
+
+    pub fn visible_rows(&self, height: usize) -> std::ops::Range<usize> {
+        let end = (self.offset + height).min(self.model.len());
+        self.offset..end
+    }
+
+    pub fn gutter_width(&self) -> usize {
+        let widest = self
+            .model
+            .rows
+            .iter()
+            .filter_map(DiffRow::side)
+            .filter_map(|side| side.no)
+            .max()
+            .unwrap_or(1);
+        widest.to_string().len().max(3)
+    }
+
+    /// Move the cursor, clamped to the model. Headers are jumpable here: `n`
+    /// and `p` land on them deliberately.
+    pub fn move_row(&mut self, delta: isize) {
+        if self.model.is_empty() {
+            return;
+        }
+        let last = self.model.len() - 1;
+        let next = (self.row as isize + delta).clamp(0, last as isize);
+        self.row = next as usize;
+    }
+
+    pub fn jump_to(&mut self, row: usize) {
+        if !self.model.is_empty() {
+            self.row = row.min(self.model.len() - 1);
+        }
+    }
+}
+
 pub struct App {
     pub repo: Repo,
     pub repo_name: String,
@@ -73,6 +201,11 @@ pub struct App {
     pub rows: Vec<Row>,
     pub selected: usize,
     pub list_state: ListState,
+    pub focus: Focus,
+    /// Set by `--no-syntax`; also implied by a build without the feature.
+    pub no_syntax: bool,
+    pub diff: Option<DiffState>,
+    pub diff_layout: DiffLayout,
     pub should_quit: bool,
     pub notice: Option<String>,
 }
@@ -93,6 +226,10 @@ impl App {
             rows: Vec::new(),
             selected: 0,
             list_state: ListState::default(),
+            focus: Focus::Worktree,
+            no_syntax: cli.no_syntax,
+            diff: None,
+            diff_layout: DiffLayout::default(),
             should_quit: false,
             notice: None,
         };
@@ -116,6 +253,14 @@ impl App {
                 self.selected = index;
                 self.list_state.select(Some(index));
             }
+        }
+        // An open diff may be stale now; keep it on screen but re-read it.
+        if let Some(open) = self
+            .diff
+            .as_ref()
+            .map(|diff| (diff.path.clone(), diff.staged))
+        {
+            self.load_diff(open.0, open.1);
         }
         Ok(())
     }
@@ -167,6 +312,75 @@ impl App {
         self.selected_entry().map(|entry| entry.path.as_str())
     }
 
+    /// Which side of the index to show for the selected entry: the working tree
+    /// when it has unstaged changes (that is what the user is editing), the
+    /// index otherwise.
+    fn selected_staged_side(&self) -> bool {
+        self.selected_entry()
+            .map(|entry| entry.staged() && !entry.unstaged())
+            .unwrap_or(false)
+    }
+
+    pub fn open_selected(&mut self) {
+        let Some(path) = self.selected_path().map(str::to_owned) else {
+            self.notice = Some("nothing selected".to_owned());
+            return;
+        };
+        let staged = self.selected_staged_side();
+        self.load_diff(path, staged);
+    }
+
+    pub fn load_diff(&mut self, path: String, staged: bool) {
+        let context = match self.diff_layout {
+            DiffLayout::Aligned => ALIGNED_CONTEXT,
+            _ => CONTEXT,
+        };
+        match self.repo.diff(&path, staged, context) {
+            Ok(patch) => {
+                let untracked = self
+                    .snapshot
+                    .entries
+                    .iter()
+                    .any(|entry| entry.path == path && entry.kind == Kind::Untracked);
+                let mut state = DiffState::new(path, staged, patch, self.diff_layout);
+                if self.no_syntax {
+                    state.styles = syntax::PatchStyles::default();
+                }
+                if untracked {
+                    state.set_note("untracked file — its content appears here once staged (M2)");
+                }
+                self.diff = Some(state);
+                self.focus = Focus::Diff;
+            }
+            Err(err) => {
+                self.notice = Some(format!("could not read diff: {err}"));
+            }
+        }
+    }
+
+    /// Re-read the open diff with the current layout, keeping the cursor row.
+    fn reload_diff(&mut self) {
+        let Some((path, staged, row)) = self
+            .diff
+            .as_ref()
+            .map(|diff| (diff.path.clone(), diff.staged, diff.row))
+        else {
+            return;
+        };
+        let context = match self.diff_layout {
+            DiffLayout::Aligned => ALIGNED_CONTEXT,
+            _ => CONTEXT,
+        };
+        if let Ok(patch) = self.repo.diff(&path, staged, context) {
+            let mut state = DiffState::new(path, staged, patch, self.diff_layout);
+            if self.no_syntax {
+                state.styles = syntax::PatchStyles::default();
+            }
+            state.row = row.min(state.model.len().saturating_sub(1));
+            self.diff = Some(state);
+        }
+    }
+
     /// Handle one key press. Returns `true` if the screen needs a redraw.
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -177,6 +391,17 @@ impl App {
             return true;
         }
 
+        if self.diff.as_ref().is_some_and(|diff| diff.searching) {
+            return self.handle_search_key(key);
+        }
+
+        match self.focus {
+            Focus::Worktree => self.handle_worktree_key(key, ctrl),
+            Focus::Diff => self.handle_diff_key(key, ctrl),
+        }
+    }
+
+    fn handle_worktree_key(&mut self, key: KeyEvent, _ctrl: bool) -> bool {
         match key.code {
             KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
@@ -185,6 +410,9 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => self.select_edge(true),
             KeyCode::PageDown => self.move_selection(10),
             KeyCode::PageUp => self.move_selection(-10),
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
+                self.open_selected();
+            }
             KeyCode::Char('r') => {
                 if let Err(err) = self.refresh() {
                     self.notice = Some(format!("refresh failed: {err}"));
@@ -196,14 +424,141 @@ impl App {
                     Layout::Tree => Layout::Flat,
                 };
                 if self.layout == Layout::Tree {
-                    self.notice = Some("tree view arrives in M1 — flat for now".to_owned());
+                    self.notice = Some("tree view arrives in M4 — flat for now".to_owned());
                 }
             }
             KeyCode::Char(' ') => {
                 self.notice = Some("staging arrives in M2".to_owned());
             }
             KeyCode::Char('/') => {
-                self.notice = Some("search arrives in M3".to_owned());
+                self.notice = Some("worktree search arrives in M3".to_owned());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn handle_diff_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        if self.diff.is_none() {
+            self.focus = Focus::Worktree;
+            return true;
+        }
+        match key.code {
+            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
+                self.focus = Focus::Worktree;
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.diff_move(1),
+            KeyCode::Char('k') | KeyCode::Up => self.diff_move(-1),
+            KeyCode::PageDown => self.diff_move(10),
+            KeyCode::PageUp => self.diff_move(-10),
+            KeyCode::Char('g') | KeyCode::Home => self.diff_jump(0),
+            KeyCode::Char('G') | KeyCode::End => {
+                let last = self
+                    .diff
+                    .as_ref()
+                    .map_or(0, |diff| diff.model.len().saturating_sub(1));
+                self.diff_jump(last);
+            }
+            KeyCode::Char('d') if ctrl => self.diff_move(crate::ui::diff::HALF_PAGE as isize),
+            KeyCode::Char('u') if ctrl => self.diff_move(-(crate::ui::diff::HALF_PAGE as isize)),
+            KeyCode::Char('n') => self.diff_next(),
+            KeyCode::Char('p') => self.diff_previous_hunk(),
+            KeyCode::Char('|') => {
+                self.diff_layout = self.diff_layout.next();
+                self.reload_diff();
+            }
+            KeyCode::Char('+') | KeyCode::Char('=') => self.diff_pan(-4),
+            KeyCode::Char('-') => self.diff_pan(4),
+            KeyCode::Char('/') => {
+                if let Some(diff) = self.diff.as_mut() {
+                    diff.searching = true;
+                    diff.query = Some(String::new());
+                }
+            }
+            KeyCode::Char('r') => self.reload_diff(),
+            KeyCode::Char(' ') => {
+                self.notice = Some("hunk staging arrives in M2".to_owned());
+            }
+            KeyCode::Char('v') => {
+                self.notice = Some("visual line selection arrives in M2".to_owned());
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn diff_move(&mut self, delta: isize) {
+        if let Some(diff) = self.diff.as_mut() {
+            diff.move_row(delta);
+        }
+    }
+
+    fn diff_jump(&mut self, row: usize) {
+        if let Some(diff) = self.diff.as_mut() {
+            diff.jump_to(row);
+        }
+    }
+
+    fn diff_pan(&mut self, delta: isize) {
+        if let Some(diff) = self.diff.as_mut() {
+            diff.pan = (diff.pan as isize + delta).max(0) as usize;
+        }
+    }
+
+    fn diff_next(&mut self) {
+        let Some(diff) = self.diff.as_mut() else {
+            return;
+        };
+        match diff.query.clone() {
+            Some(query) => {
+                if let Some(row) = diff.model.find(&query, diff.row + 1) {
+                    diff.jump_to(row);
+                }
+            }
+            None => {
+                if let Some(row) = diff.model.next_hunk(diff.row) {
+                    diff.jump_to(row);
+                }
+            }
+        }
+    }
+
+    fn diff_previous_hunk(&mut self) {
+        let Some(diff) = self.diff.as_mut() else {
+            return;
+        };
+        if let Some(row) = diff.model.previous_hunk(diff.row.saturating_sub(1)) {
+            diff.jump_to(row);
+        }
+    }
+
+    fn handle_search_key(&mut self, key: KeyEvent) -> bool {
+        let Some(diff) = self.diff.as_mut() else {
+            return false;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                diff.searching = false;
+                diff.query = None;
+            }
+            KeyCode::Enter => {
+                diff.searching = false;
+                if let Some(query) = diff.query.clone()
+                    && let Some(row) = diff.model.find(&query, diff.row + 1)
+                {
+                    diff.jump_to(row);
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(query) = diff.query.as_mut() {
+                    query.pop();
+                }
+            }
+            KeyCode::Char(ch) => {
+                if let Some(query) = diff.query.as_mut() {
+                    query.push(ch);
+                }
             }
             _ => return false,
         }

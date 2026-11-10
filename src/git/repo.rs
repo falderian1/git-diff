@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use super::exec::{Git, GitError};
 use super::status::{self, ParseError, Snapshot};
+use crate::diff::unified::{self, FilePatch, PatchError};
 
 /// A state git left in the working tree that needs the user's attention.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +35,7 @@ impl Operation {
 pub enum RepoError {
     Git(GitError),
     Status(ParseError),
+    Patch(PatchError),
     NotARepository(PathBuf),
 }
 
@@ -42,6 +44,7 @@ impl fmt::Display for RepoError {
         match self {
             Self::Git(err) => write!(f, "{err}"),
             Self::Status(err) => write!(f, "could not parse `git status`: {err}"),
+            Self::Patch(err) => write!(f, "could not parse `git diff`: {err}"),
             Self::NotARepository(path) => {
                 write!(f, "{} is not inside a git repository", path.display())
             }
@@ -54,6 +57,7 @@ impl std::error::Error for RepoError {
         match self {
             Self::Git(err) => Some(err),
             Self::Status(err) => Some(err),
+            Self::Patch(err) => Some(err),
             Self::NotARepository(_) => None,
         }
     }
@@ -68,6 +72,12 @@ impl From<GitError> for RepoError {
 impl From<ParseError> for RepoError {
     fn from(err: ParseError) -> Self {
         Self::Status(err)
+    }
+}
+
+impl From<PatchError> for RepoError {
+    fn from(err: PatchError) -> Self {
+        Self::Patch(err)
     }
 }
 
@@ -155,6 +165,42 @@ impl Repo {
             "--untracked-files=all",
         ])?;
         Ok(status::parse(&output.stdout)?)
+    }
+
+    /// Read the patch for one path.
+    ///
+    /// `staged` selects the index-to-`HEAD` side, `context` the number of
+    /// unchanged lines around each hunk (the aligned view asks for everything).
+    /// Quotes are disabled so paths survive as UTF-8 instead of C-escapes, and
+    /// external diff drivers and textconv filters are switched off: a diff view
+    /// must show repository content, not whatever a stranger's `.gitattributes`
+    /// names as a filter.
+    pub fn diff(&self, path: &str, staged: bool, context: u32) -> Result<FilePatch, RepoError> {
+        let context = format!("-U{context}");
+        let mut args = vec![
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "core.fsmonitor=false",
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            // Renames cost nothing (git reuses the blob) and mean a moved file
+            // reads as a move instead of a delete plus an add.
+            "-M",
+            context.as_str(),
+        ];
+        if staged {
+            args.push("--cached");
+        }
+        args.push("--");
+        args.push(path);
+
+        let output = self.git.run_ok(&args)?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut files = unified::parse(&text)?;
+        Ok(files.drain(..).next().unwrap_or_default())
     }
 
     /// Detect an in-progress merge/rebase/cherry-pick/revert/bisect/am.

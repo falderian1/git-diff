@@ -5,7 +5,9 @@
 
 pub mod app;
 pub mod cli;
+pub mod diff;
 pub mod git;
+pub mod syntax;
 pub mod term;
 pub mod ui;
 
@@ -41,6 +43,22 @@ pub fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     }
 }
 
+/// The interactive path needs a real terminal on both ends; failing here with a
+/// sentence beats the raw `os error 6` crossterm would otherwise produce.
+fn require_terminal() -> Result<(), Box<dyn Error>> {
+    use std::io::IsTerminal;
+
+    if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotConnected,
+            "git-diff needs an interactive terminal (stdin and stdout must be a tty); \
+             use --frame to render one frame headlessly",
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Build the app, replay `--keys`, render one frame, and return it as text.
 ///
 /// No pty, no raw mode: this is what the snapshot tests and the `--frame`
@@ -67,6 +85,7 @@ pub fn render_frame(cli: &Cli, repo: Repo) -> Result<String, Box<dyn Error>> {
 }
 
 fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
+    require_terminal()?;
     let mut app = App::new(repo, cli)?;
     let _guard = TerminalGuard::enter()?;
 
