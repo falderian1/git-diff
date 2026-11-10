@@ -199,6 +199,65 @@ fn history_repo() -> Fixture {
     Fixture { _temp: temp, root }
 }
 
+/// A repository with a local branch, a remote-tracking branch, a tag, and two
+/// stashes — everything the branches and stash places display.
+fn refs_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    let remote = temp.path().join("remote.git");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+
+    write(&root, "README.md", "one\n");
+    git(&root, &["add", "README.md"]);
+    git_dated(
+        &root,
+        "2021-01-01T00:00:00+0000",
+        &["commit", "-m", "initial skeleton"],
+    );
+
+    // A real bare remote, so tracking counts are git's and not the fixture's.
+    let bare = format!("file://{}", remote.display());
+    git(
+        temp.path(),
+        &["init", "--bare", "-b", "main", &remote.to_string_lossy()],
+    );
+    git(&root, &["remote", "add", "origin", &bare]);
+    git(&root, &["push", "-u", "origin", "main"]);
+    git(&root, &["tag", "-a", "v0.1.0", "-m", "first release"]);
+
+    git(&root, &["switch", "-c", "feature"]);
+    write(&root, "src/lib.rs", "pub fn one() {}\n");
+    git(&root, &["add", "src/lib.rs"]);
+    git_dated(
+        &root,
+        "2021-02-01T00:00:00+0000",
+        &["commit", "-m", "add the parser"],
+    );
+    // One commit ahead of the remote: the row must show ↑1.
+    git(&root, &["push", "-u", "origin", "feature"]);
+    write(&root, "src/lib.rs", "pub fn one() -> u8 { 1 }\n");
+    // Dated, because the branches golden prints this sha: an unpinned clock
+    // would make the object id change on every run.
+    git_dated(
+        &root,
+        "2021-03-01T00:00:00+0000",
+        &["commit", "-am", "fix off-by-one"],
+    );
+    git(&root, &["switch", "main"]);
+
+    // Two stashes, newest first: one of a tracked change, one with an untracked
+    // file inside — the stats column must reflect both.
+    write(&root, "README.md", "one\ntwo\n");
+    git(&root, &["stash", "push", "-m", "half-written readme"]);
+    write(&root, "notes.txt", "scratch\n");
+    git(&root, &["stash", "push", "-u", "-m", "scratch notes"]);
+
+    Fixture { _temp: temp, root }
+}
+
 fn render(root: &Path, keys: Option<&str>) -> String {
     let cli = Cli {
         path: root.to_path_buf(),
@@ -762,4 +821,145 @@ fn reset_hard_asks_for_the_sha_before_it_runs() {
     );
     let subject = git_out(&fixture.root, &["log", "-1", "--pretty=%s"]);
     assert_eq!(subject.trim(), "fix off-by-one", "the reset ran too early");
+}
+
+#[test]
+fn branches_place_lists_locals_with_tracking_state() {
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("3"));
+    assert_snapshot("branches.txt", &frame);
+
+    assert!(frame.contains("local:2"), "both local branches:\n{frame}");
+    assert!(frame.contains("feature"), "the feature branch:\n{frame}");
+    assert!(
+        frame.contains("● main"),
+        "the current branch is marked:\n{frame}"
+    );
+    assert!(
+        frame.contains("↑1"),
+        "a branch one commit ahead of its upstream says so:\n{frame}"
+    );
+}
+
+#[test]
+fn tab_cycles_the_three_ref_sections() {
+    let fixture = refs_repo();
+    let remotes = render(&fixture.root, Some("3,tab"));
+    assert!(
+        remotes.contains("remotes:"),
+        "the section header moved:\n{remotes}"
+    );
+    assert!(
+        remotes.contains("origin/main"),
+        "a tracking branch:\n{remotes}"
+    );
+
+    let tags = render(&fixture.root, Some("3,tab,tab"));
+    assert!(tags.contains("tags:"), "the third section:\n{tags}");
+    assert!(tags.contains("v0.1.0"), "the annotated tag:\n{tags}");
+    assert!(
+        tags.contains("annotated"),
+        "a tag with a message says so:\n{tags}"
+    );
+}
+
+#[test]
+fn the_current_branch_cannot_be_deleted() {
+    // The head is pinned to the top of the list, so `d` on the first row hits
+    // the one branch git refuses to delete. Say why instead of failing later.
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("3,d"));
+    assert!(
+        frame.contains("that is the current branch"),
+        "deleting the checked-out branch must be refused with a reason:\n{frame}"
+    );
+    assert!(git_out(&fixture.root, &["branch", "--list", "main"]).contains("main"));
+}
+
+#[test]
+fn deleting_a_branch_requires_its_name() {
+    let fixture = refs_repo();
+    // Row 2 is `feature`; the head is row 1 by construction.
+    let frame = render(&fixture.root, Some("3,j,d"));
+    assert!(
+        frame.contains("type feature"),
+        "a delete must ask for the name it removes:\n{frame}"
+    );
+    assert!(
+        git_out(&fixture.root, &["branch", "--list", "feature"]).contains("feature"),
+        "the branch was deleted before the confirmation"
+    );
+}
+
+#[test]
+fn typing_the_branch_name_deletes_it() {
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("3,j,d,f,e,a,t,u,r,e,enter"));
+    assert!(
+        frame.contains("local:1"),
+        "the branch is still in the local section:\n{frame}"
+    );
+    assert!(
+        frame.contains("remotes:2"),
+        "the remote-tracking branch must survive a local delete:\n{frame}"
+    );
+    assert!(
+        git_out(&fixture.root, &["branch", "--list", "feature"]).is_empty(),
+        "the branch still exists in the repository"
+    );
+}
+
+#[test]
+fn stash_place_lists_the_stack_with_stats() {
+    let fixture = refs_repo();
+    // No golden: every stash row ends in a relative date ("just now", "3d ago"),
+    // so a snapshot would rot within the hour. The content is asserted instead.
+    let frame = render(&fixture.root, Some("4"));
+
+    assert!(frame.contains("stash@{0}"), "the newest stash:\n{frame}");
+    assert!(frame.contains("stash@{1}"), "the second stash:\n{frame}");
+    assert!(
+        frame.contains("scratch notes"),
+        "the subject the user gave it:\n{frame}"
+    );
+    assert!(
+        !frame.contains("WIP on"),
+        "the generated WIP prefix should be hidden:\n{frame}"
+    );
+}
+
+#[test]
+fn stash_peek_shows_the_files_of_one_stash() {
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("4,enter"));
+    assert_snapshot("stash_peek.txt", &frame);
+
+    assert!(
+        frame.contains("stash@{0}"),
+        "the peek names its stash:\n{frame}"
+    );
+    assert!(
+        frame.contains("notes.txt"),
+        "the file in that stash:\n{frame}"
+    );
+}
+
+#[test]
+fn the_scope_menu_is_the_gate_for_a_new_stash() {
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("4,s"));
+    assert!(
+        frame.contains("what should the stash take with it?"),
+        "{frame}"
+    );
+    assert!(frame.contains("●"), "the default scope is marked:\n{frame}");
+
+    // `u` moves the marker to the untracked scope without stashing yet.
+    let moved = render(&fixture.root, Some("4,s,u"));
+    assert_eq!(
+        git_out(&fixture.root, &["stash", "list"]).lines().count(),
+        2,
+        "choosing a scope stashed something"
+    );
+    assert!(moved.contains("untracked too"), "{moved}");
 }

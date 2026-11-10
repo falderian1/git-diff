@@ -1,5 +1,5 @@
 repo  main
-1 changes  2 history   3 commits
+1 changes  2 history  3 branches  4 stash   3 commits
  history  3 commits  enter inspect  a author  / message  p path  b branch  t tag  x reset  esc back
 ● HEAD→main fix off-by-one                                     git-diff tests 2021-03-01   5y ago 90ddd3e       +1 -1
 ● feature add the parser                                         git-diff tests 2021-02-01   5y ago 7910288          +1

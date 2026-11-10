@@ -36,7 +36,7 @@ Dependency budget (approximate, release + LTO + strip): ratatui, crossterm, clap
 ### 2. Changes (Source Control)
 
 - Groups in VS Code's order: **Staged Changes**, **Changes**, **Untracked**, **Conflicts**, with counts and per-group stage/unstage/discard.
-- Tree or flat list (`o` toggles). Flat in M2; the tree, with collapsible directories that apply an action to everything beneath, lands in M4 and the header says `[tree: M4]` until then.
+- Tree or flat list (`t` toggles). Flat today; the tree, with collapsible directories that apply an action to everything beneath, is the next milestone and the header says `[tree: M4]` until then.
 - Per file: status letter, rename source, conflict marker. Churn counts, the LFS flag, `$EDITOR` hand-off, copy path, `.gitignore` append, assume-unchanged and rename/delete actions arrive with their milestones.
 - Actions: stage, unstage, discard (double-press for tracked, typed filename for untracked, the word `discard` for a batch of untracked files), mark resolved (M5). An unmerged row is refused by stage and discard rather than silently staged with its conflict markers still in place.
 - Multi-select with `m`, range select with `Shift+j/k`; bulk stage/unstage/discard.
@@ -69,11 +69,11 @@ Reference frames for these surfaces live in `docs/design/` (`screenshot_20261110
 
 ### 5. Branches / remotes / tags / stash
 
-- Three sections in one place (local, remotes, tags) with upstream tracking words (`↑2 ↓3`, `gone`, `not published`).
-- Branch: checkout (with dirty-tree check), create, rename, delete (typed confirm; force for unmerged), set upstream, merge/rebase into current with conflict handoff.
-- Remote: add, rename, set-url, remove; fetch, push, pull, publish branch; push options for tags, prune, `--force-with-lease` (typed confirm).
-- Tag: create lightweight/annotated (message editor), delete local/remote.
-- Stash: create with staged/unstaged/untracked scope, apply, pop, drop (typed), peek diff.
+- Three sections in one place (local, remotes, tags), cycled with `tab`, with upstream tracking words (`↑2 ↓3`, `gone`, `not published`). The checked-out branch is pinned to the top of the local list, because it is the row a user looks for first and git refuses to delete it anyway.
+- Branch: checkout (with a dirty-tree check that names the files in the way), create, rename, delete (typed confirm; `-D` when the branch is ahead of its upstream), set upstream (empty answer clears it), merge/rebase into current with conflict handoff.
+- Remote: add (name, then url), rename, set-url, remove (typed); fetch, push, pull, publish branch; push options for tags, prune, `--force-with-lease` (typed confirm).
+- Tag: create lightweight at the selected commit, delete, push to a remote. Annotated tags are created by `git tag -a -F -` and need a tagger identity, which the fixture sets.
+- Stash: create with a scope menu (`s` staged, `t` tracked, `u` untracked too), apply, pop, drop (typed), peek. The peek is a two-pane view of the stash's own diff, parsed with the same parser as every other patch, and it passes `--include-untracked` so a stash made with `-u` shows the files it is holding.
 
 ### 6. Merge / conflict resolver
 
@@ -111,7 +111,10 @@ git-diff/
       log.rs                parse_log(bytes) -> [Commit], Repo::log / commit_detail
       stats.rs              per-page +x -y from one --shortstat call, aligned by oid
       actions.rs            checkout, branch, tag, cherry-pick, revert, reset
-      refs.rs  stash.rs  merge.rs  sync.rs                       (M4+)
+      refs.rs                for-each-ref parse, branch/remote/tag verbs
+      stash.rs               stash list/show/push/apply/pop/drop, scopes
+      sync.rs                fetch/pull/push worker threads + tty passthrough
+      merge.rs                                                      (next phase)
     diff/
       unified.rs             parse(&str) -> FilePatch
       view.rs                rows for inline / split, change blocks, emphasis pairing
@@ -271,7 +274,7 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 | M1 | Diff viewer: parse, VS Code-style inline + split, syntax, change-block nav, search, word emphasis | Both modes on a 50k-line file within budget — measured on a 100k-line file in release (`tests/perf.rs`): first paint 107 ms, 0.6 ms per frame, 3.7 ms to colour the first screen, 2.4 ms to jump to the end. The look is asserted against the rendered buffer, not a text snapshot (`tests/vscode_diff.rs`) |
 | M2 | Staging + commit: multi-select, hunk/line stage/unstage/discard, composer, watcher, job log (the tree view moved to M4) | Green suite including `tests/partial_patch.rs` (built patches re-applied with `git apply --cached --check` and compared to an independently computed index blob), `tests/writes.rs`, and frame tests that assert the repository state after a headless key replay; external edits refresh without losing the cursor |
 | M3 | History + graph: paging, lanes, refs, stats, inspector, commit actions | `src/history/graph.rs` draws linear, merge, octopus and criss-cross histories (unit tests assert the cells cell-by-cell), the log pages 200 at a time with the cursor kept across refresh (`tests/log.rs`), and every action is exercised against a real repository (`tests/history_actions.rs`); a frame replay shows the list, a filtered list, an inspector and the sha-typing reset gate |
-| M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle |
+| M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle — `tests/sync.rs` fetches, pushes and pulls against a real `file://` bare remote; `tests/refs.rs`, `tests/stash.rs` cover the verbs; frame tests replay checkout, delete, peek and the scope menu. Deferred to the next milestone: the tree view |
 | M5 | Conflict resolver: banner, 3-pane, block accept, fine merge, continue/abort | Merge and rebase conflict scenarios pass end-to-end |
 | M6 | Hardening: perf, error taxonomy, help, packaging, README, man page, release pipeline | Release binary < 9 MB, clippy clean, snapshot suite green on CI, bare-host `cargo build --release` and `PKGBUILD` build both succeed (packagers use their own toolchain, not ours), and `release.yml` publishes checksummed x86_64/aarch64 musl binaries whose `ldd` proves no dynamic deps |
 

@@ -1,10 +1,12 @@
 //! Rendering. Every function here is pure with respect to the repository: it
 //! reads [`App`] and paints, so a frame can be produced headlessly.
 
+pub mod branches;
 pub mod commit;
 pub mod diff;
 pub mod history;
 pub mod layout;
+pub mod stash;
 pub mod worktree;
 
 pub use layout::draw;

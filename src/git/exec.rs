@@ -98,6 +98,23 @@ impl Git {
         &self.cwd
     }
 
+    /// A pre-configured `git <args>` command, for callers that need control the
+    /// capture helpers cannot give them: a child whose stderr is streamed line by
+    /// line (`git/sync.rs`), or one attached to the real terminal so git can
+    /// prompt (`term::passthrough`).
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("git");
+        command
+            .arg("--no-pager")
+            .args(args)
+            .current_dir(&self.cwd)
+            .envs(BASE_ENV.iter().copied())
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE");
+        command
+    }
+
     /// Run `git <args>` and return the raw [`Output`] whatever the exit status.
     ///
     /// Used where a non-zero exit is an expected answer rather than a failure

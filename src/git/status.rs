@@ -29,6 +29,17 @@ pub enum Head {
     Unborn(String),
 }
 
+impl Head {
+    /// The branch name, when HEAD is on a branch — including an unborn one, so
+    /// "publish this branch" works on the first commit too.
+    pub fn branch_name(&self) -> Option<&str> {
+        match self {
+            Self::Branch(name) | Self::Unborn(name) => Some(name),
+            Self::Detached(_) => None,
+        }
+    }
+}
+
 impl fmt::Display for Head {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

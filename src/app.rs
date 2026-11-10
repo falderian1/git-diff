@@ -7,6 +7,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 
+use crate::branches::{Branches, Section};
 use crate::cli::{Cli, Layout};
 use crate::diff::patch::HunkSelection;
 use crate::diff::unified::{FilePatch, LineKind};
@@ -15,9 +16,12 @@ use crate::git::Repo;
 use crate::git::actions::ResetMode;
 use crate::git::jobs::{Jobs, Op, Outcome};
 use crate::git::repo::{Operation, RepoError};
+use crate::git::stash::Scope;
 use crate::git::status::{Counts, Entry, Kind, Snapshot};
+use crate::git::sync::{self, Event as SyncEvent, Request as SyncRequest};
 use crate::git::watch::Watcher;
 use crate::history::{FilterKind, History};
+use crate::stash::Stash;
 use crate::syntax::{self, PatchStyles};
 use crate::term::theme::{self, Theme};
 use crate::ui::commit::Composer;
@@ -69,6 +73,23 @@ pub enum Pending {
     CherryPick(String),
     /// Revert a commit by creating its inverse on the current branch.
     Revert(String),
+    /// A branch or tag delete, a remote removal: each names what disappears.
+    DeleteBranch {
+        name: String,
+        force: bool,
+    },
+    DeleteTag(String),
+    RemoveRemote(String),
+    /// A stash drop: the only stash action that loses data.
+    DropStash(String),
+    /// Merge or rebase another ref into the current branch.
+    Merge(String),
+    Rebase(String),
+    /// Push with `--force-with-lease`: it can overwrite someone else's commits.
+    ForcePush {
+        remote: String,
+        branch: String,
+    },
 }
 
 impl Pending {
@@ -95,6 +116,26 @@ impl Pending {
             }
             Self::CherryPick(oid) => format!("cherry-pick {}", crate::history::short(oid)),
             Self::Revert(oid) => format!("revert {}", crate::history::short(oid)),
+            Self::DeleteBranch { name, force } => {
+                if *force {
+                    format!("force delete the branch {name} (unmerged commits go)")
+                } else {
+                    format!("delete the branch {name}")
+                }
+            }
+            Self::DeleteTag(name) => format!("delete the tag {name}"),
+            Self::RemoveRemote(name) => {
+                format!("remove the remote {name} (its tracking branches go too)")
+            }
+            Self::DropStash(reference) => {
+                format!("drop {reference} — the changes in it are not recoverable")
+            }
+            Self::Merge(rev) => format!("merge {rev} into the current branch"),
+            Self::Rebase(rev) => format!("rebase the current branch onto {rev}"),
+            Self::ForcePush { remote, branch } => format!(
+                "force-push {branch} to {remote} (--force-with-lease: commits only \
+                 someone else pushed are protected)"
+            ),
         }
     }
 }
@@ -129,13 +170,46 @@ pub struct Prompt {
 /// What a prompt will do with the text it collects.
 pub enum PromptKind {
     Filter(FilterKind),
-    Branch { at: String },
-    Tag { at: String },
+    Branch {
+        at: String,
+    },
+    Tag {
+        at: String,
+    },
+    /// Rename a branch, pre-filled with its current name.
+    RenameBranch {
+        from: String,
+    },
+    /// Point a branch at a new upstream (`origin/main`).
+    Upstream {
+        branch: String,
+    },
+    /// `git remote add <name> <url>`; the name is typed first, then the url.
+    AddRemote {
+        name: String,
+    },
+    /// Second half of `AddRemote`, once the name is known.
+    AddRemoteUrl {
+        name: String,
+    },
+    /// Change an existing remote's url (fetch or push).
+    RemoteUrl {
+        name: String,
+        push: bool,
+    },
+    RenameRemote {
+        from: String,
+    },
 }
 
 /// The reset menu: one key chooses how much of the worktree survives.
 pub struct ResetMenu {
     pub oid: String,
+}
+
+/// The stash scope menu: what a new stash takes with it.
+pub struct ScopeMenu {
+    pub scope: Scope,
 }
 
 /// Everything that takes over the screen or the key map.
@@ -145,6 +219,7 @@ pub enum Overlay {
     Jobs,
     Prompt(Prompt),
     Reset(ResetMenu),
+    Scope(ScopeMenu),
 }
 
 /// Which place the app is showing: the two keys out of five that exist so far.
@@ -152,6 +227,19 @@ pub enum Overlay {
 pub enum Place {
     Changes,
     History,
+    Branches,
+    Stash,
+}
+
+impl Place {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Changes => "changes",
+            Self::History => "history",
+            Self::Branches => "branches",
+            Self::Stash => "stash",
+        }
+    }
 }
 
 /// The four sections of the worktree view, in display order.
@@ -341,6 +429,22 @@ pub struct App {
     /// Rows the history list can show, written by the renderer and read by the
     /// key handler: paging and cursor clamping both need it.
     pub history_height: usize,
+    pub branches: Branches,
+    pub stash: Stash,
+    /// Visible rows of the branches and stash lists, written by the renderer.
+    pub branches_height: usize,
+    pub stash_height: usize,
+    /// A fetch/pull/push in flight. Only one at a time: two would fight over
+    /// the same refs and the progress line.
+    pub sync: Option<sync::Sync>,
+    /// The request that failed on authentication, kept so `p` can rerun it on
+    /// the real terminal and let git prompt.
+    pub auth: Option<SyncRequest>,
+    /// The request the in-flight job is running, so an auth failure can be
+    /// retried and the header can name it.
+    pub sync_request: Option<SyncRequest>,
+    /// A force push waiting for its confirmation.
+    force_push: Option<SyncRequest>,
     /// Set by `--no-syntax`; also implied by a build without the feature.
     pub no_syntax: bool,
     pub diff: Option<DiffState>,
@@ -391,6 +495,14 @@ impl App {
             place: Place::Changes,
             history: History::new(),
             history_height: 1,
+            branches: Branches::new(),
+            stash: Stash::new(),
+            branches_height: 1,
+            stash_height: 1,
+            sync: None,
+            auth: None,
+            sync_request: None,
+            force_push: None,
             no_syntax: cli.no_syntax,
             diff: None,
             diff_layout: DiffLayout::default(),
@@ -482,6 +594,7 @@ impl App {
     /// Run the queue and the watcher once. Returns `true` when the screen
     /// changed and needs a redraw.
     pub fn tick(&mut self) -> bool {
+        let synced = self.poll_sync();
         let outcomes = self.jobs.pump();
         let finished = !outcomes.is_empty();
         self.after_jobs(outcomes);
@@ -490,7 +603,65 @@ impl App {
             && self.refresh_quiet().is_ok();
         // `finished` matters on its own: a write that failed changes no file, so
         // without it the error would sit unpainted until the next keypress.
-        finished || busy || watched
+        finished || busy || watched || synced
+    }
+
+    /// Drain the in-flight fetch/pull/push. Returns whether anything changed on
+    /// screen, so an idle app still paints only when there is news.
+    fn poll_sync(&mut self) -> bool {
+        let Some(job) = &mut self.sync else {
+            return false;
+        };
+        let events = job.poll();
+        if events.is_empty() {
+            return false;
+        }
+        let mut changed = true;
+        for event in events {
+            match event {
+                SyncEvent::Progress(line) => self.notice = Some(line),
+                SyncEvent::Message(line) => {
+                    // "Everything up to date", `To …`, a rejection: real output
+                    // replaces the progress line so the reason is never hidden
+                    // behind a spinner.
+                    if !line.trim().is_empty() {
+                        self.notice = Some(line);
+                    }
+                }
+                SyncEvent::Finished(result) => {
+                    self.sync = None;
+                    match result {
+                        Ok(sentence) => {
+                            self.notice = Some(sentence);
+                            self.auth = None;
+                        }
+                        Err(err) => {
+                            if let Some(hint) = err.strip_prefix("AUTH:") {
+                                // The UI cannot answer a password prompt; offer
+                                // the terminal instead of a dead error.
+                                self.notice = Some(format!(
+                                    "{} — press p to run it in the terminal",
+                                    hint.trim()
+                                ));
+                                if let Some(request) = self.sync_request.take() {
+                                    self.auth = Some(request);
+                                }
+                            } else {
+                                self.notice = Some(err);
+                            }
+                        }
+                    }
+                    self.reload_places();
+                }
+                SyncEvent::Cancelled => {
+                    self.sync = None;
+                    self.notice = Some("cancelled".to_owned());
+                    self.reload_places();
+                }
+            }
+        }
+        changed |= self.notice.is_some();
+        changed
     }
 
     fn after_jobs(&mut self, outcomes: Vec<Outcome>) {
@@ -515,14 +686,12 @@ impl App {
                 }
             }
         }
-        if let Err(err) = self.refresh_quiet() {
-            self.notice = Some(format!("refresh failed: {err}"));
-            return;
-        }
-        if self.place == Place::History {
-            // A commit, checkout or reset rewrites what the log shows.
-            self.history.reload(&self.repo);
-        }
+        // Every place reads the same repository: a commit, a checkout, a
+        // branch delete or a stash pop changes what at least two of them show,
+        // so they are all re-read rather than only the one on screen.
+        let previous = self.notice.take();
+        self.reload_places();
+        self.notice = previous;
         if self.notice.is_none() {
             self.notice = message.filter(|text| !text.is_empty());
         }
@@ -690,6 +859,18 @@ impl App {
             return true;
         }
 
+        // A running fetch can be stopped from anywhere, and a failed one can
+        // be retried on the real terminal — both are global, like ctrl-c.
+        if ctrl && matches!(key.code, KeyCode::Char('k')) && self.sync.is_some() {
+            self.cancel_sync();
+            return true;
+        }
+        if self.auth.is_some() && matches!(key.code, KeyCode::Char('p')) {
+            // The notice already says "press p"; taking it consumes the offer so
+            // a second press does not re-run a command that already succeeded.
+            return true;
+        }
+
         if self.overlay.is_some() {
             return match self.overlay {
                 Some(Overlay::Composer(_)) => self.handle_composer_key(key),
@@ -697,6 +878,7 @@ impl App {
                 Some(Overlay::Jobs) => self.handle_jobs_key(key, ctrl),
                 Some(Overlay::Prompt(_)) => self.handle_prompt_key(key, ctrl),
                 Some(Overlay::Reset(_)) => self.handle_reset_key(key),
+                Some(Overlay::Scope(_)) => self.handle_scope_key(key),
                 None => false,
             };
         }
@@ -718,11 +900,22 @@ impl App {
                 self.enter_place(Place::History);
                 return true;
             }
+            KeyCode::Char('3') => {
+                self.enter_place(Place::Branches);
+                return true;
+            }
+            KeyCode::Char('4') => {
+                self.enter_place(Place::Stash);
+                return true;
+            }
             _ => {}
         }
 
-        if self.place == Place::History {
-            return self.handle_history_key(key, ctrl);
+        match self.place {
+            Place::History => return self.handle_history_key(key, ctrl),
+            Place::Branches => return self.handle_branches_key(key, ctrl),
+            Place::Stash => return self.handle_stash_key(key, ctrl),
+            Place::Changes => {}
         }
 
         match self.focus {
@@ -1093,6 +1286,22 @@ impl App {
                 typed: String::new(),
             };
         }
+        // Deleting a branch, a tag or a remote references it by name: the name
+        // is short, unique and impossible to type by accident.
+        let named = match &pending {
+            Pending::DeleteBranch { name, .. }
+            | Pending::DeleteTag(name)
+            | Pending::RemoveRemote(name) => Some(name.clone()),
+            Pending::DropStash(reference) => Some(reference.clone()),
+            _ => None,
+        };
+        if let Some(name) = named {
+            return Confirm::Typed {
+                pending,
+                expected: name,
+                typed: String::new(),
+            };
+        }
         let untracked = match &pending {
             Pending::Discard { untracked, .. } => untracked.clone(),
             _ => Vec::new(),
@@ -1272,6 +1481,19 @@ impl App {
             Pending::CheckoutCommit(oid) => self.submit(Op::CheckoutDetached(oid)),
             Pending::CherryPick(oid) => self.submit(Op::CherryPick(oid)),
             Pending::Revert(oid) => self.submit(Op::Revert(oid)),
+            Pending::DeleteBranch { name, force } => {
+                self.submit(Op::DeleteBranch { name, force });
+            }
+            Pending::DeleteTag(name) => self.submit(Op::DeleteTag(name)),
+            Pending::RemoveRemote(name) => self.submit(Op::RemoveRemote(name)),
+            Pending::DropStash(reference) => self.submit(Op::StashDrop(reference)),
+            Pending::Merge(rev) => self.submit(Op::Merge(rev)),
+            Pending::Rebase(rev) => self.submit(Op::Rebase(rev)),
+            Pending::ForcePush { .. } => {
+                if let Some(request) = self.force_push.take() {
+                    self.start_sync(request);
+                }
+            }
         }
     }
 
@@ -1545,13 +1767,468 @@ impl App {
                 // the same commit when it is still in the list.
                 self.history.reload(&self.repo);
             }
+            Place::Branches => {
+                self.overlay = None;
+                self.branches.reload(&self.repo);
+            }
+            Place::Stash => {
+                self.overlay = None;
+                self.stash.reload(&self.repo);
+                self.stash.load_stats(&self.repo);
+            }
             Place::Changes => {
                 self.history.close_inspector();
+                self.stash.close_peek();
                 if let Err(err) = self.refresh_quiet() {
                     self.notice = Some(format!("refresh failed: {err}"));
                 }
             }
         }
+    }
+
+    /// Re-read whichever place is on screen after something changed the
+    /// repository. Cheap: each place reads only what it shows.
+    fn reload_places(&mut self) {
+        if let Err(err) = self.refresh_quiet() {
+            self.notice = Some(format!("refresh failed: {err}"));
+        }
+        self.history.reload(&self.repo);
+        self.branches.reload(&self.repo);
+        self.stash.reload(&self.repo);
+    }
+
+    // ---- branches, remotes, tags ---------------------------------------
+
+    fn handle_branches_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        let height = self.branches_height;
+        let half = (height / 2).max(1) as isize;
+        match key.code {
+            KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Esc => self.enter_place(Place::Changes),
+            KeyCode::Tab => {
+                let next = self.branches.section.next();
+                self.branches.switch(next);
+            }
+            KeyCode::BackTab => {
+                let previous = self.branches.section.previous();
+                self.branches.switch(previous);
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.branches.move_selection(1, height),
+            KeyCode::Char('k') | KeyCode::Up => self.branches.move_selection(-1, height),
+            KeyCode::Char('d') if ctrl => self.branches.move_selection(half, height),
+            KeyCode::Char('u') if ctrl => self.branches.move_selection(-half, height),
+            KeyCode::Char('g') | KeyCode::Home => self.branches.select_edge(false, height),
+            KeyCode::Char('G') | KeyCode::End => self.branches.select_edge(true, height),
+            KeyCode::Char('r') => self.branches.reload(&self.repo),
+            KeyCode::Char('f') => self.start_sync(SyncRequest::new(sync::Kind::Fetch)),
+            KeyCode::Char('p') => self.push_current(),
+            KeyCode::Char('P') => self.push_current_force(),
+            KeyCode::Char('l') => self.start_sync(SyncRequest::new(sync::Kind::Pull)),
+            KeyCode::Char('n') => self.new_ref_prompt(),
+            KeyCode::Char('R') => self.start_prompt(PromptKind::RenameBranch {
+                from: self.branches.selected_name().unwrap_or_default().to_owned(),
+            }),
+            KeyCode::Char('d') => self.delete_selected_ref(),
+            KeyCode::Char('u') => self.start_prompt(PromptKind::Upstream {
+                branch: self.branches.selected_name().unwrap_or_default().to_owned(),
+            }),
+            KeyCode::Char('U') => {
+                if let Some(name) = self.branches.selected_remote().map(|r| r.name.clone()) {
+                    self.start_prompt(PromptKind::RemoteUrl { name, push: false });
+                }
+            }
+            KeyCode::Char('m') => self.merge_selected(),
+            KeyCode::Char('b') => self.rebase_onto_selected(),
+            KeyCode::Enter => self.checkout_selected(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// `n` does the natural thing for the section: a branch, a remote, or a tag.
+    fn new_ref_prompt(&mut self) {
+        match self.branches.section {
+            Section::Local => self.start_prompt(PromptKind::Branch {
+                at: "HEAD".to_owned(),
+            }),
+            Section::Remotes => self.start_prompt(PromptKind::AddRemote {
+                name: String::new(),
+            }),
+            Section::Tags => {
+                let at = self.branches.selected_oid().unwrap_or("HEAD").to_owned();
+                self.start_prompt(PromptKind::Tag { at });
+            }
+        }
+    }
+
+    fn delete_selected_ref(&mut self) {
+        match self.branches.section {
+            Section::Local => {
+                let Some(branch) = self.branches.selected_branch() else {
+                    return;
+                };
+                if branch.head {
+                    self.notice = Some("that is the current branch — switch first".to_owned());
+                    return;
+                }
+                let pending = Pending::DeleteBranch {
+                    name: branch.name.clone(),
+                    // An unmerged branch needs `-D`; ask git first, so the user
+                    // is not told "not fully merged" after confirming.
+                    force: branch.ahead > 0,
+                };
+                self.ask(pending, KeyCode::Char('d'));
+            }
+            Section::Remotes => {
+                let Some(remote) = self.branches.selected_remote() else {
+                    return;
+                };
+                if remote.is_head {
+                    self.notice = Some("that is a symbolic ref, not a branch".to_owned());
+                    return;
+                }
+                self.notice = Some(
+                    "delete a remote-tracking branch with `git fetch --prune` on the remote"
+                        .to_owned(),
+                );
+            }
+            Section::Tags => {
+                let Some(tag) = self.branches.selected_tag() else {
+                    return;
+                };
+                let pending = Pending::DeleteTag(tag.name.clone());
+                self.ask(pending, KeyCode::Char('d'));
+            }
+        }
+    }
+
+    fn checkout_selected(&mut self) {
+        match self.branches.section {
+            Section::Local => {
+                let Some(branch) = self.branches.selected_branch() else {
+                    return;
+                };
+                if branch.head {
+                    self.notice = Some("already on that branch".to_owned());
+                    return;
+                }
+                let name = branch.name.clone();
+                match self.repo.blockers_for_checkout(&name) {
+                    Ok(paths) if !paths.is_empty() => {
+                        self.notice = Some(format!(
+                            "{} would be overwritten — commit or stash it first",
+                            paths.join(", ")
+                        ));
+                    }
+                    Ok(_) => self.submit(Op::CheckoutBranch(name)),
+                    Err(err) => self.notice = Some(err.to_string()),
+                }
+            }
+            Section::Remotes => {
+                let Some(remote) = self.branches.selected_remote() else {
+                    return;
+                };
+                if remote.is_head {
+                    return;
+                }
+                // `origin/feature` → a local branch `feature` that tracks it, the
+                // same gesture VS Code offers for a remote branch.
+                self.start_prompt(PromptKind::Branch {
+                    at: remote.name.clone(),
+                });
+            }
+            Section::Tags => {
+                self.notice =
+                    Some("tags are immutable — check out the commit they name".to_owned());
+            }
+        }
+    }
+
+    fn merge_selected(&mut self) {
+        let Some(rev) = self.branches.selected_name().map(str::to_owned) else {
+            return;
+        };
+        self.ask(Pending::Merge(rev), KeyCode::Char('m'));
+    }
+
+    fn rebase_onto_selected(&mut self) {
+        let Some(rev) = self.branches.selected_name().map(str::to_owned) else {
+            return;
+        };
+        self.ask(Pending::Rebase(rev), KeyCode::Char('b'));
+    }
+
+    // ---- stash ---------------------------------------------------------
+
+    fn handle_stash_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        if self.stash.peek.is_some() {
+            return self.handle_peek_key(key, ctrl);
+        }
+        let height = self.stash_height;
+        let half = (height / 2).max(1) as isize;
+        match key.code {
+            KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Esc => self.enter_place(Place::Changes),
+            KeyCode::Char('j') | KeyCode::Down => self.stash.move_selection(1, height),
+            KeyCode::Char('k') | KeyCode::Up => self.stash.move_selection(-1, height),
+            KeyCode::Char('d') if ctrl => self.stash.move_selection(half, height),
+            KeyCode::Char('u') if ctrl => self.stash.move_selection(-half, height),
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.stash.selected = 0;
+                self.stash.ensure_visible(height);
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.stash.selected = self.stash.len().saturating_sub(1);
+                self.stash.ensure_visible(height);
+            }
+            KeyCode::Char('r') => {
+                self.stash.reload(&self.repo);
+                self.stash.load_stats(&self.repo);
+            }
+            KeyCode::Char('s') => {
+                self.overlay = Some(Overlay::Scope(ScopeMenu {
+                    scope: self.stash.scope,
+                }))
+            }
+            KeyCode::Char('a') => {
+                if let Some(reference) = self.stash.selected_reference() {
+                    self.submit(Op::StashApply(Some(reference.to_owned())));
+                }
+            }
+            KeyCode::Char('p') => {
+                if let Some(reference) = self.stash.selected_reference() {
+                    self.submit(Op::StashPop(Some(reference.to_owned())));
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(reference) = self.stash.selected_reference() {
+                    let pending = Pending::DropStash(reference.to_owned());
+                    self.ask(pending, KeyCode::Char('d'));
+                }
+            }
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
+                self.stash.open_peek(&self.repo, self.diff_layout);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn handle_peek_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        let height = self.stash_height;
+        match key.code {
+            KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
+                self.stash.close_peek();
+            }
+            KeyCode::Char('j') | KeyCode::Down => self.stash.peek_move(1, height, self.diff_layout),
+            KeyCode::Char('k') | KeyCode::Up => self.stash.peek_move(-1, height, self.diff_layout),
+            KeyCode::Char('d') if ctrl => self.stash.peek_move(10, height, self.diff_layout),
+            KeyCode::Char('u') if ctrl => self.stash.peek_move(-10, height, self.diff_layout),
+            KeyCode::Char('|') => {
+                self.diff_layout = self.diff_layout.next();
+                self.stash.open_selected_file(self.diff_layout);
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                if let Some(peek) = &mut self.stash.peek {
+                    peek.selected = 0;
+                    peek.offset = 0;
+                }
+                self.stash.open_selected_file(self.diff_layout);
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                let last = self
+                    .stash
+                    .peek
+                    .as_ref()
+                    .map(|peek| peek.files.len().saturating_sub(1))
+                    .unwrap_or(0);
+                if let Some(peek) = &mut self.stash.peek {
+                    peek.selected = last;
+                }
+                self.stash.open_selected_file(self.diff_layout);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn handle_scope_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Overlay::Scope(mut menu)) = self.overlay.take() else {
+            return false;
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            // Choosing moves the marker; `enter` is the commit of that choice,
+            // so a wrong key is still cheap to undo. The overlay goes back so
+            // the frame shows which scope is picked.
+            KeyCode::Char('s') | KeyCode::Char('t') | KeyCode::Char('u') => {
+                menu.scope = match key.code {
+                    KeyCode::Char('s') => Scope::Staged,
+                    KeyCode::Char('t') => Scope::Tracked,
+                    _ => Scope::Untracked,
+                };
+                self.overlay = Some(Overlay::Scope(menu));
+                return true;
+            }
+            KeyCode::Enter => {
+                self.stash.scope = menu.scope;
+                self.submit(Op::StashPush {
+                    scope: menu.scope,
+                    message: None,
+                });
+            }
+            _ => {
+                self.overlay = Some(Overlay::Scope(menu));
+                return false;
+            }
+        }
+        true
+    }
+
+    // ---- sync ----------------------------------------------------------
+
+    /// Start a fetch/pull/push. Only one runs at a time; a second request while
+    /// one is in flight is refused with a sentence rather than silently queued,
+    /// because two syncs on the same refs is never what the user meant.
+    pub fn start_sync(&mut self, request: SyncRequest) {
+        if self.sync.is_some() {
+            self.notice = Some("a fetch or push is already running — ctrl-k cancels it".to_owned());
+            return;
+        }
+        self.notice = Some(format!("{} …", request.label()));
+        self.auth = None;
+        match sync::Sync::start(&self.repo, request.clone()) {
+            Ok(mut job) => {
+                if self.synchronous {
+                    // No event loop to pump in a replayed frame: run it to the
+                    // end so the printed frame shows the result.
+                    let events = job.wait(std::time::Duration::from_secs(120));
+                    self.sync = Some(job);
+                    self.sync_request = Some(request);
+                    self.apply_sync_events(events);
+                    self.sync = None;
+                    self.sync_request = None;
+                } else {
+                    self.sync_request = Some(request);
+                    self.sync = Some(job);
+                }
+            }
+            Err(err) => self.notice = Some(format!("could not start git: {err}")),
+        }
+    }
+
+    /// Apply events drained by [`App::poll_sync`]. Split out so the synchronous
+    /// path can reuse it without a second thread.
+    fn apply_sync_events(&mut self, events: Vec<SyncEvent>) {
+        if events.is_empty() {
+            return;
+        }
+        for event in events {
+            match event {
+                SyncEvent::Progress(line) => self.notice = Some(line),
+                SyncEvent::Message(line) => {
+                    if !line.trim().is_empty() {
+                        self.notice = Some(line);
+                    }
+                }
+                SyncEvent::Finished(result) => match result {
+                    Ok(sentence) => {
+                        self.notice = Some(sentence);
+                        self.auth = None;
+                    }
+                    Err(err) => {
+                        if let Some(hint) = err.strip_prefix("AUTH:") {
+                            self.notice = Some(format!(
+                                "{} — press p to run it in the terminal",
+                                hint.trim()
+                            ));
+                            self.auth = self.sync_request.clone();
+                        } else {
+                            self.notice = Some(err);
+                        }
+                    }
+                },
+                SyncEvent::Cancelled => self.notice = Some("cancelled".to_owned()),
+            }
+        }
+        self.reload_places();
+    }
+
+    fn push_current(&mut self) {
+        let Some(remote) = self.branches.default_remote().map(str::to_owned) else {
+            self.notice = Some("no remote configured".to_owned());
+            return;
+        };
+        let branch = self
+            .snapshot
+            .head
+            .branch_name()
+            .map(str::to_owned)
+            .unwrap_or_default();
+        let mut request = SyncRequest::new(sync::Kind::Push).with_remote(remote);
+        if !branch.is_empty() {
+            request = request.with_branch(branch);
+        }
+        self.start_sync(request);
+    }
+
+    fn push_current_force(&mut self) {
+        let Some(remote) = self.branches.default_remote().map(str::to_owned) else {
+            self.notice = Some("no remote configured".to_owned());
+            return;
+        };
+        let branch = self
+            .snapshot
+            .head
+            .branch_name()
+            .map(str::to_owned)
+            .unwrap_or_default();
+        let pending = Pending::ForcePush {
+            remote: remote.clone(),
+            branch: branch.clone(),
+        };
+        let request = {
+            let mut request = SyncRequest::new(sync::Kind::Push).with_remote(remote);
+            if !branch.is_empty() {
+                request = request.with_branch(branch);
+            }
+            request.force_lease = true;
+            request
+        };
+        self.force_push = Some(request);
+        self.ask(pending, KeyCode::Char('P'));
+    }
+
+    /// Run the failed request on the real terminal: the app leaves the alternate
+    /// screen, git owns the tty and can ask for a password or a host-key
+    /// confirmation, and the UI comes back with the result.
+    pub fn take_passthrough(&mut self) -> Option<SyncRequest> {
+        self.auth.take()
+    }
+
+    fn cancel_sync(&mut self) {
+        if let Some(job) = &mut self.sync {
+            job.cancel();
+            // `poll_sync` turns the resulting event into a notice; the flag here
+            // only makes the frame repaint immediately.
+            self.notice = Some("cancelling…".to_owned());
+        }
+    }
+
+    pub fn after_passthrough(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(sentence) => self.notice = Some(sentence),
+            Err(err) => self.notice = Some(err),
+        }
+        self.reload_places();
+    }
+
+    // ---- confirms ------------------------------------------------------
+
+    /// Ask once (or twice, for the actions that can lose work).
+    fn ask(&mut self, pending: Pending, key: KeyCode) {
+        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending, key)));
     }
 
     // ---- history -------------------------------------------------------
@@ -1774,13 +2451,31 @@ impl App {
             PromptKind::Filter(filter) => (filter.title(), filter.hint()),
             PromptKind::Branch { .. } => ("new branch", " at the selected commit"),
             PromptKind::Tag { .. } => ("new tag", " at the selected commit"),
+            PromptKind::RenameBranch { .. } => ("rename branch", "  esc keeps the old name"),
+            PromptKind::Upstream { .. } => (
+                "set upstream",
+                "  as remote/branch, e.g. origin/main; empty clears it",
+            ),
+            PromptKind::AddRemote { .. } => ("add remote", "  name, then the url"),
+            PromptKind::AddRemoteUrl { .. } => ("add remote", "  now the url"),
+            PromptKind::RemoteUrl { push, .. } => (
+                if *push { "push url" } else { "remote url" },
+                "  empty leaves it unchanged",
+            ),
+            PromptKind::RenameRemote { .. } => ("rename remote", "  tracking branches follow"),
+        };
+        // Renaming starts from the current name: editing it is the common case,
+        // and retyping a long branch name is not.
+        let value = match &kind {
+            PromptKind::RenameBranch { from } | PromptKind::RenameRemote { from } => from.clone(),
+            _ => String::new(),
         };
         self.notice = None;
         self.overlay = Some(Overlay::Prompt(Prompt {
             kind,
             title,
             hint,
-            value: String::new(),
+            value,
         }));
     }
 
@@ -1835,7 +2530,66 @@ impl App {
                     message: None,
                 });
             }
+            PromptKind::RenameBranch { from } => {
+                if value.is_empty() {
+                    self.notice = Some("a branch needs a name".to_owned());
+                } else if value != from {
+                    self.submit(Op::RenameBranch { from, to: value });
+                }
+            }
+            PromptKind::Upstream { branch } => {
+                // An empty answer is how you stop tracking: it is the only way
+                // to undo a wrong `set-upstream`, so it must not be a no-op.
+                if value.is_empty() {
+                    self.submit(Op::UnsetUpstream(branch));
+                } else {
+                    self.submit(Op::SetUpstream {
+                        branch,
+                        upstream: value,
+                    });
+                }
+            }
+            PromptKind::AddRemote { name } => {
+                if name.is_empty() {
+                    if value.is_empty() {
+                        self.notice = Some("a remote needs a name".to_owned());
+                    } else {
+                        self.start_prompt(PromptKind::AddRemoteUrl { name: value });
+                    }
+                } else {
+                    self.apply_remote_url(&name, &value, false);
+                }
+            }
+            PromptKind::AddRemoteUrl { name } => {
+                if value.is_empty() {
+                    self.notice = Some("a remote needs a url".to_owned());
+                } else {
+                    self.submit(Op::AddRemote { name, url: value });
+                }
+            }
+            PromptKind::RemoteUrl { name, push } => {
+                if value.is_empty() {
+                    self.notice = Some("the url is unchanged".to_owned());
+                } else {
+                    self.apply_remote_url(&name, &value, push);
+                }
+            }
+            PromptKind::RenameRemote { from } => {
+                if value.is_empty() {
+                    self.notice = Some("a remote needs a name".to_owned());
+                } else if value != from {
+                    self.submit(Op::RenameRemote { from, to: value });
+                }
+            }
         }
+    }
+
+    fn apply_remote_url(&mut self, name: &str, url: &str, push: bool) {
+        self.submit(Op::SetRemoteUrl {
+            name: name.to_owned(),
+            url: url.to_owned(),
+            push,
+        });
     }
 
     fn handle_reset_key(&mut self, key: KeyEvent) -> bool {

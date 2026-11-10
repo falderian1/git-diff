@@ -91,6 +91,23 @@ impl FilePatch {
         }
     }
 
+    /// `(insertions, deletions)` for a file's hunks, ignoring the `NoNewline`
+    /// markers git appends after a final line without a trailing newline.
+    pub fn counts(&self) -> (u64, u64) {
+        let mut insertions = 0;
+        let mut deletions = 0;
+        for hunk in &self.hunks {
+            for line in &hunk.lines {
+                match line.kind {
+                    LineKind::Add => insertions += 1,
+                    LineKind::Del => deletions += 1,
+                    LineKind::Context | LineKind::NoNewline => {}
+                }
+            }
+        }
+        (insertions, deletions)
+    }
+
     pub fn line_count(&self) -> usize {
         self.hunks.iter().map(|hunk| hunk.lines.len()).sum()
     }

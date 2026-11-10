@@ -78,6 +78,49 @@ pub enum Op {
         mode: crate::git::actions::ResetMode,
         rev: String,
     },
+    // ---- branches, tags, remotes (M4) ----
+    RenameBranch {
+        from: String,
+        to: String,
+    },
+    DeleteBranch {
+        name: String,
+        force: bool,
+    },
+    SetUpstream {
+        branch: String,
+        upstream: String,
+    },
+    UnsetUpstream(String),
+    Merge(String),
+    Rebase(String),
+    DeleteTag(String),
+    PushTag {
+        remote: String,
+        tag: String,
+    },
+    AddRemote {
+        name: String,
+        url: String,
+    },
+    RenameRemote {
+        from: String,
+        to: String,
+    },
+    SetRemoteUrl {
+        name: String,
+        url: String,
+        push: bool,
+    },
+    RemoveRemote(String),
+    // ---- stash ----
+    StashPush {
+        scope: crate::git::stash::Scope,
+        message: Option<String>,
+    },
+    StashApply(Option<String>),
+    StashPop(Option<String>),
+    StashDrop(String),
 }
 
 impl Op {
@@ -129,6 +172,47 @@ impl Op {
             Self::Reset { mode, rev } => {
                 format!("reset --{} {}", mode.as_str(), truncate(rev, 12))
             }
+            Self::RenameBranch { from, to } => format!("rename {from} to {to}"),
+            Self::DeleteBranch { name, force } => {
+                if *force {
+                    format!("force delete {name}")
+                } else {
+                    format!("delete {name}")
+                }
+            }
+            Self::SetUpstream { branch, upstream } => format!("{branch} tracks {upstream}"),
+            Self::UnsetUpstream(branch) => format!("{branch} stops tracking its upstream"),
+            Self::Merge(rev) => format!("merge {}", truncate(rev, 40)),
+            Self::Rebase(rev) => format!("rebase onto {}", truncate(rev, 40)),
+            Self::DeleteTag(name) => format!("delete tag {name}"),
+            Self::PushTag { remote, tag } => format!("push tag {tag} to {remote}"),
+            Self::AddRemote { name, url } => format!("add remote {name} ({})", truncate(url, 40)),
+            Self::RenameRemote { from, to } => format!("rename remote {from} to {to}"),
+            Self::SetRemoteUrl { name, push, .. } => {
+                if *push {
+                    format!("set push url of {name}")
+                } else {
+                    format!("set url of {name}")
+                }
+            }
+            Self::RemoveRemote(name) => format!("remove remote {name}"),
+            Self::StashPush { scope, message } => {
+                let what = message.as_deref().map(str::trim).filter(|m| !m.is_empty());
+                match what {
+                    Some(message) => format!("stash ({}) {message}", scope.label()),
+                    None => format!("stash ({})", scope.label()),
+                }
+            }
+            Self::StashApply(reference) => {
+                format!(
+                    "apply {}",
+                    reference.as_deref().unwrap_or("the newest stash")
+                )
+            }
+            Self::StashPop(reference) => {
+                format!("pop {}", reference.as_deref().unwrap_or("the newest stash"))
+            }
+            Self::StashDrop(reference) => format!("drop {reference}"),
         }
     }
 
@@ -187,6 +271,28 @@ impl Op {
             Self::CherryPick(oid) => repo.cherry_pick(oid).map_err(display),
             Self::Revert(oid) => repo.revert(oid).map_err(display),
             Self::Reset { mode, rev } => repo.reset(*mode, rev).map_err(display),
+            Self::RenameBranch { from, to } => repo.rename_branch(from, to).map_err(display),
+            Self::DeleteBranch { name, force } => repo.delete_branch(name, *force).map_err(display),
+            Self::SetUpstream { branch, upstream } => {
+                repo.set_upstream(branch, upstream).map_err(display)
+            }
+            Self::UnsetUpstream(branch) => repo.unset_upstream(branch).map_err(display),
+            Self::Merge(rev) => repo.merge(rev).map_err(display),
+            Self::Rebase(rev) => repo.rebase(rev).map_err(display),
+            Self::DeleteTag(name) => repo.delete_tag(name).map_err(display),
+            Self::PushTag { remote, tag } => repo.push_tag(remote, tag).map_err(display),
+            Self::AddRemote { name, url } => repo.add_remote(name, url).map_err(display),
+            Self::RenameRemote { from, to } => repo.rename_remote(from, to).map_err(display),
+            Self::SetRemoteUrl { name, url, push } => {
+                repo.set_remote_url(name, url, *push).map_err(display)
+            }
+            Self::RemoveRemote(name) => repo.remove_remote(name).map_err(display),
+            Self::StashPush { scope, message } => {
+                repo.stash_push(*scope, message.as_deref()).map_err(display)
+            }
+            Self::StashApply(reference) => repo.stash_apply(reference.as_deref()).map_err(display),
+            Self::StashPop(reference) => repo.stash_pop(reference.as_deref()).map_err(display),
+            Self::StashDrop(reference) => repo.stash_drop(reference).map_err(display),
         }
     }
 }

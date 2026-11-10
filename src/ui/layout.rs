@@ -10,7 +10,7 @@ use crate::app::{App, Confirm, Focus, Overlay, Place};
 use crate::cli::Layout as SidebarLayout;
 use crate::git::jobs::JobState;
 use crate::git::status::{Counts, Head};
-use crate::ui::{commit, diff, history, worktree};
+use crate::ui::{branches, commit, diff, history, stash, worktree};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal.
@@ -70,6 +70,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_reset(frame, app, area);
             return;
         }
+        Some(Overlay::Scope(_)) => {
+            draw_scope(frame, app, area);
+            return;
+        }
         Some(Overlay::Confirm(_)) | None => {}
     }
 
@@ -103,6 +107,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             diff::draw(frame, app, panes[2]);
         }
         Place::History => history::draw(frame, app, body),
+        Place::Branches => branches::draw(frame, app, body),
+        Place::Stash => stash::draw(frame, app, body),
     }
 
     frame.render_widget(Paragraph::new(footer_line(app)), chunks[2]);
@@ -168,6 +174,49 @@ fn draw_reset(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 /// The write log, newest last: the same order a terminal history reads.
+fn draw_scope(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.theme;
+    let Some(Overlay::Scope(menu)) = &app.overlay else {
+        return;
+    };
+    let mark = |scope, label: &str| -> Line<'static> {
+        let selected = scope == menu.scope;
+        let mut spans = vec![Span::styled(
+            format!(" {}  {label:<10}", if selected { "●" } else { " " }),
+            if selected { theme.selected } else { theme.dim },
+        )];
+        spans.push(Span::styled(
+            match scope {
+                crate::git::stash::Scope::Staged => "  only what is staged",
+                crate::git::stash::Scope::Tracked => "  tracked changes, staged or not",
+                crate::git::stash::Scope::Untracked => "  also untracked files",
+            },
+            theme.dim,
+        ));
+        Line::from(spans)
+    };
+    let lines = vec![
+        Line::from(Span::styled(
+            " stash",
+            theme.group.add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            " what should the stash take with it?",
+            theme.dim,
+        )),
+        Line::from(""),
+        mark(crate::git::stash::Scope::Staged, "s staged"),
+        mark(crate::git::stash::Scope::Tracked, "t tracked"),
+        mark(crate::git::stash::Scope::Untracked, "u untracked too"),
+        Line::from(""),
+        Line::from(Span::styled(
+            " s/t/u choose  ·  enter stashes  ·  esc cancel",
+            theme.dim,
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
 fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
     let theme = &app.theme;
     let mut lines = vec![Line::from(Span::styled(
@@ -263,13 +312,16 @@ fn header_lines(app: &App) -> Vec<Line<'static>> {
 fn second_header(app: &App) -> Vec<Span<'static>> {
     let theme = &app.theme;
     let mut tabs = Vec::new();
-    for (index, (key, label, place)) in [
-        ("1", "changes", Place::Changes),
-        ("2", "history", Place::History),
+    for (index, (key, place)) in [
+        ("1", Place::Changes),
+        ("2", Place::History),
+        ("3", Place::Branches),
+        ("4", Place::Stash),
     ]
     .into_iter()
     .enumerate()
     {
+        let label = place.title();
         if index > 0 {
             tabs.push(Span::styled("  ", theme.dim));
         }
@@ -281,6 +333,38 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
         tabs.push(Span::styled(format!("{key} {label}"), style));
     }
     tabs.push(Span::styled("   ", theme.dim));
+
+    if app.place == Place::Branches {
+        let branches = &app.branches;
+        tabs.push(Span::styled(
+            format!(
+                "{} local  {} remote  {} tag",
+                branches.refs.branches.len(),
+                branches.refs.remotes.len(),
+                branches.refs.tags.len()
+            ),
+            theme.dim,
+        ));
+        if let Some(sync) = &app.sync {
+            tabs.push(Span::styled(
+                format!("  ⟳ {}", sync.label()),
+                theme.modified.add_modifier(Modifier::BOLD),
+            ));
+        }
+        return tabs;
+    }
+
+    if app.place == Place::Stash {
+        tabs.push(Span::styled(
+            format!(
+                "{} stash{}",
+                app.stash.len(),
+                if app.stash.len() == 1 { "" } else { "es" }
+            ),
+            theme.dim,
+        ));
+        return tabs;
+    }
 
     if app.place == Place::History {
         tabs.push(Span::styled(
@@ -380,6 +464,44 @@ fn footer_line(app: &App) -> Line<'static> {
             .selected_commit()
             .map(|commit| format!("{} {}", commit.short(), commit.subject))
             .unwrap_or_else(|| "no commit selected".to_owned());
+        return Line::from(vec![
+            Span::styled(label, theme.path),
+            Span::styled(format!("   {keys}"), theme.dim),
+        ]);
+    }
+
+    if app.place == Place::Branches {
+        let keys = match app.branches.section {
+            crate::branches::Section::Local => {
+                "enter checkout  n new  R rename  d delete  u upstream  m merge  b rebase  f fetch  p push  l pull"
+            }
+            crate::branches::Section::Remotes => {
+                "f fetch  n add  R rename  U url  d remove  enter new branch from it  p push"
+            }
+            crate::branches::Section::Tags => "n new tag  d delete  p push tag",
+        };
+        let label = app
+            .branches
+            .selected_name()
+            .map(str::to_owned)
+            .unwrap_or_else(|| "nothing selected".to_owned());
+        return Line::from(vec![
+            Span::styled(label, theme.path),
+            Span::styled(format!("   {keys}"), theme.dim),
+        ]);
+    }
+
+    if app.place == Place::Stash {
+        let keys = if app.stash.peek.is_some() {
+            "esc list  j/k file  | layout  q quit"
+        } else {
+            "esc back  enter peek  s stash  a apply  p pop  d drop  r refresh"
+        };
+        let label = app
+            .stash
+            .selected_reference()
+            .map(str::to_owned)
+            .unwrap_or_else(|| "the stash is empty".to_owned());
         return Line::from(vec![
             Span::styled(label, theme.path),
             Span::styled(format!("   {keys}"), theme.dim),

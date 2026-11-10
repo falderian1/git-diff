@@ -4,7 +4,7 @@ VS Code's Source Control view, in the terminal: staged/unstaged lists, per-file
 diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and a
 3-pane conflict resolver — one static binary that shells out to your `git`.
 
-**Status: M3.** The worktree list, staging and committing work: repo discovery,
+**Status: M4.** The worktree list, staging and committing work: repo discovery,
 branch/upstream header, staged/changes/conflicts/untracked sections, per-file
 diffs in two VS Code-style modes, change-block navigation, in-diff search, syntax colouring,
 stage/unstage/discard per file, hunk or selected line, a commit composer with
@@ -13,7 +13,12 @@ watcher that refreshes on outside edits — plus a headless `--frame` renderer
 that the snapshot tests run against. History and the graph are in: paged log,
 lanes, ref pills, `+x −y` per commit, a commit inspector with the patch in the
 same diff view, and checkout/branch/tag/cherry-pick/revert/reset. Branches,
-stash and the conflict resolver are M4–M5 (see `PLAN.md`).
+remotes, tags and stash are in too, with fetch/pull/push in the background and a
+passthrough for credentials the UI cannot type. The conflict resolver and the
+tree view are next (see `PLAN.md`).
+
+Four places, switched from anywhere: `1` changes · `2` history · `3`
+branches/remotes/tags · `4` stash.
 
 ## Build and run
 
@@ -34,7 +39,8 @@ until M4) · `Enter`/`l` open the diff · `Space` stage or unstage · `x` discar
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
 `Ctrl+Z` undo the last commit · `F2` job log · `Ctrl+K` cancel queued writes.
 
-Places: `1` changes · `2` history. `Esc` walks back one level at a time.
+Places: `1` changes · `2` history · `3` branches/remotes/tags · `4` stash.
+`Esc` walks back one level at a time.
 
 Keys, history: `j`/`k` move (the next page loads before you reach the bottom) ·
 `g`/`G` oldest/newest · `Enter` open the inspector · `a` filter by author ·
@@ -47,6 +53,31 @@ inspector showing what applying the commit now would do.
 Keys, inspector: `j`/`k` move between changed files · `w` toggle between the
 commit's own patch and "commit vs worktree" · `|` cycle split/inline ·
 `/` search inside the patch · `Esc` back to the list.
+
+Keys, branches: `Tab`/`Shift+Tab` cycle local → remotes → tags · `j`/`k` move ·
+`Enter` check out (a remote branch asks for a local name and creates the
+tracking branch) · `n` new — a branch on HEAD, a remote (name, then url), or a
+tag at the selected ref · `R` rename · `d` delete (typed; a branch ahead of its
+upstream is force-deleted) · `u` set or clear the upstream · `m` merge into the
+current branch · `b` rebase the current branch onto it · `U` change a remote's
+url · `f` fetch · `p` push the current branch · `P` force-push with
+`--force-with-lease` (typed) · `l` pull · `r` reload. The checked-out branch
+sits at the top, and deleting it is refused with a sentence instead of git's
+error.
+
+Keys, stash: `j`/`k` move · `Enter` peek (two panes: the stash's files, and the
+selected file's patch in the same diff view) · `s` new stash — a scope menu
+appears: `s` staged only, `t` tracked, `u` untracked too, `Enter` stashes · `a`
+apply · `p` pop · `d` drop (typed — the only stash action that loses data) ·
+`r` reload. Inside the peek: `j`/`k` file · `|` layout · `Esc` back to the list.
+
+Fetch, pull and push run in the background: the header shows the job, the footer
+shows git's own progress lines (`Receiving objects: 42%`), and `Ctrl+K` cancels.
+They run with `GIT_TERMINAL_PROMPT=0`, so a private remote fails instead of
+hanging on a prompt the UI cannot answer — the footer then offers `p`, which
+brings the alternate screen down and re-runs the same command attached to your
+terminal so git can ask for a password or a host key. One sync at a time, because
+two would fight over the same refs.
 
 Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page · `g`/`G` start/end
 · `n` next match or next hunk · `p` previous hunk · `|` cycle

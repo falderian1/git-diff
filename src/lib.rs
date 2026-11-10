@@ -4,10 +4,12 @@
 //! driven headlessly (`--frame`) and interactively.
 
 pub mod app;
+pub mod branches;
 pub mod cli;
 pub mod diff;
 pub mod git;
 pub mod history;
+pub mod stash;
 pub mod syntax;
 pub mod term;
 pub mod ui;
@@ -88,7 +90,7 @@ pub fn render_frame(cli: &Cli, repo: Repo) -> Result<String, Box<dyn Error>> {
 fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
     require_terminal()?;
     let mut app = App::new(repo, cli)?;
-    let _guard = TerminalGuard::enter()?;
+    let mut guard = TerminalGuard::enter()?;
 
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
@@ -114,6 +116,22 @@ fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
 
         if app.should_quit {
             break;
+        }
+
+        // A push or a fetch that needs a password cannot be answered through a
+        // pipe. Hand the terminal to git, then take it back: the alternate
+        // screen comes down so git's prompt is legible, and the frame is
+        // repainted from scratch afterwards.
+        if let Some(request) = app.take_passthrough() {
+            terminal.draw(|frame| ui::draw(frame, &mut app))?;
+            let result = match guard.suspend() {
+                Ok(()) => git::sync::run_attached(&app.repo, &request),
+                Err(err) => Err(format!("could not leave the alternate screen: {err}")),
+            };
+            guard.resume()?;
+            terminal.clear()?;
+            app.after_passthrough(result);
+            dirty = true;
         }
 
         // Writes finish on the worker thread and the repository changes under
