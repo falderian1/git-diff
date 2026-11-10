@@ -9,10 +9,14 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
 - **Changes** — staged/changes/conflicts/untracked sections, flat or tree,
   stage/unstage/discard per file, per hunk or per selected line, multi-select,
   a commit composer with amend and signoff, and a cancellable write queue with
-  a job log (`F2`).
+  a job log (`F3`).
 - **Diff** — a copy of the VS Code diff editor: whole file, no hunk headers,
   inline and split, the editor's four washes, an overview ruler, word-level
-  emphasis, and lazy syntax colouring that never stops working on a big file.
+  emphasis, and lazy syntax colouring in the editor's own Dark+ palette, which
+  never stops working on a big file.
+  A new file opens as a single full-width column, as it does in the editor
+  (there is nothing to diff against), and the pane follows the file-list cursor
+  without stealing the keys.
 - **History** — paged log with a lane graph, ref pills, dates, `+x −y`, a commit
   inspector whose file patches open in that same diff pane, and
   checkout/branch/tag/cherry-pick/revert/reset.
@@ -25,7 +29,7 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
   base text rebuilt from the index stages, block choices, save/save-and-stage,
   continue and a double-press abort.
 
-`?` (or `F1`) shows the keys for wherever you are. The repository is watched, so
+`?` (or `F2`) shows the keys for wherever you are, `F1` the settings. The repository is watched, so
 a save in your editor shows up here; `--frame` renders one screen headlessly,
 which is how the snapshot suite and any bug report work.
 
@@ -42,31 +46,91 @@ cargo build --release
 ./target/release/git-diff          # the current directory
 ./target/release/git-diff ~/src/thing
 ./target/release/git-diff --no-syntax      # skip syntax colouring
+./target/release/git-diff --no-config      # ignore the settings file
 cargo build --release --no-default-features  # ~1.3 MB binary (3.3 MB with syntect)
 ```
 
-Keys, worktree list: `q`/`Esc` quit · `j`/`k` or arrows move · `g`/`G`
-first/last · `PageUp`/`PageDown` · `r` refresh · `t` toggle tree · `Enter`/`l`
-open the diff (a directory folds or unfolds; an unmerged file opens the resolver) ·
+The diff pane follows the cursor: moving in the file list reads that file's
+patch into the pane without taking the keys from the list, so `j j j` walks three
+files and shows each one. Holding `j` costs one `git diff`, not one per row —
+the read waits 120 ms for the cursor to rest. Untracked files preview too, read
+from disk as an all-added patch because the index cannot diff them yet.
+
+Keys, worktree list: `q`/`Esc` quit · `j`/`k` or arrows move · `gg`/`ge`
+first/last (`G` too) · `Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page ·
+`Tab` moves the keys into the patch · `z` zoom the pane you are in · `r` refresh · `t` toggle tree ·
+`Enter`/`l` open the file (a directory folds or unfolds; an unmerged file
+opens the resolver) ·
 `Space` stage or unstage · `x` discard
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
-`Ctrl+Z` undo the last commit · `F2` job log · `Ctrl+K` cancel queued writes ·
-`?` (or `F1`) the keys for wherever you are.
+`Ctrl+Z` undo the last commit · `e` open the file in `$EDITOR` · `F3` job log ·
+`Ctrl+K` cancel queued writes · `F1` settings · `?` (or `F2`) the keys for
+wherever you are.
 
 Places: `1` changes · `2` history · `3` branches/remotes/tags · `4` stash ·
 `5` merge. `Esc` walks back one level at a time.
 
+### `e`: hand the file to your editor
+
+This is meant to live beside an editor, not replace it. `e` opens the file under
+the cursor — at the line the cursor is on when the patch is open — in
+`$GIT_DIFF_EDITOR`, then `$EDITOR`, then `$VISUAL`, then `hx`. The argument
+shape follows the editor's name: `hx file:12`, `nvim +12 file`,
+`code --goto file:12`, bare path for anything else. A launcher in front is kept:
+`GIT_DIFF_EDITOR="alacritty -e hx"` gives `alacritty -e hx file:12`, which is
+what you want on a tiling window manager — the file opens in its own tile, this
+keeps running, and the watcher reloads the list when you save.
+
+If you would rather give the terminal over and wait (`GIT_DIFF_EDITOR_SUSPEND=1`,
+handy inside tmux or a single terminal), the alternate screen comes down, the
+editor runs to completion, and the view is repainted afterwards.
+
+Settings: `,` (or `F1`) opens a small popup with its own opaque background — not
+a full-screen modal, so the list and the patch stay readable around it and
+redraw while a value is cycled: switching `diff pane` shows the patch relaid out
+before you close anything. `space` (or `←`/`→`) changes the value under the
+cursor, and every change is
+applied and written immediately — file list
+(flat/tree), diff pane (split/inline), colour (auto/always/never), syntax
+colours and file watching. Nothing needs a config file edited by hand; the file
+exists so the choice survives a restart:
+
+```
+$XDG_CONFIG_HOME/git-diff/config.toml   # or ~/.config/git-diff/config.toml
+```
+
+```toml
+layout = "flat"
+diff_layout = "split"
+color = "auto"
+syntax = true
+watch = true
+```
+
+`--config PATH` uses another file, `--no-config` ignores the file and writes
+nothing, and `--layout`/`--color`/`--no-syntax` still work as one-off overrides
+(a flag never rewrites the file). A broken or half-written file is not fatal: it
+becomes one warning line in the footer and the defaults load.
+
 Keys, history: `j`/`k` move (the next page loads before you reach the bottom) ·
-`g`/`G` oldest/newest · `Enter` open the inspector · `a` filter by author ·
+`gg`/`ge` oldest/newest · `Enter` open the inspector and put the keys in it ·
+`z` zoom the inspector ·
+`Tab` move between the commit list and the inspector · `Tab`/`Shift+Tab` ·
+`a` filter by author ·
 `/` filter by message · `p` filter by path · `Esc` clear the filters, then
 leave the place · `b` new branch here · `t` new tag here · `c` cherry-pick ·
 `v` revert · `x` reset (soft/mixed/hard) · `o` check out this commit (detached)
 · `y` copy the sha (OSC 52, so it lands in your real clipboard) · `w` open the
 inspector showing what applying the commit now would do.
 
-Keys, inspector: `j`/`k` move between changed files · `w` toggle between the
-commit's own patch and "commit vs worktree" · `|` cycle split/inline ·
-`/` search inside the patch · `Esc` back to the list.
+Keys, inspector: `j`/`k` move between changed files · `Tab` (or `h`) hand the
+keys back to the commit list without closing the patch, `Tab` again returns ·
+`z` zooms the patch to the full width ·
+`w` toggle between the commit's own patch and "commit vs worktree" ·
+`|` cycle split/inline · `/` search inside the patch · `z` zoom the patch ·
+`Esc` close it. The pane
+that owns the keys is marked: a heavy rule on the divider for the file column,
+a triangle in the patch header for the patch.
 
 Keys, branches: `Tab`/`Shift+Tab` cycle local → remotes → tags · `j`/`k` move ·
 `Enter` check out (a remote branch asks for a local name and creates the
@@ -107,8 +171,10 @@ brings the alternate screen down and re-runs the same command attached to your
 terminal so git can ask for a password or a host key. One sync at a time, because
 two would fight over the same refs.
 
-Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page · `g`/`G` start/end
-· `n` next match or next hunk · `p` previous hunk · `|` cycle
+Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page ·
+`Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page · `gg`/`ge` start/end (`G` too)
+· `Tab` moves the keys back to the list · `z` zoom the patch ·
+`n` next match or next hunk · `p` previous hunk · `|` cycle
 split ⇄ inline · `+`/`-` pan sideways · `/` search · `r` reload ·
 `Space` stage or unstage the hunk under the cursor · `v` start a line selection
 (`Space` stages it, `d` discards it) · `Esc`/`h` back to the list.
@@ -122,7 +188,7 @@ Resetting is the one action that can throw work away, so it asks twice: once for
 the mode, once for the mode's key — and `--hard` makes you type the sha, because
 `git reset --hard` is the only thing here that no other copy holds.
 
-Every write goes through one queue: the header shows the running job, `F2` lists
+Every write goes through one queue: the header shows the running job, `F3` lists
 what ran and what git said, and `Ctrl+K` drops writes that have not started. `q`
 waits for a running write instead of killing git mid-`apply`; `Ctrl+C` is the
 escape hatch. A commit that git rejects keeps the message on screen, ready to
@@ -145,7 +211,13 @@ away and every line keeps its real number), no `@@` headers, and the two VS Code
 modes — **split** (side by side, the default, as in the editor) and **inline** —
 cycled with `|`. The file list never leaves the screen, but it narrows to a
 reading column while a diff is open so both panes get the editor's share of the
-width. Each pane is the editor's gutter: `number`+sign (`3-`, `3+`),
+width. `▸` in the patch header says the patch has the keys; a heavy rule on the
+divider says the list does.
+
+`z` zooms the pane you are in: the patch (or the commit inspector, or a stash
+peek) takes the whole body and the pane beside it folds away. `z` again brings
+the layout back — the split never changes size on its own, so moving the cursor
+or opening a diff cannot make the screen jump under you. Each pane is the editor's gutter: `number`+sign (`3-`, `3+`),
 an unwrapped number column, a dark red or green wash over the text area that runs
 to the pane edge, a stronger wash on the words that actually changed, and a tick
 on the overview ruler at the right edge. The four washes are the editor's own
@@ -185,7 +257,7 @@ There are three kinds, and they are told apart by where they appear:
 - **Git's own failures** — a hook that exits non-zero, a patch that no longer
   applies, a checkout blocked by a modified file. git-diff passes the first
   meaningful line through, prefixed with the action (`stage failed: …`), keeps
-  the draft commit message, and lists the full output under `F2`.
+  the draft commit message, and lists the full output under `F3`.
 - **Environment failures** — not a repository, no terminal, an unreadable
   index. These are printed to stderr as `git-diff: …` after the terminal has
   been restored, and exit 1. The terminal is restored on a panic too, so a crash
@@ -208,8 +280,8 @@ From source anywhere:
 ```sh
 cargo build --release --locked
 install -Dm755 target/release/git-diff /usr/local/bin/git-diff
-install -Dm644 docs/git-diff.1 /usr/local/share/man/man1/git-diff.1
-man git-diff
+install -Dm644 docs/git-diff.1 /usr/local/share/man/man1/git-diff-tui.1
+man git-diff-tui          # `man git-diff` is git's own page, not ours
 ```
 
 ## Development

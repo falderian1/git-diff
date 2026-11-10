@@ -1,0 +1,65 @@
+# Maintainer: git-diff contributors
+# Local package: builds the checkout you are standing in, so `makepkg -si` works
+# before any tag, remote or release exists. The AUR recipes next door are the
+# published ones; this one is for "I have the source and want it installed".
+#
+#   cd packaging/local && makepkg -si
+#
+# The binary is linked statically (-C target-feature=+crt-static against the
+# host's own libc), so the installed program does not depend on a glibc version:
+# `ldd` reports "statically linked". That is the property the release workflow
+# gates musl builds on, reached here without a musl toolchain.
+
+pkgname=git-diff
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='VS Code style Git SCM in the terminal: diffs, staging, graph, conflict resolver'
+arch=('x86_64' 'aarch64')
+url='https://github.com/ranxianglei/git-diff'
+license=('MIT')
+depends=('git')
+makedepends=('rust')
+provides=('git-diff')
+conflicts=('git-diff-bin')
+# Arch's makepkg.conf adds -flto=auto to CFLAGS *and* LDFLAGS. oniguruma is C
+# compiled and linked straight into the static binary, and with LTO in both
+# halves the archive's symbols disappear at link time ("undefined symbol:
+# onig_new"). Turning LTO off is the fix; rustc still LTOs our own code via
+# `lto = "fat"` in Cargo.toml.
+options=('!debug' '!lto')
+
+source=()
+
+# The checkout is four levels up: <repo>/packaging/local/PKGBUILD.
+_root="$startdir/../.."
+
+build() {
+  cd "$_root"
+
+  # Two separate target directories, on purpose. Cargo keys a build script's
+  # output by its inputs, not by RUSTFLAGS, so a plain build and a static build
+  # sharing one directory reuse the wrong `cargo:rustc-link-*` flags — the
+  # symptom is `ld: undefined symbol: onig_new` at link time. A directory that
+  # only ever sees static builds has no such history.
+  # `--target` is also required: without it RUSTFLAGS would apply to the
+  # proc-macro and build-script units, which cannot be static PIE.
+  CARGO_TARGET_DIR="target/pkg-static" \
+    RUSTFLAGS="-C target-feature=+crt-static" \
+    cargo build --release --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+check() {
+  cd "$_root"
+  cargo test --release --locked
+}
+
+package() {
+  local host
+  host="$(rustc -vV | sed -n 's/^host: //p')"
+  cd "$_root"
+  install -Dm755 "target/pkg-static/$host/release/git-diff" "$pkgdir/usr/bin/git-diff"
+  # `man git-diff` belongs to git itself (the `git` package owns that page),
+  # so ours installs as git-diff-tui.1.
+  install -Dm644 docs/git-diff.1 "$pkgdir/usr/share/man/man1/git-diff-tui.1"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

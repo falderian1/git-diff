@@ -6,4 +6,4 @@ pub mod view;
 pub mod word;
 
 pub use unified::{Change, FilePatch, Hunk, Line, LineKind};
-pub use view::{Layout, Model, Row, Side};
+pub use view::{Layout, Model, Pane, Row, Side};

@@ -2,11 +2,15 @@
                       ┌ keys  ·  esc closes ─────────────────────────────────────────────────────┐
                       │ CHANGES                                                                  │
                       │   j / k     move (arrows too)                                            │
-                      │   g / G     first / last                                                 │
+                      │   gg / ge   first / last  (G works too)                                  │
+                      │   z         zoom this pane; z again to go back                           │
+                      │   Ctrl+F/B  a page down / up                                             │
+                      │   Tab       keys to the patch                                            │
                       │   Space     stage or unstage                                             │
                       │   x         discard                                                      │
                       │   m         mark  (Shift+J/K extends)                                    │
                       │   Enter     open the diff, or the resolver on a conflict                 │
+                      │   e         open the file in $EDITOR                                     │
                       │   c / a     commit / amend                                               │
                       │   t         tree or flat list                                            │
                       │   Ctrl+Z    undo the last commit                                         │
@@ -15,16 +19,12 @@
                       │                                                                          │
                       │ EVERYWHERE                                                               │
                       │   1 – 5     changes · history · branches · stash · merge                 │
-                      │   ?         this help (F1)                                               │
-                      │   F2        job log                                                      │
+                      │   ?, F2     this help                                                    │
+                      │   F1        settings (saved as you change them)                          │
+                      │   F3        job log                                                      │
                       │   q         quit (waits for a running write)                             │
                       │   Ctrl+C    quit now                                                     │
                       │   Esc       back one level                                               │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
                       │                                                                          │
                       │                                                                          │
                       │                                                                          │

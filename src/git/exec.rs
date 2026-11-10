@@ -148,6 +148,26 @@ impl Git {
         })
     }
 
+    /// Run `git <args>` and accept the listed non-zero exit codes as success.
+    /// `git diff --no-index` reports "the files differ" as exit 1, which for
+    /// that command is the normal answer rather than a failure.
+    pub fn run_allowing(&self, args: &[&str], allowed: &[i32]) -> Result<Output, GitError> {
+        let output = self.run(args)?;
+        if output.status.success()
+            || output
+                .status
+                .code()
+                .is_some_and(|code| allowed.contains(&code))
+        {
+            return Ok(output);
+        }
+        Err(GitError::Exit {
+            argv: GitError::argv(args),
+            code: output.status.code(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+
     /// Run and require UTF-8 stdout.
     pub fn run_text(&self, args: &[&str]) -> Result<String, GitError> {
         let output = self.run_ok(args)?;

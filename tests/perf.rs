@@ -125,9 +125,11 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
         path: fixture.root.clone(),
         frame: true,
         keys: None,
-        layout: Layout::Flat,
-        color: ColorMode::Never,
+        layout: Some(Layout::Flat),
+        color: Some(ColorMode::Never),
         no_syntax: false,
+        config: None,
+        no_config: true,
     };
     let mut app = App::new(repo, &cli).expect("app");
     app.diff_layout = DiffLayout::Split;

@@ -1,0 +1,40 @@
+repo  main
+1 changes  2 history  3 branches  4 stash  5 merge   3 staged  1 changes  0 conflicts  1 untracked
+Staged (3)              │ ▸ Cargo.toml (Working Tree)                                                      +1 -1 inline
+  M Cargo.toml          │ 1  [package]
+  M README.md           │ 2  name = "demo"
+  R src/core.rs  <- src/│ 3- version = "0.1.0"                                                                        ▌
+                        │ 3+ version = "0.2.0"                                                                        ▌
+Changes (1)             │ 4  edition = "2021"
+  M Cargo.toml          │ 5  license = "MIT"
+                        │ 6  description = "demo crate"
+Untracked (1)           │ 7
+  ? notes.txt           │ 8  [dependencies]
+                        │ 9  serde = "1"
+                        │
+                        │
+                        │
+                        ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
+                        │   file list       flat   one flat list, or folders that fold         │
+                        │ › diff pane       inline side by side, or inline                     │
+                        │   colour          never  auto follows NO_COLOR and TERM              │
+                        │   syntax colours  on     highlight code, lazily parsed               │
+                        │   watch files     on     refresh when files change                   │
+                        │  space or ←/→ change · j/k move · esc closes · ? keys                │
+                        └──────────────────────────────────────────────────────────────────────┘
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+                        │
+Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  | layout  / find

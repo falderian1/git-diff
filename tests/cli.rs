@@ -13,8 +13,8 @@ fn parse(args: &[&str]) -> Cli {
 fn defaults_are_the_current_directory_flat_and_auto_colour() {
     let cli = parse(&[]);
     assert_eq!(cli.path, std::path::PathBuf::from("."));
-    assert_eq!(cli.layout, Layout::Flat);
-    assert_eq!(cli.color, ColorMode::Auto);
+    assert_eq!(cli.layout, None);
+    assert_eq!(cli.color, None);
     assert!(!cli.frame);
     assert!(cli.keys.is_none());
 }
@@ -32,13 +32,13 @@ fn path_and_frame_flags_parse() {
     assert_eq!(cli.path, std::path::PathBuf::from("/some/repo"));
     assert!(cli.frame);
     assert_eq!(cli.key_tokens(), vec!["j", "j", "space"]);
-    assert_eq!(cli.color, ColorMode::Never);
+    assert_eq!(cli.color, Some(ColorMode::Never));
 }
 
 #[test]
 fn tree_layout_is_accepted_now_even_though_it_renders_flat() {
     // Scripts written against the M1 plan must not fail today.
-    assert_eq!(parse(&["--layout", "tree"]).layout, Layout::Tree);
+    assert_eq!(parse(&["--layout", "tree"]).layout, Some(Layout::Tree));
 }
 
 #[test]

@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use git_diff::cli::{Cli, ColorMode, Layout};
 use git_diff::git::Repo;
 
@@ -20,6 +21,10 @@ struct Fixture {
     // Held so the temporary directory outlives the repository inside it.
     _temp: tempfile::TempDir,
     root: PathBuf,
+}
+
+fn key(code: KeyCode) -> KeyEvent {
+    KeyEvent::new(code, KeyModifiers::NONE)
 }
 
 fn git(cwd: &Path, args: &[&str]) {
@@ -259,14 +264,21 @@ fn refs_repo() -> Fixture {
 }
 
 fn render(root: &Path, keys: Option<&str>) -> String {
-    let cli = Cli {
+    render_with(root, keys, |_| {})
+}
+
+fn render_with(root: &Path, keys: Option<&str>, adjust: impl FnOnce(&mut Cli)) -> String {
+    let mut cli = Cli {
         path: root.to_path_buf(),
         frame: true,
         keys: keys.map(str::to_owned),
-        layout: Layout::Flat,
-        color: ColorMode::Never,
+        layout: Some(Layout::Flat),
+        color: Some(ColorMode::Never),
         no_syntax: false,
+        config: None,
+        no_config: true,
     };
+    adjust(&mut cli);
     let repo = Repo::discover(root).expect("fixture should be a repository");
     git_diff::render_frame(&cli, repo).expect("frame should render")
 }
@@ -459,17 +471,373 @@ fn search_jumps_to_a_matching_line() {
 }
 
 #[test]
-fn untracked_file_explains_why_there_is_no_diff() {
+fn an_untracked_file_previews_its_contents() {
     let fixture = busy_repo();
-    // `G` selects the last entry, which is the untracked file.
-    let frame = render(&fixture.root, Some("G,l"));
+    // `G` selects the last entry, which is the untracked file. The index cannot
+    // diff it, so it is read from disk and shown as an all-added patch.
+    let frame = render(&fixture.root, Some("G"));
     assert!(
-        frame.contains("untracked file"),
-        "untracked file needs an explanation, not a parser note:\n{frame}"
+        frame.contains("notes.txt (Working Tree)"),
+        "the preview should name the file:\n{frame}"
     );
     assert!(
-        !frame.contains("no textual changes"),
-        "the generic note is wrong for an untracked file:\n{frame}"
+        frame.contains("1+ scratch"),
+        "an untracked file should show its lines as additions:\n{frame}"
+    );
+}
+
+#[test]
+fn moving_the_cursor_previews_the_file() {
+    let fixture = busy_repo();
+    // No `enter`: one `j` is enough, because the pane follows the cursor.
+    let frame = render(&fixture.root, Some("j"));
+    assert!(
+        frame.contains("README.md (Index)"),
+        "the row under the cursor should be previewed:\n{frame}"
+    );
+    assert_snapshot("preview.txt", &frame);
+}
+
+/// One long file, committed then changed at both ends, so "top" and "bottom"
+/// are distinguishable in a single frame.
+fn long_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(root.join("src")).expect("src dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+
+    let mut text = String::new();
+    for line in 1..=300 {
+        text.push_str(&format!("line {line}\n"));
+    }
+    write(&root, "src/long.rs", &text);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "long file"]);
+
+    let changed = text.replacen("line 1\n", "line one\n", 1).replacen(
+        "line 300\n",
+        "line three hundred\n",
+        1,
+    );
+    write(&root, "src/long.rs", &changed);
+
+    Fixture { _temp: temp, root }
+}
+
+#[test]
+fn tab_moves_the_keys_into_the_inspector_and_back() {
+    let fixture = history_repo();
+    // `2,enter` opens the inspector with the keys in it; `tab` hands them back
+    // to the commit list without closing the patch.
+    let inspector = render(&fixture.root, Some("2,enter"));
+    assert!(
+        inspector.contains("tab list") && inspector.contains("j/k file"),
+        "the inspector has the keys:\n{inspector}"
+    );
+    assert!(inspector.contains("▸"), "and is marked:\n{inspector}");
+
+    let list = render(&fixture.root, Some("2,enter,tab"));
+    assert!(
+        list.contains("tab inspector"),
+        "the list has the keys back:\n{list}"
+    );
+    assert!(
+        list.contains("Files 1"),
+        "the inspector is still there:\n{list}"
+    );
+}
+
+#[test]
+fn esc_closes_the_inspector_and_tab_only_moves_the_keys() {
+    let fixture = history_repo();
+    let closed = render(&fixture.root, Some("2,enter,esc"));
+    assert!(!closed.contains("Files 1"), "esc closes it:\n{closed}");
+
+    // tab twice: out to the file column and back into the patch.
+    let back_in = render(&fixture.root, Some("2,enter,tab,tab"));
+    assert!(
+        back_in.contains("tab list") && back_in.contains("j/k file"),
+        "back in:\n{back_in}"
+    );
+}
+
+#[test]
+fn z_zooms_the_pane_and_z_brings_the_layout_back() {
+    let fixture = busy_repo();
+
+    // Focusing the patch does not resize anything: both panes stay.
+    let focused = render(&fixture.root, Some("l"));
+    assert!(
+        focused.contains("Staged (3)"),
+        "the list is there:\n{focused}"
+    );
+    assert!(focused.contains("▸ Cargo.toml"), "the patch:\n{focused}");
+
+    // `z` gives the patch the whole width and folds the list away.
+    let zoomed = render(&fixture.root, Some("l,z"));
+    assert!(
+        !zoomed.contains("Staged (3)"),
+        "the list should fold away:\n{zoomed}"
+    );
+    assert!(zoomed.contains("▸ Cargo.toml"), "the patch:\n{zoomed}");
+
+    // `z` again brings the layout back.
+    let back = render(&fixture.root, Some("l,z,z"));
+    assert!(back.contains("Staged (3)"), "the list is back:\n{back}");
+    assert!(
+        back.contains("Cargo.toml (Working Tree)"),
+        "still open:\n{back}"
+    );
+}
+
+#[test]
+fn z_zooms_the_list_when_no_patch_is_open() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("z"));
+
+    assert!(frame.contains("Staged (3)"), "the list is there:\n{frame}");
+    assert!(
+        !frame.contains('│'),
+        "the full-width list has no divider:\n{frame}"
+    );
+}
+
+#[test]
+fn tab_moves_the_keys_to_the_other_pane() {
+    let fixture = busy_repo();
+    let in_list = render(&fixture.root, Some("l,tab"));
+    assert!(
+        in_list.contains("space stage") && in_list.contains("tab diff"),
+        "the list keeps the keys after tab:\n{in_list}"
+    );
+    let in_patch = render(&fixture.root, Some("l"));
+    assert!(
+        in_patch.contains("esc back  space stage hunk"),
+        "the patch has the keys:\n{in_patch}"
+    );
+}
+
+#[test]
+fn the_pane_that_owns_the_keys_is_marked() {
+    let fixture = busy_repo();
+    // Focused patch: a marker in its header and a light rule. Focused list:
+    // no marker, and a heavy rule on the divider.
+    let patch = render(&fixture.root, Some("l"));
+    assert!(patch.contains("▸ Cargo.toml"), "patch marker:\n{patch}");
+    assert!(patch.contains("│"), "light divider:\n{patch}");
+
+    let list = render(&fixture.root, Some("l,tab"));
+    assert!(
+        !list.contains("▸ Cargo.toml"),
+        "no marker in the list:\n{list}"
+    );
+    assert!(list.contains("┃"), "heavy divider:\n{list}");
+}
+
+#[test]
+fn gg_and_ge_jump_to_the_ends() {
+    let fixture = long_repo();
+    let top = render(&fixture.root, Some("l,g,g"));
+    assert!(top.contains("line one"), "gg is the top:\n{top}");
+    assert!(
+        !top.contains("line three hundred"),
+        "not the bottom:\n{top}"
+    );
+
+    let bottom = render(&fixture.root, Some("l,g,e"));
+    assert!(
+        bottom.contains("line three hundred"),
+        "ge is the bottom:\n{bottom}"
+    );
+    assert!(!bottom.contains("line one"), "not the top:\n{bottom}");
+}
+
+#[test]
+fn a_lone_g_does_nothing() {
+    let fixture = long_repo();
+    let frame = render(&fixture.root, Some("l,g,j"));
+    // `g` is a prefix: `gj` is not a motion, so only the `j` counts.
+    assert!(frame.contains("line one"), "still at the top:\n{frame}");
+}
+
+#[test]
+fn ctrl_f_and_ctrl_b_page_the_patch() {
+    let fixture = long_repo();
+    let down = render(&fixture.root, Some("l,ctrl-f"));
+    assert!(down.contains("line 21"), "one page down:\n{down}");
+    assert!(
+        !down.contains("line one"),
+        "the first line scrolled off:\n{down}"
+    );
+
+    let back = render(&fixture.root, Some("l,ctrl-f,ctrl-b"));
+    assert!(back.contains("line one"), "one page back:\n{back}");
+}
+
+#[test]
+fn e_opens_the_selected_file_in_the_editor() {
+    let fixture = busy_repo();
+    // `--frame` must never spawn a window, so the replay says what it would do.
+    let frame = render(&fixture.root, Some("e"));
+    assert!(frame.contains("would open Cargo.toml in "), "{frame}");
+}
+
+#[test]
+fn e_in_the_diff_names_the_line_under_the_cursor() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("l,j,j,e"));
+    assert!(frame.contains("at line "), "{frame}");
+}
+
+#[test]
+fn no_config_means_flags_and_defaults_only() {
+    // A settings file that says "tree" must be ignored, not loaded and then
+    // refused to be written: `--no-config` is about reading.
+    let fixture = busy_repo();
+    std::fs::write(fixture.root.join("settings.toml"), "layout = \"tree\"\n")
+        .expect("write settings");
+    let frame = render_with(&fixture.root, None, |cli| {
+        cli.config = Some(fixture.root.join("settings.toml"));
+    });
+    assert!(
+        frame.contains("src/core.rs"),
+        "flat paths, not tree leaves:\n{frame}"
+    );
+}
+
+#[test]
+fn the_settings_popup_lists_every_option_without_hiding_the_list() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("f1"));
+    assert!(frame.contains("file list"), "{frame}");
+    assert!(frame.contains("syntax colours"), "{frame}");
+    assert!(frame.contains("watch files"), "{frame}");
+    // The popup is a panel in the middle: the file list stays readable around
+    // it, which is the point of drawing it opaque instead of blanking the
+    // screen.
+    assert!(
+        frame.contains("Staged (3)") || frame.contains("Untracked (1)"),
+        "the list must stay on screen:\n{frame}"
+    );
+    assert_snapshot("settings.txt", &frame);
+}
+
+#[test]
+fn changing_the_diff_pane_shows_the_new_layout_at_once() {
+    let fixture = busy_repo();
+    // Open a patch, then cycle the diff pane from split to inline with the
+    // popup up: the patch around the popup must already be inline.
+    let frame = render(&fixture.root, Some("l,f1,j,space"));
+    assert!(frame.contains("inline"), "{frame}");
+    assert!(
+        frame.contains("version = "),
+        "the patch stays visible while a setting changes:\n{frame}"
+    );
+    assert_snapshot("settings_inline.txt", &frame);
+}
+
+#[test]
+fn changing_a_setting_takes_effect_at_once() {
+    let fixture = busy_repo();
+    let flat = render(&fixture.root, Some("esc"));
+    assert!(
+        flat.contains("src/core.rs"),
+        "the flat list shows paths:\n{flat}"
+    );
+    // `, space` turns the flat list into a tree, and closing the screen leaves
+    // it that way.
+    let tree = render(&fixture.root, Some("comma,space,esc"));
+    assert!(
+        tree.contains("src/"),
+        "the tree groups by directory:\n{tree}"
+    );
+    assert!(
+        !tree.contains("src/core.rs"),
+        "a tree row shows the leaf, not the path:\n{tree}"
+    );
+}
+
+#[test]
+fn settings_are_written_to_the_file_they_came_from() {
+    let fixture = clean_repo();
+    let path = fixture.root.join("settings.toml");
+    let cli = Cli {
+        path: fixture.root.clone(),
+        frame: false,
+        keys: None,
+        layout: None,
+        color: None,
+        no_syntax: false,
+        config: Some(path.clone()),
+        no_config: false,
+    };
+    let repo = Repo::discover(&fixture.root).expect("repository");
+    let mut app = git_diff::App::new(repo, &cli).expect("app");
+    // `,` opens the screen on the first row; space cycles it to `tree`.
+    app.handle_key(key(KeyCode::Char(',')));
+    app.handle_key(key(KeyCode::Char(' ')));
+    let written = fs::read_to_string(&path).expect("the settings file should exist");
+    assert!(
+        written.contains("layout = \"tree\""),
+        "unexpected settings file:\n{written}"
+    );
+}
+
+#[test]
+fn a_broken_settings_file_warns_instead_of_refusing_to_start() {
+    let fixture = clean_repo();
+    let path = fixture.root.join("settings.toml");
+    fs::write(&path, "layout = \"sideways\"\n").expect("write");
+    let cli = Cli {
+        path: fixture.root.clone(),
+        frame: true,
+        // No keys: a keypress clears the notice by design, and the notice is
+        // the thing under test.
+        keys: None,
+        layout: None,
+        color: None,
+        no_syntax: false,
+        config: Some(path),
+        no_config: false,
+    };
+    let repo = Repo::discover(&fixture.root).expect("repository");
+    let frame = git_diff::render_frame(&cli, repo).expect("frame");
+    assert!(
+        frame.contains("is not valid settings"),
+        "the warning belongs on screen:\n{frame}"
+    );
+}
+
+#[test]
+fn a_new_file_uses_the_whole_patch_pane() {
+    let fixture = busy_repo();
+    // `G` previews notes.txt, an untracked file: every line is an addition, so
+    // the split view has nothing for a left column — it collapses instead of
+    // showing an empty half.
+    let frame = render(&fixture.root, Some("G"));
+    let row = frame
+        .lines()
+        .find(|line| line.contains("1+ scratch"))
+        .unwrap_or_else(|| panic!("no added line in the frame:\n{frame}"));
+    let column = row.chars().position(|glyph| glyph == '1');
+    assert!(
+        column.is_some_and(|column| column < 60),
+        "the added line should start at the pane's left edge, not halfway across \
+         (column {column:?}):\n{frame}"
+    );
+}
+
+#[test]
+fn the_preview_leaves_the_keys_in_the_list() {
+    let fixture = busy_repo();
+    let second = render(&fixture.root, Some("j"));
+    let third = render(&fixture.root, Some("j,j"));
+    assert!(second.contains("README.md (Index)"), "{second}");
+    assert!(
+        !third.contains("README.md (Index)"),
+        "a second `j` must keep walking the list, not scroll the preview:\n{third}"
     );
 }
 
@@ -590,8 +958,8 @@ fn the_composer_refuses_an_empty_message() {
 #[test]
 fn the_job_log_lists_what_ran() {
     let fixture = busy_repo();
-    let frame = render(&fixture.root, Some("G,space,f2"));
-    assert!(frame.contains("Job log"), "f2 opens the log:\n{frame}");
+    let frame = render(&fixture.root, Some("G,space,f3"));
+    assert!(frame.contains("Job log"), "f3 opens the log:\n{frame}");
     assert!(
         frame.contains("staged 1 file"),
         "the log must name the operation:\n{frame}"
@@ -755,7 +1123,6 @@ fn history_lists_commits_with_refs_and_stats() {
 fn the_commit_inspector_shows_the_patch() {
     let fixture = history_repo();
     let frame = render(&fixture.root, Some("2,enter"));
-
     assert!(frame.contains("Author:"), "metadata missing:\n{frame}");
     assert!(
         frame.contains("Files 1"),
@@ -767,6 +1134,17 @@ fn the_commit_inspector_shows_the_patch() {
         "the patch is not drawn in the same pane as the worktree diff:\n{frame}"
     );
     assert_snapshot("history_inspector.txt", &frame);
+
+    // `z` folds the metadata away and lets the patch use the whole body.
+    let zoomed = render(&fixture.root, Some("2,enter,z"));
+    assert!(
+        zoomed.contains("pub fn one() -> u8"),
+        "the patch:\n{zoomed}"
+    );
+    assert!(
+        !zoomed.contains("Author:"),
+        "the zoomed patch owns the width:\n{zoomed}"
+    );
 }
 
 #[test]

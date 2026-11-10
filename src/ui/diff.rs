@@ -21,12 +21,14 @@ use crate::term::theme::Theme;
 pub const HALF_PAGE: usize = 10;
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
+    let focused = app.focus == crate::app::Focus::Diff;
     draw_patch(
         frame,
         app.diff.as_mut(),
         &app.theme,
         area,
         "Select a file and press enter to see its diff.",
+        focused,
     );
 }
 
@@ -38,6 +40,7 @@ pub fn draw_patch(
     theme: &Theme,
     area: Rect,
     placeholder: &str,
+    focused: bool,
 ) {
     let Some(diff) = pane else {
         draw_placeholder(frame, theme, area, placeholder);
@@ -61,7 +64,7 @@ pub fn draw_patch(
     };
 
     diff.ensure_visible(body_area.height as usize);
-    draw_header(frame, diff, theme, header_area);
+    draw_header(frame, diff, theme, header_area, focused);
 
     let rows = render_rows(diff, theme, body_area);
     Paragraph::new(rows).render(body_area, frame.buffer_mut());
@@ -96,7 +99,7 @@ fn draw_placeholder(frame: &mut Frame, theme: &Theme, area: Rect, hint: &str) {
     frame.render_widget(hint, area);
 }
 
-fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
+fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, focused: bool) {
     // A breadcrumb, like the path VS Code shows above a diff: the state in
     // parentheses is the same word VS Code uses for the two sides.
     let side = diff.subtitle.clone().unwrap_or_else(|| {
@@ -123,10 +126,16 @@ fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
     }
     right.push_str(diff.model.layout.label());
 
+    // Which pane owns the keys, in one glyph: the same idea as lazygit's
+    // highlighted panel, without drawing a box around a full-width pane.
     let mut spans = vec![Span::styled(
+        if focused { "▸ " } else { "  " },
+        theme.selected,
+    )];
+    spans.push(Span::styled(
         format!("{crumbs} "),
         theme.path.add_modifier(Modifier::BOLD),
-    )];
+    ));
     spans.push(Span::styled(format!("{side} "), theme.dim));
     if diff.visual.is_some() {
         spans.push(Span::styled(
@@ -188,7 +197,13 @@ fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>
     // of VS Code's overview ruler.
     let ruler = 1u16.min(area.width);
     let panes_width = area.width.saturating_sub(ruler);
-    let (left_width, right_width) = if split {
+    // A patch that only adds (or only removes) has one empty column in split
+    // mode; giving the populated side both halves is what a person does by
+    // hand, and it is the difference between 58 and 118 usable columns.
+    let single = diff.model.single;
+    let (left_width, right_width) = if single.is_some() {
+        (panes_width, panes_width)
+    } else if split {
         let half = panes_width.saturating_sub(1) / 2;
         (half, panes_width.saturating_sub(half + 1))
     } else {
@@ -235,29 +250,56 @@ fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>
                 // to stage.
                 let left_mark = if left.is_some() { mark } else { None };
                 let right_mark = if left.is_some() { None } else { mark };
-                let mut spans = pane(
-                    diff,
-                    left.as_ref(),
-                    true,
-                    left_width,
-                    numbers,
-                    theme,
-                    selected,
-                    left_mark,
-                );
-                if split {
-                    spans.push(Span::styled("│", theme.dim));
-                    spans.extend(pane(
+                let mut spans = match single {
+                    // One column, full width, and the marker on the side that
+                    // actually has the line.
+                    Some(crate::diff::view::Pane::Right) => pane(
                         diff,
                         right.as_ref(),
                         false,
-                        right_width,
+                        panes_width,
                         numbers,
                         theme,
                         selected,
-                        right_mark,
-                    ));
-                }
+                        mark,
+                    ),
+                    Some(crate::diff::view::Pane::Left) => pane(
+                        diff,
+                        left.as_ref(),
+                        true,
+                        panes_width,
+                        numbers,
+                        theme,
+                        selected,
+                        mark,
+                    ),
+                    None => {
+                        let mut spans = pane(
+                            diff,
+                            left.as_ref(),
+                            true,
+                            left_width,
+                            numbers,
+                            theme,
+                            selected,
+                            left_mark,
+                        );
+                        if split {
+                            spans.push(Span::styled("│", theme.dim));
+                            spans.extend(pane(
+                                diff,
+                                right.as_ref(),
+                                false,
+                                right_width,
+                                numbers,
+                                theme,
+                                selected,
+                                right_mark,
+                            ));
+                        }
+                        spans
+                    }
+                };
                 let tick = row.kind();
                 let (glyph, style) = match tick {
                     Some(LineKind::Add) => ('▌', theme.bar_add),

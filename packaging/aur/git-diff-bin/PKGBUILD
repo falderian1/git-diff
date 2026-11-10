@@ -25,9 +25,9 @@ source=("$url/releases/download/v$pkgver/$_asset.tar.gz"
 sha256sums=('SKIP' 'SKIP')
 
 package() {
-  # The archive holds `git-diff`, `git-diff.1` and `LICENSE` at its root.
+  # The archive holds `git-diff`, `git-diff-tui.1` and `LICENSE` at its root.
   cd "$srcdir"
   install -Dm755 git-diff "$pkgdir/usr/bin/git-diff"
-  install -Dm644 git-diff.1 "$pkgdir/usr/share/man/man1/git-diff.1"
+  install -Dm644 git-diff-tui.1 "$pkgdir/usr/share/man/man1/git-diff-tui.1"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

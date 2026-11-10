@@ -77,9 +77,10 @@ jobs:
           name="git-diff-$version-${{ matrix.target }}"
           mkdir -p dist
           cp "target/${{ matrix.target }}/release/git-diff" dist/
-          cp docs/git-diff.1 dist/
+          # git's own package owns man1/git-diff.1.gz, so ours ships as git-diff-tui.1
+          cp docs/git-diff.1 dist/git-diff-tui.1
           cp LICENSE dist/
-          tar -czf "dist/$name.tar.gz" -C dist git-diff git-diff.1 LICENSE
+          tar -czf "dist/$name.tar.gz" -C dist git-diff git-diff-tui.1 LICENSE
           ( cd dist && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256" )
           cat "dist/$name.tar.gz.sha256"
 

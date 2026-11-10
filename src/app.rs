@@ -9,9 +9,11 @@ use ratatui::widgets::ListState;
 
 use crate::branches::{Branches, Section};
 use crate::cli::{Cli, Layout};
+use crate::config::{self, Config, Setting};
 use crate::diff::patch::HunkSelection;
 use crate::diff::unified::{FilePatch, LineKind};
 use crate::diff::view::{self, Layout as DiffLayout, Model, Row as DiffRow};
+use crate::editor;
 use crate::git::Repo;
 use crate::git::actions::ResetMode;
 use crate::git::jobs::{Jobs, Op, Outcome};
@@ -34,11 +36,21 @@ use crate::ui::commit::Composer;
 /// truth for content, renames and line-ending normalisation.
 const FULL_CONTEXT: u32 = 100_000;
 
+/// How long the cursor has to rest in the file list before its diff is read.
+/// Reading one is a `git diff` (78 ms on a 100 000-line file), so running it
+/// on every row of a held `j` would queue behind itself; 120 ms is under the
+/// 150 ms poll of the event loop, so a single tap previews on the next tick.
+const PREVIEW_DELAY: std::time::Duration = std::time::Duration::from_millis(120);
+
 /// Which pane receives keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Focus {
+    /// The file list (or, in the history place, the commit list).
     Worktree,
+    /// The patch pane.
     Diff,
+    /// The commit inspector: its own pane, with its own keys, in the history place.
+    Inspector,
 }
 
 /// One path in one section. The same file can appear twice (staged and
@@ -228,6 +240,10 @@ pub enum Overlay {
     /// The key reference, with how far it has been scrolled.
     Help {
         offset: usize,
+    },
+    /// The settings screen, with the row under the cursor.
+    Settings {
+        selected: usize,
     },
 }
 
@@ -491,6 +507,22 @@ pub struct DiffState {
 }
 
 impl DiffState {
+    /// Rebuild the rows for a different pane mode, keeping the cursor.
+    pub fn relayout(&mut self, layout: DiffLayout) {
+        self.model = view::build(&self.patch, layout);
+        self.row = self.row.min(self.model.len().saturating_sub(1));
+    }
+
+    /// Throw away the cached syntax pass, or start a new one — what the
+    /// `syntax colours` setting needs when it is flipped.
+    pub fn refresh_styles(&mut self, enabled: bool) {
+        self.styles = if enabled {
+            PatchStyles::new(&self.patch, true)
+        } else {
+            PatchStyles::default()
+        };
+    }
+
     /// Replace the "nothing to show" placeholder line, if that is all the model
     /// has. Used to explain *why* there is nothing (an untracked file, say)
     /// instead of the generic parser message.
@@ -554,6 +586,19 @@ impl DiffState {
         self.offset..end
     }
 
+    /// The file line under the cursor, for handing to an editor. The new side
+    /// wins when a row has one, because that is the file on disk; a deleted row
+    /// keeps the old number so an editor still lands in the right place.
+    pub fn cursor_line(&self) -> Option<u32> {
+        match self.model.rows.get(self.row)? {
+            view::Row::Line { left, right } => right
+                .as_ref()
+                .and_then(|side| side.no)
+                .or_else(|| left.as_ref().and_then(|side| side.no)),
+            view::Row::Note(_) => None,
+        }
+    }
+
     pub fn gutter_width(&self) -> usize {
         let widest = self
             .model
@@ -577,6 +622,21 @@ impl DiffState {
         let last = self.model.len() - 1;
         let next = (self.row as isize + delta).clamp(0, last as isize);
         self.row = next as usize;
+    }
+
+    /// Move the cursor and the view together by whole screens, the way a page
+    /// key behaves: `ensure_visible` alone would move the cursor inside the
+    /// viewport and scroll nothing.
+    pub fn page_by(&mut self, pages: isize, height: usize) {
+        if self.model.is_empty() || height == 0 {
+            return;
+        }
+        let step = (height as isize).saturating_mul(pages);
+        let last = self.model.len().saturating_sub(1) as isize;
+        let max_offset = self.model.len().saturating_sub(height) as isize;
+        self.row = (self.row as isize + step).clamp(0, last) as usize;
+        self.offset = (self.offset as isize + step).clamp(0, max_offset.max(0)) as usize;
+        self.offset = self.offset.min(self.row);
     }
 
     pub fn jump_to(&mut self, row: usize) {
@@ -624,6 +684,16 @@ pub struct App {
     /// The request that failed on authentication, kept so `p` can rerun it on
     /// the real terminal and let git prompt.
     pub auth: Option<SyncRequest>,
+    /// The chosen pane takes the whole body, the way a zoomed tmux pane does.
+    /// Only `z` changes it: the layout never moves on its own.
+    pub zoomed: bool,
+    /// `g` was pressed and is waiting for its second key (`gg`, `ge`), the way
+    /// helix's `g` is a prefix rather than a motion on its own.
+    pending_g: bool,
+    /// Set when the editor has to take the terminal over
+    /// (`GIT_DIFF_EDITOR_SUSPEND`); otherwise it launches beside this app and
+    /// nothing is queued here.
+    pending_editor: Option<(String, Vec<String>)>,
     /// The request the in-flight job is running, so an auth failure can be
     /// retried and the header can name it.
     pub sync_request: Option<SyncRequest>,
@@ -652,15 +722,41 @@ pub struct App {
     pub synchronous: bool,
     pub should_quit: bool,
     pub notice: Option<String>,
+    /// When the cursor last moved in the file list, while the preview that move
+    /// implies has not been read yet. `None` means the pane already matches the
+    /// cursor (or nothing is selected).
+    preview_at: Option<std::time::Instant>,
+    /// The live settings, as the settings screen shows them.
+    pub config: Config,
+    /// What the file itself says. Kept apart from `config` so a flag typed once
+    /// (`--color never`) is not silently written into the file by an unrelated
+    /// change made on the settings screen.
+    stored: Config,
+    /// Where those settings came from, so a save goes back to the same file.
+    cli_config: Option<std::path::PathBuf>,
+    /// Whether the settings file may be written (`--no-config` says no).
+    pub can_save: bool,
+    /// Row the settings screen was last left on, so reopening it continues
+    /// where the last change was made.
+    settings_row: usize,
 }
 
 impl App {
     pub fn new(repo: Repo, cli: &Cli) -> Result<Self, RepoError> {
         let snapshot = repo.status()?;
-        let depth = theme::detect(cli.color);
-        let (watch, watch_failed) = match Watcher::new(repo.workdir()) {
-            Ok(watch) => (Some(watch), false),
-            Err(_) => (None, true),
+        // `--no-config` means exactly that: not "do not write", but "do not
+        // read" — flags and defaults only.
+        let (stored, config_warning) = if cli.no_config {
+            (Config::default(), None)
+        } else {
+            config::load(cli.config.as_deref())
+        };
+        let config = stored.merge(cli);
+        let depth = theme::detect(config.color);
+        let (watch, watch_failed) = match config.watch.then(|| Watcher::new(repo.workdir())) {
+            Some(Ok(watch)) => (Some(watch), false),
+            Some(Err(_)) => (None, true),
+            None => (None, false),
         };
         let jobs = Jobs::new(repo.clone());
         let mut app = Self {
@@ -670,7 +766,7 @@ impl App {
             snapshot,
             depth,
             theme: Theme::new(depth),
-            layout: cli.layout,
+            layout: config.layout,
             counts: Counts::default(),
             rows: Vec::new(),
             selected: 0,
@@ -686,12 +782,15 @@ impl App {
             stash_height: 1,
             sync: None,
             auth: None,
+            pending_editor: None,
+            pending_g: false,
+            zoomed: false,
             sync_request: None,
             force_push: None,
             resolver: None,
-            no_syntax: cli.no_syntax,
+            no_syntax: !config.syntax,
             diff: None,
-            diff_layout: DiffLayout::default(),
+            diff_layout: config.diff_layout,
             collapsed: std::collections::BTreeSet::new(),
             marked: Vec::new(),
             mark_anchor: None,
@@ -702,9 +801,19 @@ impl App {
             synchronous: cli.frame,
             should_quit: false,
             notice: None,
+            preview_at: None,
+            config,
+            stored,
+            cli_config: cli.config.clone(),
+            // A headless replay must not edit the user's settings: `--frame`
+            // is for screenshots and bug reports, and those should be read-only.
+            can_save: !cli.no_config && !cli.frame,
+            settings_row: 0,
         };
         app.rebuild();
-        if watch_failed {
+        if let Some(warning) = config_warning {
+            app.notice = Some(warning);
+        } else if watch_failed {
             app.notice = Some(
                 "no filesystem watch — the list refreshes on r instead of by itself".to_owned(),
             );
@@ -737,6 +846,7 @@ impl App {
             self.reload_diff();
         }
         self.prune_marks();
+        self.queue_preview();
         Ok(())
     }
 
@@ -755,6 +865,7 @@ impl App {
                 diff.set_note(&note);
             }
         }
+        self.queue_preview();
         Ok(())
     }
 
@@ -791,7 +902,7 @@ impl App {
             KeyCode::PageUp => Some(offset as isize - 10),
             KeyCode::Char('g') | KeyCode::Home => Some(0),
             KeyCode::Char('G') | KeyCode::End => Some(max),
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(1) => {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(2) => {
                 self.overlay = None;
                 return true;
             }
@@ -806,6 +917,137 @@ impl App {
         false
     }
 
+    fn handle_settings_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Overlay::Settings { selected }) = self.overlay else {
+            return false;
+        };
+        let last = Setting::ALL.len() - 1;
+        let changed = match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.settings_row = (selected + 1).min(last);
+                self.overlay = Some(Overlay::Settings {
+                    selected: self.settings_row,
+                });
+                return true;
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.settings_row = selected.saturating_sub(1);
+                self.overlay = Some(Overlay::Settings {
+                    selected: self.settings_row,
+                });
+                return true;
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.settings_row = 0;
+                self.overlay = Some(Overlay::Settings { selected: 0 });
+                return true;
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.settings_row = last;
+                self.overlay = Some(Overlay::Settings { selected: last });
+                return true;
+            }
+            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+                self.cycle_setting(selected, true)
+            }
+            KeyCode::Left | KeyCode::Char('h') => self.cycle_setting(selected, false),
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char(',') | KeyCode::F(1) => {
+                self.overlay = None;
+                return true;
+            }
+            _ => false,
+        };
+        if changed {
+            self.overlay = Some(Overlay::Settings { selected });
+            self.apply_settings();
+            return true;
+        }
+        false
+    }
+
+    /// Move one setting forward or back, in both the live view and the file.
+    fn cycle_setting(&mut self, index: usize, forward: bool) -> bool {
+        let Some(setting) = Setting::ALL.get(index).copied() else {
+            return false;
+        };
+        for target in [&mut self.config, &mut self.stored] {
+            if forward {
+                setting.next(target);
+            } else {
+                setting.previous(target);
+            }
+        }
+        true
+    }
+
+    /// Push the settings that just changed into the running app. Everything
+    /// here is cheap enough to do per keystroke — a layout rebuild is one pass
+    /// over the open patch, not a `git` call.
+    fn apply_settings(&mut self) {
+        if self.layout != self.config.layout {
+            self.layout = self.config.layout;
+            self.rebuild();
+        }
+        if self.diff_layout != self.config.diff_layout {
+            self.diff_layout = self.config.diff_layout;
+            if let Some(diff) = &mut self.diff {
+                diff.relayout(self.diff_layout);
+            }
+            if let Some(inspector) = &mut self.history.inspector
+                && let Some(patch) = &mut inspector.patch
+            {
+                patch.relayout(self.diff_layout);
+            }
+            if let Some(peek) = &mut self.stash.peek
+                && let Some(patch) = &mut peek.patch
+            {
+                patch.relayout(self.diff_layout);
+            }
+        }
+        if self.no_syntax == self.config.syntax {
+            self.no_syntax = !self.config.syntax;
+            if let Some(diff) = &mut self.diff {
+                diff.refresh_styles(self.config.syntax);
+            }
+            if let Some(inspector) = &mut self.history.inspector
+                && let Some(patch) = &mut inspector.patch
+            {
+                patch.refresh_styles(self.config.syntax);
+            }
+            if let Some(peek) = &mut self.stash.peek
+                && let Some(patch) = &mut peek.patch
+            {
+                patch.refresh_styles(self.config.syntax);
+            }
+        }
+        let depth = theme::detect(self.config.color);
+        if depth != self.depth {
+            self.depth = depth;
+            self.theme = Theme::new(depth);
+        }
+        match (self.config.watch, &self.watch) {
+            (true, None) => match Watcher::new(self.repo.workdir()) {
+                Ok(watch) => self.watch = Some(watch),
+                Err(err) => {
+                    self.notice = Some(format!("cannot watch this tree ({err}) — use r"));
+                }
+            },
+            (false, Some(_)) => self.watch = None,
+            _ => {}
+        }
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
+        if !self.can_save {
+            return;
+        }
+        match config::save(self.cli_config.as_deref(), &self.stored) {
+            Ok(path) => self.notice = Some(format!("saved {}", path.display())),
+            Err(err) => self.notice = Some(err),
+        }
+    }
+
     pub fn tick(&mut self) -> bool {
         let synced = self.poll_sync();
         let outcomes = self.jobs.pump();
@@ -814,9 +1056,25 @@ impl App {
         let busy = self.jobs.busy();
         let watched = self.watch.as_ref().is_some_and(|watch| watch.changed())
             && self.refresh_quiet().is_ok();
+        // The preview is debounced with a clock, except in a headless replay:
+        // there is no event loop there, and the frame must show what a person
+        // would have seen.
+        let preview = match self.preview_at {
+            Some(_) if self.synchronous => {
+                self.preview_at = None;
+                self.preview_selected();
+                true
+            }
+            Some(at) if at.elapsed() >= PREVIEW_DELAY => {
+                self.preview_at = None;
+                self.preview_selected();
+                true
+            }
+            _ => false,
+        };
         // `finished` matters on its own: a write that failed changes no file, so
         // without it the error would sit unpainted until the next keypress.
-        finished || busy || watched || synced
+        finished || busy || watched || synced || preview
     }
 
     /// Drain the in-flight fetch/pull/push. Returns whether anything changed on
@@ -1065,26 +1323,41 @@ impl App {
     }
 
     pub fn load_diff(&mut self, path: String, staged: bool) {
-        match self.repo.diff(&path, staged, FULL_CONTEXT) {
+        self.open_diff(path, staged, true);
+    }
+
+    /// Read a diff into the pane. `take_focus` is false for the automatic
+    /// preview: the list keeps the keys, so `j` keeps walking the files.
+    fn open_diff(&mut self, path: String, staged: bool, take_focus: bool) {
+        match self.read_patch(&path, staged) {
             Ok(patch) => {
-                let untracked = self
-                    .snapshot
-                    .entries
-                    .iter()
-                    .any(|entry| entry.path == path && entry.kind == Kind::Untracked);
                 let mut state = DiffState::new(path, staged, patch, self.diff_layout);
                 if self.no_syntax {
                     state.styles = syntax::PatchStyles::default();
                 }
-                if untracked {
-                    state.set_note("untracked file — its content appears here once staged (M2)");
-                }
                 self.diff = Some(state);
-                self.focus = Focus::Diff;
+                if take_focus {
+                    self.focus = Focus::Diff;
+                }
             }
             Err(err) => {
                 self.notice = Some(format!("could not read diff: {err}"));
             }
+        }
+    }
+
+    /// The patch for one file, from whichever side can answer: an untracked
+    /// file has no index entry to diff against, so it is read from disk.
+    fn read_patch(&self, path: &str, staged: bool) -> Result<FilePatch, RepoError> {
+        let untracked = self
+            .snapshot
+            .entries
+            .iter()
+            .any(|entry| entry.path == path && entry.kind == Kind::Untracked);
+        if untracked && !staged {
+            self.repo.diff_untracked(path)
+        } else {
+            self.repo.diff(path, staged, FULL_CONTEXT)
         }
     }
 
@@ -1106,7 +1379,7 @@ impl App {
         else {
             return;
         };
-        if let Ok(patch) = self.repo.diff(&path, staged, FULL_CONTEXT) {
+        if let Ok(patch) = self.read_patch(&path, staged) {
             let mut state = DiffState::new(path, staged, patch, self.diff_layout);
             if self.no_syntax {
                 state.styles = syntax::PatchStyles::default();
@@ -1120,6 +1393,48 @@ impl App {
             state.visual = visual.map(|anchor| anchor.min(last));
             self.diff = Some(state);
         }
+    }
+
+    /// True when the pane already shows what the cursor is on, so a move needs
+    /// no work. A cursor on a directory or a header counts as current: VS Code
+    /// keeps the last file open when you select a folder, and so do we.
+    fn preview_is_current(&self) -> bool {
+        let Some(path) = self.selected_path() else {
+            return true;
+        };
+        let staged = self.selected_staged_side();
+        self.diff
+            .as_ref()
+            .is_some_and(|diff| diff.path == path && diff.staged == staged)
+    }
+
+    /// Note that the cursor moved. The read itself is deferred to `tick`, so a
+    /// held `j` ends up running one `git diff` instead of one per row.
+    fn queue_preview(&mut self) {
+        if self.preview_is_current() {
+            self.preview_at = None;
+            return;
+        }
+        // A headless replay has no clock and no loop, so it reads right away.
+        if self.synchronous {
+            self.preview_at = None;
+            self.preview_selected();
+        } else {
+            self.preview_at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Read the selected file into the pane without taking the keys. Never
+    /// moves focus: the user is still walking the list.
+    fn preview_selected(&mut self) {
+        if self.place != Place::Changes || self.preview_is_current() {
+            return;
+        }
+        let Some(path) = self.selected_path().map(str::to_owned) else {
+            return;
+        };
+        let staged = self.selected_staged_side();
+        self.open_diff(path, staged, false);
     }
 
     /// Refuse to leave while a write is in flight: the process exiting under a
@@ -1162,10 +1477,16 @@ impl App {
             return true;
         }
 
-        // F1 is a function key, so it can never be text: it opens the reference
-        // even from inside the composer, where `?` is a character the user
-        // wants to type.
-        if key.code == KeyCode::F(1) && !matches!(self.overlay, Some(Overlay::Help { .. })) {
+        // Function keys can never be text, so they work even inside the
+        // composer, where `?` and `,` are characters the user wants to type.
+        // F1 settings, F2 the key reference — the pair every desktop app has.
+        if key.code == KeyCode::F(1) && !matches!(self.overlay, Some(Overlay::Settings { .. })) {
+            self.overlay = Some(Overlay::Settings {
+                selected: self.settings_row.min(Setting::ALL.len() - 1),
+            });
+            return true;
+        }
+        if key.code == KeyCode::F(2) && !matches!(self.overlay, Some(Overlay::Help { .. })) {
             self.overlay = Some(Overlay::Help { offset: 0 });
             return true;
         }
@@ -1182,14 +1503,27 @@ impl App {
                     let height = self.screen_height;
                     self.handle_help_key(key, offset, height)
                 }
+                Some(Overlay::Settings { .. }) => self.handle_settings_key(key),
                 None => false,
             };
+        }
+
+        // Settings sit beside the reference for the same reason: `,` is the
+        // editor's muscle memory (Ctrl+,) and there is nothing else to bind it
+        // to once the overlay is open.
+        if matches!(key.code, KeyCode::Char(','))
+            && !(self.place == Place::Changes && self.diff.as_ref().is_some_and(|d| d.searching))
+        {
+            self.overlay = Some(Overlay::Settings {
+                selected: self.settings_row.min(Setting::ALL.len() - 1),
+            });
+            return true;
         }
 
         // The reference is reachable from every surface, including from inside
         // a search box, because "which key was it" is exactly what a user asks
         // while stuck.
-        if matches!(key.code, KeyCode::Char('?')) || key.code == KeyCode::F(1) {
+        if matches!(key.code, KeyCode::Char('?')) || key.code == KeyCode::F(2) {
             self.overlay = Some(Overlay::Help { offset: 0 });
             return true;
         }
@@ -1226,17 +1560,62 @@ impl App {
             _ => {}
         }
 
+        // `z` zooms the pane you are in (tmux's key for the same idea). Nothing
+        // resizes by itself: the layout only moves when asked.
+        if key.code == KeyCode::Char('z') && !ctrl && !self.pending_g {
+            let has_pane = match self.place {
+                Place::Changes => true,
+                Place::History => self.history.inspector.is_some(),
+                Place::Stash => self.stash.peek.is_some(),
+                Place::Branches | Place::Merge => false,
+            };
+            if has_pane {
+                self.zoomed = !self.zoomed;
+                return true;
+            }
+        }
+
         match self.place {
-            Place::History => return self.handle_history_key(key, ctrl),
+            Place::History => {
+                // The inspector is a pane with its own keys, so `Tab` moves
+                // between it and the list instead of guessing from what is open.
+                if self.history.inspector.is_some() && self.focus == Focus::Inspector {
+                    return self.handle_inspector_key(key, ctrl);
+                }
+                return self.handle_history_key(key, ctrl);
+            }
             Place::Branches => return self.handle_branches_key(key, ctrl),
             Place::Stash => return self.handle_stash_key(key, ctrl),
             Place::Merge => return self.handle_merge_key(key, ctrl),
             Place::Changes => {}
         }
 
+        // `gg` is top and `ge` is bottom, so a lone `g` is a prefix: it waits
+        // for one more key and does nothing by itself, like helix.
+        if self.pending_g {
+            self.pending_g = false;
+            match key.code {
+                KeyCode::Char('g') => {
+                    self.jump_edge(false);
+                    return true;
+                }
+                KeyCode::Char('e') => {
+                    self.jump_edge(true);
+                    return true;
+                }
+                KeyCode::Esc => return true,
+                _ => {}
+            }
+        }
+        if key.code == KeyCode::Char('g') && !ctrl {
+            self.pending_g = true;
+            return true;
+        }
+
         match self.focus {
             Focus::Worktree => self.handle_worktree_key(key, ctrl),
             Focus::Diff => self.handle_diff_key(key, ctrl),
+            Focus::Inspector => self.handle_inspector_key(key, ctrl),
         }
     }
 
@@ -1246,15 +1625,33 @@ impl App {
             // plain `k` arm below.
             KeyCode::Char('k') if ctrl => self.cancel_jobs(),
             KeyCode::Char('z') if ctrl => self.request_undo_commit(),
-            KeyCode::F(2) => self.overlay = Some(Overlay::Jobs),
+            KeyCode::Char('f') if ctrl => {
+                let page = self.page_height() as isize;
+                self.move_selection(page);
+            }
+            KeyCode::Char('b') if ctrl => {
+                let page = self.page_height() as isize;
+                self.move_selection(-page);
+            }
+            KeyCode::F(3) => self.overlay = Some(Overlay::Jobs),
             KeyCode::Char('q') | KeyCode::Esc => self.request_quit(),
+            KeyCode::Char('e') => self.open_in_editor(),
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
             KeyCode::Char('g') | KeyCode::Home => self.select_edge(false),
             KeyCode::Char('G') | KeyCode::End => self.select_edge(true),
             KeyCode::PageDown => self.move_selection(10),
             KeyCode::PageUp => self.move_selection(-10),
-            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right | KeyCode::Tab => {
+            // `Tab` moves the keys to the other pane, the way lazygit does, and
+            // opens the selected patch first when there is nothing to move to.
+            KeyCode::Tab | KeyCode::BackTab => {
+                if self.diff.is_some() {
+                    self.focus = Focus::Diff;
+                } else {
+                    self.open_selected();
+                }
+            }
+            KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
                 self.open_selected();
             }
             KeyCode::Char('r') => {
@@ -1293,6 +1690,52 @@ impl App {
         true
     }
 
+    /// The top or the bottom of whatever list the cursor is in.
+    fn jump_edge(&mut self, end: bool) {
+        let last = |len: usize| len.saturating_sub(1);
+        match self.place {
+            Place::Changes => {
+                if self.focus == Focus::Diff {
+                    let last = self.diff.as_ref().map_or(0, |diff| last(diff.model.len()));
+                    self.diff_jump(if end { last } else { 0 });
+                } else {
+                    self.select_edge(end);
+                }
+            }
+            Place::History => {
+                if self.history.inspector.is_some() {
+                    let height = self.history_height;
+                    let delta = if end {
+                        height as isize
+                    } else {
+                        -(height as isize)
+                    };
+                    self.history.inspector_select(delta, height);
+                    self.open_inspector_file(false);
+                } else {
+                    self.history.select_edge(end, self.history_height);
+                }
+            }
+            Place::Branches => self.branches.select_edge(end, self.branches_height),
+            Place::Stash => {
+                if self.stash.peek.is_some() {
+                    let height = self.stash_height;
+                    let delta = if end {
+                        height as isize
+                    } else {
+                        -(height as isize)
+                    };
+                    self.stash.peek_move(delta, height, self.diff_layout);
+                } else {
+                    let height = self.stash_height;
+                    self.stash.selected = if end { last(self.stash.len()) } else { 0 };
+                    self.stash.ensure_visible(height);
+                }
+            }
+            Place::Merge => {}
+        }
+    }
+
     fn handle_diff_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
         if self.diff.is_none() {
             self.focus = Focus::Worktree;
@@ -1300,6 +1743,7 @@ impl App {
         }
         match key.code {
             KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Worktree,
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
                 // Esc leaves line-selection mode before it leaves the pane: one
                 // key, one level back.
@@ -1311,10 +1755,11 @@ impl App {
                     self.focus = Focus::Worktree;
                 }
             }
+            KeyCode::Char('e') => self.open_in_editor(),
             KeyCode::Char('j') | KeyCode::Down => self.diff_move(1),
             KeyCode::Char('k') | KeyCode::Up => self.diff_move(-1),
-            KeyCode::PageDown => self.diff_move(10),
-            KeyCode::PageUp => self.diff_move(-10),
+            KeyCode::PageDown => self.diff_page(1),
+            KeyCode::PageUp => self.diff_page(-1),
             KeyCode::Char('g') | KeyCode::Home => self.diff_jump(0),
             KeyCode::Char('G') | KeyCode::End => {
                 let last = self
@@ -1325,6 +1770,8 @@ impl App {
             }
             KeyCode::Char('d') if ctrl => self.diff_move(crate::ui::diff::HALF_PAGE as isize),
             KeyCode::Char('u') if ctrl => self.diff_move(-(crate::ui::diff::HALF_PAGE as isize)),
+            KeyCode::Char('f') if ctrl => self.diff_page(1),
+            KeyCode::Char('b') if ctrl => self.diff_page(-1),
             KeyCode::Char('n') => self.diff_next(),
             KeyCode::Char('p') => self.diff_previous_hunk(),
             KeyCode::Char('|') => {
@@ -1352,6 +1799,18 @@ impl App {
             _ => return false,
         }
         true
+    }
+
+    /// One screen of patch rows, or one screen of file rows.
+    fn page_height(&self) -> usize {
+        self.screen_height.saturating_sub(5).max(3)
+    }
+
+    fn diff_page(&mut self, pages: isize) {
+        let height = self.page_height();
+        if let Some(diff) = self.diff.as_mut() {
+            diff.page_by(pages, height);
+        }
     }
 
     fn diff_move(&mut self, delta: isize) {
@@ -1796,7 +2255,7 @@ impl App {
 
     fn handle_jobs_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(2) => self.overlay = None,
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(3) => self.overlay = None,
             KeyCode::Char('k') if ctrl => self.cancel_jobs(),
             _ => return false,
         }
@@ -2079,12 +2538,14 @@ impl App {
                 if let Some(row) = found {
                     self.selected = row;
                     self.list_state.select(Some(row));
+                    self.queue_preview();
                 }
                 return;
             }
             if !matches!(self.rows[index as usize], Row::Header { .. }) {
                 self.selected = index as usize;
                 self.list_state.select(Some(self.selected));
+                self.queue_preview();
                 return;
             }
         }
@@ -2103,6 +2564,7 @@ impl App {
         if let Some(index) = position {
             self.selected = index;
             self.list_state.select(Some(index));
+            self.queue_preview();
         }
     }
 
@@ -2115,6 +2577,7 @@ impl App {
         match place {
             Place::History => {
                 self.overlay = None;
+                self.focus = Focus::Worktree;
                 // Always re-read: a commit made in the worktree pane changes
                 // what the log should show, and `reload` keeps the cursor on
                 // the same commit when it is still in the list.
@@ -2731,6 +3194,68 @@ impl App {
         self.auth.take()
     }
 
+    /// The editor waiting for the terminal, if the user asked for the handover.
+    pub fn take_editor(&mut self) -> Option<(String, Vec<String>)> {
+        self.pending_editor.take()
+    }
+
+    pub fn after_editor(&mut self, result: Result<String, String>) {
+        match result {
+            Ok(_) => {
+                let _ = self.refresh_quiet();
+            }
+            Err(err) => self.notice = Some(err),
+        }
+    }
+
+    /// `e`: open the file under the cursor in the user's editor.
+    ///
+    /// The line is the one the cursor is on when the patch is open for that
+    /// file, so `e` inside a diff lands where you were reading. On a tiling
+    /// window manager this must not take the screen away, so the editor is
+    /// launched beside this app by default and the watcher refreshes the list
+    /// when the file is saved; `GIT_DIFF_EDITOR_SUSPEND=1` opts into the
+    /// handover instead.
+    fn open_in_editor(&mut self) {
+        let Some(path) = self.selected_path() else {
+            self.notice = Some(match self.rows.get(self.selected) {
+                Some(Row::Dir { .. }) => "a folder is not a file — pick one inside it".to_owned(),
+                _ => "nothing to open".to_owned(),
+            });
+            return;
+        };
+        let line = self
+            .diff
+            .as_ref()
+            .filter(|diff| diff.path == path)
+            .and_then(|diff| diff.cursor_line());
+        let editor = editor::editor();
+        let argv = editor::argv(&editor, path, line);
+        let name = editor::name(&editor);
+        let where_ = match line {
+            Some(line) => format!("{path} at line {line}"),
+            None => path.to_string(),
+        };
+
+        if self.synchronous {
+            // A frame replay must not leave windows behind.
+            self.notice = Some(format!("would open {where_} in {name}"));
+            return;
+        }
+
+        if editor::suspend_requested() {
+            if let Some((program, args)) = argv.split_first() {
+                self.pending_editor = Some((program.clone(), args.to_vec()));
+            }
+            return;
+        }
+
+        match editor::spawn(&argv) {
+            Ok(()) => self.notice = Some(format!("opened {where_} in {name}")),
+            Err(err) => self.notice = Some(err),
+        }
+    }
+
     fn cancel_sync(&mut self) {
         if let Some(job) = &mut self.sync {
             job.cancel();
@@ -2758,9 +3283,6 @@ impl App {
     // ---- history -------------------------------------------------------
 
     fn handle_history_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
-        if self.history.inspector.is_some() {
-            return self.handle_inspector_key(key, ctrl);
-        }
         let height = self.history_height;
         let half = (height / 2).max(1) as isize;
         match key.code {
@@ -2797,6 +3319,22 @@ impl App {
             KeyCode::Enter => {
                 let history = &mut self.history;
                 history.open_inspector(&self.repo);
+                if history.inspector.is_some() {
+                    self.focus = Focus::Inspector;
+                }
+            }
+            // `Tab` moves into an inspector that is already open, so a glance
+            // back at the list does not mean reopening and refetching it.
+            KeyCode::Tab | KeyCode::BackTab => {
+                if self.history.inspector.is_some() {
+                    self.focus = Focus::Inspector;
+                } else {
+                    let history = &mut self.history;
+                    history.open_inspector(&self.repo);
+                    if history.inspector.is_some() {
+                        self.focus = Focus::Inspector;
+                    }
+                }
             }
             KeyCode::Char('r') => self.history.reload(&self.repo),
             KeyCode::Char('/') => self.start_prompt(PromptKind::Filter(FilterKind::Message)),
@@ -2817,6 +3355,9 @@ impl App {
                 let history = &mut self.history;
                 history.open_inspector(&self.repo);
                 history.open_file(&self.repo, true);
+                if history.inspector.is_some() {
+                    self.focus = Focus::Inspector;
+                }
             }
             KeyCode::Char('o') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
@@ -2865,7 +3406,16 @@ impl App {
         }
         let height = self.history_height;
         match key.code {
-            KeyCode::Esc | KeyCode::Char('q') => self.history.close_inspector(),
+            KeyCode::Char('q') => self.request_quit(),
+            // `tab` moves the keys to the file column and keeps the inspector
+            // open (a glance, not a reload); `esc` closes it, one level back up.
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Char('h') | KeyCode::Left => {
+                self.focus = Focus::Worktree;
+            }
+            KeyCode::Esc => {
+                self.history.close_inspector();
+                self.focus = Focus::Worktree;
+            }
             KeyCode::Char('j') | KeyCode::Down => {
                 self.history.inspector_select(1, height);
                 self.open_inspector_file(false);

@@ -3,3 +3,9 @@
 **/*.rs.bk
 *.profraw
 *.profdata
+
+# makepkg output, wherever a PKGBUILD lives
+/packaging/**/pkg
+/packaging/**/src
+*.pkg.tar.zst
+*.pkg.tar.xz

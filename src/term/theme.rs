@@ -86,6 +86,9 @@ pub struct Theme {
     pub bar_add: Style,
     pub bar_del: Style,
     pub gutter: Style,
+    /// An opaque panel background, so a popup hides what is behind it instead
+    /// of letting the list below show through the gaps.
+    pub panel: Style,
 }
 
 impl Theme {
@@ -195,6 +198,17 @@ impl Theme {
         let plain = Style::default();
         let bold = Style::default().add_modifier(Modifier::BOLD);
 
+        // A 16-colour terminal has no near-black to blend with, and `Mono` has
+        // no background at all: there the popup is opaque by being cleared.
+        fn panel(depth: ColorDepth) -> Style {
+            match depth {
+                ColorDepth::Mono => Style::default(),
+                ColorDepth::Ansi16 => Style::default().bg(Color::Black),
+                ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(236)),
+                ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0x25, 0x25, 0x26)),
+            }
+        }
+
         Self {
             depth,
             branch: Style::default().fg(branch).add_modifier(Modifier::BOLD),
@@ -228,6 +242,7 @@ impl Theme {
             del_word: emphasis(Color::Rgb(0x81, 0x11, 0x11), Color::Indexed(88)),
             bar_add: Style::default().fg(added),
             bar_del: Style::default().fg(deleted),
+            panel: panel(depth),
             gutter: Style::default().fg(pick(
                 Color::Rgb(0x8b, 0x93, 0x9e),
                 Color::Indexed(246),

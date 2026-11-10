@@ -152,6 +152,20 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
     };
     app.stash_height = area.height.saturating_sub(1) as usize;
 
+    if app.zoomed {
+        // `z` gives the patch the whole body, as it does everywhere else.
+        let theme_owned = app.theme;
+        diffpane::draw_patch(
+            frame,
+            peek_mut(app),
+            &theme_owned,
+            area,
+            "  this stash has no textual changes",
+            true,
+        );
+        return;
+    }
+
     // The same split the worktree pane uses, so the patch sits where the user
     // already expects a patch to be: a narrow list, a divider, the diff.
     let width = (area.width / 4)
@@ -217,6 +231,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
         &theme_owned,
         patch,
         "  this stash has no textual changes",
+        false,
     );
 }
 

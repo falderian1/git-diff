@@ -27,8 +27,9 @@ const fn row(key: &'static str, what: &'static str) -> Binding {
 
 const GLOBAL: &[Binding] = &[
     row("1 – 5", "changes · history · branches · stash · merge"),
-    row("?", "this help (F1)"),
-    row("F2", "job log"),
+    row("?, F2", "this help"),
+    row("F1", "settings (saved as you change them)"),
+    row("F3", "job log"),
     row("q", "quit (waits for a running write)"),
     row("Ctrl+C", "quit now"),
     row("Esc", "back one level"),
@@ -36,11 +37,15 @@ const GLOBAL: &[Binding] = &[
 
 const CHANGES: &[Binding] = &[
     row("j / k", "move (arrows too)"),
-    row("g / G", "first / last"),
+    row("gg / ge", "first / last  (G works too)"),
+    row("z", "zoom this pane; z again to go back"),
+    row("Ctrl+F/B", "a page down / up"),
+    row("Tab", "keys to the patch"),
     row("Space", "stage or unstage"),
     row("x", "discard"),
     row("m", "mark  (Shift+J/K extends)"),
     row("Enter", "open the diff, or the resolver on a conflict"),
+    row("e", "open the file in $EDITOR"),
     row("c / a", "commit / amend"),
     row("t", "tree or flat list"),
     row("Ctrl+Z", "undo the last commit"),
@@ -50,11 +55,15 @@ const CHANGES: &[Binding] = &[
 
 const DIFF: &[Binding] = &[
     row("j / k", "scroll (Ctrl+D/U half page)"),
-    row("g / G", "start / end"),
+    row("gg / ge", "start / end  (G works too)"),
+    row("Ctrl+F/B", "a page down / up"),
+    row("Tab", "keys back to the list"),
+    row("z", "zoom the patch; z again to go back"),
     row("n / p", "next / previous change block"),
     row("|", "split ⇄ inline"),
     row("+ / -", "pan sideways"),
     row("/", "search  (enter finds, esc closes)"),
+    row("e", "open in $EDITOR at this line"),
     row("Space", "stage or unstage the block"),
     row("v", "select lines (Space stages, d discards)"),
     row("Esc", "back to the list"),
@@ -66,6 +75,7 @@ const HISTORY: &[Binding] = &[
     row("/ a p", "filter by message · author · path"),
     row("Esc", "clear filters, then leave"),
     row("b / t", "branch / tag at this commit"),
+    row("z", "zoom the inspector; z again to go back"),
     row("c / v", "cherry-pick / revert"),
     row("x", "reset (soft · mixed · hard)"),
     row("o", "check out this commit (detached)"),
@@ -77,6 +87,7 @@ const INSPECTOR: &[Binding] = &[
     row("j / k", "changed file"),
     row("w", "commit patch ⇄ commit vs worktree"),
     row("| / /", "layout · search inside the patch"),
+    row("z", "zoom the patch; z again to go back"),
     row("Esc", "back to the list"),
 ];
 
@@ -93,6 +104,7 @@ const BRANCHES: &[Binding] = &[
 
 const STASH: &[Binding] = &[
     row("Enter", "peek: files, then the patch"),
+    row("z", "zoom the patch; z again to go back"),
     row("s", "stash (choose a scope)"),
     row("a / p", "apply / pop"),
     row("d", "drop (typed)"),

@@ -312,15 +312,9 @@ impl History {
                 let position = inspector.selected + 1;
                 let total = detail.files.len();
                 state.subtitle = Some(if worktree {
-                    format!(
-                        "{path}  {position}/{total}  ·  commit {} vs worktree",
-                        short(&oid)
-                    )
+                    format!("{position}/{total}  ·  commit {} vs worktree", short(&oid))
                 } else {
-                    format!(
-                        "{path}  {position}/{total}  ·  introduced by {}",
-                        short(&oid)
-                    )
+                    format!("{position}/{total}  ·  introduced by {}", short(&oid))
                 });
                 inspector.patch = Some(state);
             }

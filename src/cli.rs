@@ -1,18 +1,22 @@
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
+use serde::{Deserialize, Serialize};
 
 /// How the worktree is grouped for display.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Layout {
     /// One flat list, grouped by stage (staged / changes / conflicts / untracked).
     Flat,
-    /// Directory hierarchy (M1; accepted now so scripts can pass it).
+    /// Directory hierarchy: folders fold, and staging a folder stages what is
+    /// under it.
     Tree,
 }
 
 /// Colour policy, `git --color` style.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum ColorMode {
     /// Detect from `NO_COLOR`, `COLORTERM` and `TERM`.
     Auto,
@@ -49,44 +53,52 @@ pub struct Cli {
     #[arg(long, value_name = "KEYS", requires = "frame")]
     pub keys: Option<String>,
 
-    /// Initial layout.
-    #[arg(long, value_enum, default_value = "flat")]
-    pub layout: Layout,
+    /// Initial layout, overriding the settings file.
+    #[arg(long, value_enum, value_name = "LAYOUT")]
+    pub layout: Option<Layout>,
 
-    /// Colour policy.
-    #[arg(long, value_enum, default_value = "auto")]
-    pub color: ColorMode,
+    /// Colour policy, overriding the settings file.
+    #[arg(long, value_enum, value_name = "WHEN")]
+    pub color: Option<ColorMode>,
 
     /// Never run the syntax pass, even in a build that has it.
     #[arg(long)]
     pub no_syntax: bool,
+
+    /// Settings file to read and write (default: `$XDG_CONFIG_HOME/git-diff/config.toml`).
+    #[arg(long, value_name = "PATH")]
+    pub config: Option<PathBuf>,
+
+    /// Ignore the settings file: flags and defaults only, and nothing is written.
+    #[arg(long)]
+    pub no_config: bool,
 }
 
 impl Cli {
     /// Tokens passed to `--keys`, in order. Unknown tokens are skipped by the
     /// caller with a warning rather than aborting the render.
     pub fn key_tokens(&self) -> Vec<String> {
-        split_keys(self.keys.as_deref().unwrap_or_default())
+        Cli::split_keys(self.keys.as_deref().unwrap_or_default())
     }
-}
 
-/// Split `--keys` on commas, ignoring empty fields so `"j,,l"` and a trailing
-/// comma both work.
-pub fn split_keys(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|token| !token.is_empty())
-        .map(str::to_owned)
-        .collect()
+    /// Split `--keys` on commas, ignoring empty fields so `"j,,l"` and a
+    /// trailing comma both work.
+    pub fn split_keys(raw: &str) -> Vec<String> {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::split_keys;
+    use super::Cli;
 
     #[test]
     fn splits_and_drops_empty_fields() {
-        assert_eq!(split_keys("j,, l ,"), vec!["j", "l"]);
-        assert!(split_keys("").is_empty());
+        assert_eq!(Cli::split_keys("j,, l ,"), vec!["j", "l"]);
+        assert!(Cli::split_keys("").is_empty());
     }
 }

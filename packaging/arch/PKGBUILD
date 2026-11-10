@@ -19,6 +19,10 @@ source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 # Replace with the real sum once the tag exists:
 #   curl -sL "$url/archive/v$pkgver.tar.gz" | sha256sum
 sha256sums=('SKIP')
+# AUR's makepkg.conf enables LTO for C and for the linker; oniguruma (via
+# syntect) is C code and the combination is fragile. Rust still LTOs its own
+# code through `lto = "fat"` in Cargo.toml.
+options=('!lto')
 
 prepare() {
   cd "$pkgname-$pkgver"
@@ -39,6 +43,9 @@ check() {
 package() {
   cd "$pkgname-$pkgver"
   install -Dm755 target/release/git-diff "$pkgdir/usr/bin/git-diff"
-  install -Dm644 docs/git-diff.1 "$pkgdir/usr/share/man/man1/git-diff.1"
+  # Installed under a different name on purpose: the `git` package owns
+  # /usr/share/man/man1/git-diff.1.gz (git's own `git diff` manual), and pacman
+  # refuses to overwrite a file another package owns. `man git-diff-tui`.
+  install -Dm644 docs/git-diff.1 "$pkgdir/usr/share/man/man1/git-diff-tui.1"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

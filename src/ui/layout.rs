@@ -3,6 +3,7 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
+use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
@@ -10,7 +11,7 @@ use crate::app::{App, Confirm, Focus, Overlay, Place};
 use crate::cli::Layout as SidebarLayout;
 use crate::git::jobs::JobState;
 use crate::git::status::{Counts, Head};
-use crate::ui::{branches, commit, diff, help, history, merge, stash, worktree};
+use crate::ui::{branches, commit, diff, help, history, merge, settings, stash, worktree};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal.
@@ -28,6 +29,14 @@ fn sidebar_width(width: u16, diff_open: bool) -> u16 {
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.screen_height = area.height as usize;
+
+    // Settings are the one screen that must not hide what it changes: it is a
+    // bar along the bottom, so the list and the patch stay visible and update
+    // while a value is being cycled.
+    let settings_bar = match &app.overlay {
+        Some(Overlay::Settings { selected }) => Some(*selected),
+        _ => None,
+    };
 
     // Overlays own the whole screen: a modal that shares space with the list it
     // is about to change invites mis-readings.
@@ -79,7 +88,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_scope(frame, app, area);
             return;
         }
-        Some(Overlay::Confirm(_)) | None => {}
+        Some(Overlay::Confirm(_)) | Some(Overlay::Settings { .. }) | None => {}
     }
 
     let chunks = Layout::vertical([
@@ -93,6 +102,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     let body = chunks[1];
     match app.place {
+        Place::Changes if app.zoomed && app.diff.is_some() => {
+            // Zoomed: the patch takes the whole body and the list folds away.
+            // Only `z` does this — the layout never moves on its own.
+            diff::draw(frame, app, body);
+        }
+        Place::Changes if app.zoomed => {
+            // Zoomed with nothing open: the list gets the room instead.
+            worktree::draw(frame, body, app);
+        }
         Place::Changes => {
             let width = sidebar_width(body.width, app.diff.is_some());
             let panes = Layout::horizontal([
@@ -103,12 +121,27 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             .split(body);
 
             worktree::draw(frame, panes[0], app);
-            frame.render_widget(
-                Block::new()
-                    .borders(Borders::LEFT)
-                    .border_style(app.theme.dim),
-                panes[1],
-            );
+            // A heavy rule while the list owns the keys, a light one while the
+            // patch does: the pane being driven is visible at a glance.
+            // With one pane there is nothing to be focused away from, so the
+            // rule only changes weight when there are two.
+            let list_owns_keys = app.focus == Focus::Worktree && app.diff.is_some();
+            let divider = Block::new()
+                .borders(Borders::LEFT)
+                .border_set(if list_owns_keys {
+                    symbols::border::Set {
+                        vertical_left: "┃",
+                        ..symbols::border::PLAIN
+                    }
+                } else {
+                    symbols::border::PLAIN
+                })
+                .border_style(if list_owns_keys {
+                    app.theme.selected
+                } else {
+                    app.theme.dim
+                });
+            frame.render_widget(divider, panes[1]);
             diff::draw(frame, app, panes[2]);
         }
         Place::History => history::draw(frame, app, body),
@@ -129,6 +162,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     frame.render_widget(Paragraph::new(footer_line(app)), chunks[2]);
+
+    if let Some(selected) = settings_bar {
+        settings::draw(frame, app, &app.theme, area, selected);
+    }
 }
 
 fn draw_prompt(frame: &mut Frame, app: &App, area: Rect) {
@@ -270,7 +307,7 @@ fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
         ]));
     }
     // The newest entries are the ones worth reading (the failure you pressed
-    // F2 for), and there is no scrolling, so the oldest scroll off the top.
+    // F3 for), and there is no scrolling, so the oldest scroll off the top.
     let room = area.height.saturating_sub(1) as usize;
     let overflow = lines.len().saturating_sub(room + 1);
     let lines: Vec<Line<'static>> = lines.into_iter().skip(overflow).collect();
@@ -498,8 +535,11 @@ fn footer_line(app: &App) -> Line<'static> {
     }
 
     if app.place == Place::History {
-        let keys = if app.history.inspector.is_some() {
-            "esc list  j/k file  w vs worktree  | layout  / find  q quit"
+        let in_inspector = app.focus == Focus::Inspector;
+        let keys = if in_inspector {
+            "tab list  z zoom  q close  j/k file  w vs worktree  | layout  / find"
+        } else if app.history.inspector.is_some() {
+            "esc back  tab inspector  enter inspect  a author  / message  p path  y sha"
         } else {
             "esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert  x reset"
         };
@@ -584,12 +624,13 @@ fn footer_line(app: &App) -> Line<'static> {
 
     let keys = match app.focus {
         Focus::Diff => {
-            "q quit  esc back  space stage hunk  v lines  n/p hunk  | layout  / find  r reload"
+            "q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  | layout  / find"
         }
         Focus::Worktree if app.rows.is_empty() => "q quit  r refresh  c commit (nothing staged)",
         Focus::Worktree => {
-            "q quit  space stage  enter diff  m mark  x discard  c commit  a amend  f2 log"
+            "q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  f1 help"
         }
+        Focus::Inspector => "tab list  z zoom  q close  j/k file  w vs worktree  | layout  / find",
     };
 
     if app.focus == Focus::Diff {

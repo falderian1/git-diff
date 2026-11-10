@@ -6,7 +6,9 @@
 pub mod app;
 pub mod branches;
 pub mod cli;
+pub mod config;
 pub mod diff;
+pub mod editor;
 pub mod git;
 pub mod history;
 pub mod merge;
@@ -24,7 +26,8 @@ use ratatui::Terminal;
 use ratatui::backend::{CrosstermBackend, TestBackend};
 use ratatui::buffer::Buffer;
 
-use crate::app::App;
+pub use crate::app::App;
+
 use crate::cli::Cli;
 use crate::git::Repo;
 use crate::term::TerminalGuard;
@@ -136,6 +139,21 @@ fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
             dirty = true;
         }
 
+        // The editor needs the same handover as git's password prompt: the
+        // alternate screen comes down so the file is readable, then the frame
+        // is repainted from whatever the editor left behind.
+        if let Some((program, args)) = app.take_editor() {
+            terminal.draw(|frame| ui::draw(frame, &mut app))?;
+            let result = match guard.suspend() {
+                Ok(()) => run_editor(&program, &args),
+                Err(err) => Err(format!("could not leave the alternate screen: {err}")),
+            };
+            guard.resume()?;
+            terminal.clear()?;
+            app.after_editor(result);
+            dirty = true;
+        }
+
         // Writes finish on the worker thread and the repository changes under
         // us; both arrive here, never in the middle of a draw.
         dirty |= app.tick();
@@ -146,6 +164,26 @@ fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
     }
 
     Ok(())
+}
+
+/// Run the user's editor with the terminal, and wait for it. No shell: the
+/// program and its arguments are exactly what `editor::argv` built.
+fn run_editor(program: &str, args: &[String]) -> Result<String, String> {
+    let status = std::process::Command::new(program)
+        .args(args)
+        .status()
+        .map_err(|err| format!("could not run {program}: {err}"))?;
+    if status.success() {
+        Ok(String::new())
+    } else {
+        Err(format!(
+            "{program} exited with {}",
+            status
+                .code()
+                .map(|code| code.to_string())
+                .unwrap_or_else(|| "a signal".to_owned())
+        ))
+    }
 }
 
 /// Flatten a rendered buffer into text, one line per row, trailing blanks

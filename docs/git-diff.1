@@ -1,6 +1,9 @@
-.TH GIT-DIFF 1 "2026" "git-diff 0.1.0" "User Commands"
+.TH GIT-DIFF-TUI 1 "2026" "git-diff 0.1.0" "User Commands"
 .SH NAME
-git-diff \- VS Code style Git SCM in the terminal
+git-diff-tui \- VS Code style Git SCM in the terminal
+.br
+(the program is named \fBgit-diff\fP; this page is installed under
+\fBgit-diff-tui\fP so it does not collide with \fBgit-diff\fP(1) from git)
 .SH SYNOPSIS
 .B git-diff
 .RI [ PATH ]
@@ -12,6 +15,9 @@ git-diff \- VS Code style Git SCM in the terminal
 .RB [ \-\-color
 .IR auto | always | never ]
 .RB [ \-\-no-syntax ]
+.RB [ \-\-config
+.IR PATH ]
+.RB [ \-\-no-config ]
 .SH DESCRIPTION
 .B git-diff
 shows a repository the way VS Code's Source Control view does: a staged and
@@ -19,11 +25,22 @@ unstaged file list, per-file diffs in the editor's inline and split modes, a
 paged commit graph, branches/remotes/tags, the stash, and a three-column
 conflict resolver.
 .PP
+The diff pane follows the cursor in the file list: moving reads that file's
+patch into the pane, after a short pause, without taking the keys from the list.
+Untracked files are shown as all-added, diffed against \fB/dev/null\fP.
+.PP
+A patch that only adds or only removes lines (a new file, a deleted file) is
+shown as one full-width column, the way VS Code shows a file that did not exist
+before as a single editor rather than a diff against nothing.
+.PP
+Syntax colours come from syntect's parsers mapped onto VS Code's Dark+ palette;
+\fB--no-syntax\fP turns them off.
+.PP
 It shells out to
 .BR git (1)
 for everything, so rename detection, path quoting, CRLF handling and merge
-behaviour are git's own. It needs a terminal; there is no server, no daemon and
-no configuration file.
+behaviour are git's own. It needs a terminal; there is no server and no daemon,
+and the only thing it keeps between runs is the five settings in SETTINGS below.
 .SH OPTIONS
 .TP
 .I PATH
@@ -50,6 +67,9 @@ Comma separated: single characters plus
 .BR end ,
 .BR pageup ,
 .BR pagedown ,
+.BR comma ,
+.BR slash ,
+.BR question ,
 .B F1
 to
 .BR F12 ,
@@ -63,24 +83,64 @@ The keys are real: replaying
 stages a file.
 .TP
 .BI \-\-layout " flat|tree"
-Initial shape of the file list. Defaults to
-.BR flat ;
+Shape of the file list for this run, overriding the settings file.
 .B tree
-groups files under their directories.
+groups files under their directories, where a row folds with
+.BR enter .
 .TP
 .BI \-\-color " auto|always|never"
-Colour policy. Defaults to
-.BR auto ,
-which honours
+Colour policy for this run, overriding the settings file.
+.B auto
+honours
 .B NO_COLOR
 and picks the best depth the terminal advertises.
 .TP
 .B \-\-no-syntax
 Skip syntax colouring, even in a build that has it.
 .TP
+.BI \-\-config " PATH"
+Use this settings file instead of the default. Flags still win over the file.
+.TP
+.B \-\-no-config
+Ignore the settings file entirely: flags and defaults only, and nothing is
+written.
+.SH SETTINGS
+.B ,
+(or
+.BR F1 )
+opens the settings as a small opaque popup, where
+.B space
+(or
+.BR left / right )
+changes the value under the cursor, and the list and patch around the popup
+update at once: file list (flat or tree), diff pane (split
+or inline), colour policy, syntax colouring and file watching. A change applies
+at once and is written at once to
+.IR $XDG_CONFIG_HOME/git-diff/config.toml
+(or
+.IR ~/.config/git-diff/config.toml ),
+so it survives a restart. The pane that owns the keys is marked with a triangle
+in its header, or a heavy rule on the divider while the list has the keys. The
+file is TOML with five keys:
+.BR layout ,
+.BR diff_layout ,
+.BR color ,
+.B syntax
+and
+.BR watch .
+A broken file is a warning in the footer and the defaults, never a refusal to
+start.
+.TP
 .BR \-h ", " \-\-help ", " \-V ", " \-\-version
 The usual.
 .SH KEYS
+.B z
+zooms the pane you are in: the patch, the commit inspector or a stash peek takes
+the whole body and the pane beside it folds away; a second
+.B z
+brings the layout back. Nothing resizes on its own, so moving the cursor never
+makes the screen jump.
+.PP
 .B q
 quits (waiting for a running write),
 .B Ctrl+C
@@ -89,11 +149,13 @@ quits now.
 to
 .B 5
 switch place: changes, history, branches, stash, merge.
-.B ?
-or
 .B F1
-shows the keys that work where you are;
-.B F2
+opens the settings,
+.B ?
+(or
+.BR F2 )
+shows the keys that work where you are, and
+.B F3
 shows the job log.
 .PP
 In the file list:
@@ -101,6 +163,18 @@ In the file list:
 /
 .B k
 move,
+.B gg
+/
+.B ge
+jump to the first or the last row
+.RB ( G
+also jumps to the last),
+.B Ctrl+F
+/
+.B Ctrl+B
+(or page down and page up) move a whole screen,
+.B tab
+moves the keys into the patch pane,
 .B space
 stages or unstages,
 .B x
@@ -112,7 +186,35 @@ opens the diff (a directory folds, an unmerged file opens the resolver),
 .B t
 switches flat and tree.
 .PP
+In the history place,
+.B enter
+opens the commit inspector and puts the keys in it,
+.B tab
+moves between the commit list and the inspector,
+.B esc
+closes the inspector and
+.B gg
+/
+.B ge
+jump to the newest or oldest commit. In the inspector,
+.B j
+/
+.B k
+move between changed files and
+.B w
+switches between the commit's own patch and the commit applied to the worktree.
+.PP
 In a diff:
+.B gg
+/
+.B ge
+jump to the start or the end,
+.B Ctrl+F
+/
+.B Ctrl+B
+page down and up,
+.B tab
+hands the keys back to the list,
 .B n
 /
 .B p
@@ -147,6 +249,29 @@ to save and stage,
 to continue the operation and
 .B a
 to abort it.
+.SH EDITOR
+.B e
+opens the file under the cursor, at the line the cursor is on when a patch is
+open, in
+.BR $GIT_DIFF_EDITOR ,
+then
+.BR $EDITOR ,
+then
+.BR $VISUAL ,
+then
+.BR hx .
+The line is passed in the form the editor understands:
+.B file:line
+for helix,
+.B +line
+before the path for the vi family and nano,
+.B --goto file:line
+for VS Code. A launcher in front of the editor is kept, so
+.B GIT_DIFF_EDITOR="alacritty -e hx"
+opens the file in its own window and leaves this program running; the list
+reloads when the file is saved. Set
+.B GIT_DIFF_EDITOR_SUSPEND=1
+to hand the terminal over and wait for the editor instead.
 .SH ENVIRONMENT
 .TP
 .B NO_COLOR
@@ -166,6 +291,18 @@ mode.
 A
 .B *256color*
 name selects 256-colour mode.
+.TP
+.B GIT_DIFF_EDITOR
+the editor
+.B e
+runs, with any arguments it needs. Overrides
+.BR EDITOR .
+.TP
+.B GIT_DIFF_EDITOR_SUSPEND
+when set to anything but
+.B 0
+the terminal is handed to the editor and the view waits for it, instead of
+opening the editor beside this program.
 .SH EXIT STATUS
 0 on success, 1 on a failed command or an unusable repository.
 .SH SEE ALSO

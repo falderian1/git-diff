@@ -6,6 +6,7 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
+use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -281,6 +282,24 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
         height: area.height.saturating_sub(1),
         ..area
     };
+    // Which pane has the keys, and which one has the room: `z` decides the
+    // second, nothing else.
+    let focused = app.focus == crate::app::Focus::Inspector;
+    if app.zoomed {
+        let Some(inspector) = app.history.inspector.as_mut() else {
+            return;
+        };
+        draw_inspector_header(frame, inspector, &theme, header_area, focused);
+        diffpane::draw_patch(
+            frame,
+            inspector.patch.as_mut(),
+            &theme,
+            body,
+            "No file selected.",
+            focused,
+        );
+        return;
+    }
     let left_width = (area.width / 3)
         .clamp(26, 46)
         .min(area.width.saturating_sub(12));
@@ -294,12 +313,17 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     let Some(inspector) = app.history.inspector.as_mut() else {
         return;
     };
-    draw_inspector_header(frame, inspector, &theme, header_area);
+    draw_inspector_header(frame, inspector, &theme, header_area, true);
     draw_inspector_side(frame, inspector, &theme, columns[0]);
+    // A heavy rule while the file column owns the keys, a light one otherwise.
     frame.render_widget(
         ratatui::widgets::Block::new()
             .borders(ratatui::widgets::Borders::LEFT)
-            .border_style(theme.dim),
+            .border_set(symbols::border::Set {
+                vertical_left: "┃",
+                ..symbols::border::PLAIN
+            })
+            .border_style(theme.selected),
         columns[1],
     );
     diffpane::draw_patch(
@@ -308,14 +332,25 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
         &theme,
         columns[2],
         "No file selected.",
+        focused,
     );
 }
 
-fn draw_inspector_header(frame: &mut Frame, inspector: &Inspector, theme: &Theme, area: Rect) {
+fn draw_inspector_header(
+    frame: &mut Frame,
+    inspector: &Inspector,
+    theme: &Theme,
+    area: Rect,
+    focused: bool,
+) {
     let mut spans = vec![Span::styled(
+        if focused { "▸" } else { " " },
+        theme.selected,
+    )];
+    spans.push(Span::styled(
         format!(" {}", short(&inspector.oid)),
         theme.branch.add_modifier(Modifier::BOLD),
-    )];
+    ));
     if let Some(detail) = &inspector.detail {
         spans.push(Span::styled(
             format!("  {}", detail.commit.subject),

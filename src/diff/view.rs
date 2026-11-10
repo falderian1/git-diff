@@ -29,7 +29,8 @@ pub const MAX_EMPHASIS_PAIRS: usize = 2_000;
 /// Emphasis for one line: `(old regions, new regions)`.
 type LineEmphasis = Option<(Vec<Range<usize>>, Vec<Range<usize>>)>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Layout {
     /// Two columns, side by side — what VS Code opens by default and what this
     /// pane is a copy of.
@@ -111,6 +112,15 @@ impl Row {
     }
 }
 
+/// Which single column a split view collapses to when the patch only ever
+/// touches one side: a new file has nothing to show on the left, and a deleted
+/// file nothing on the right, so half the pane would be blank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pane {
+    Left,
+    Right,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Model {
     /// Which view this model was built for; the panel header names it.
@@ -122,6 +132,9 @@ pub struct Model {
     /// than `MAX_EMPHASIS_PAIRS`; the header says so rather than silently
     /// drawing plain lines.
     pub emphasized: bool,
+    /// Set when a split model ends up with content on only one side, so the
+    /// renderer can give that side the full width.
+    pub single: Option<Pane>,
 }
 
 impl Model {
@@ -246,6 +259,24 @@ pub fn build(patch: &FilePatch, layout: Layout) -> Model {
 
     if layout == Layout::Inline {
         model.emphasized = emphasized;
+    }
+    if layout == Layout::Split {
+        // Context lines put a side on both columns, so this only fires for a
+        // patch that is purely added or purely removed — a new or deleted file,
+        // or an insertion in one hunk with no surviving context.
+        let has_left = model
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Line { left: Some(_), .. }));
+        let has_right = model
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Line { right: Some(_), .. }));
+        model.single = match (has_left, has_right) {
+            (false, true) => Some(Pane::Right),
+            (true, false) => Some(Pane::Left),
+            _ => None,
+        };
     }
     model.hunks = change_blocks(&model.rows);
     model
@@ -402,6 +433,62 @@ diff --git a/y.rs b/y.rs
     fn model(layout: Layout) -> Model {
         let files = unified::parse(PATCH).expect("fixture parses");
         build(&files[0], layout)
+    }
+
+    const NEW_FILE: &str = "\
+diff --git a/new.rs b/new.rs
+new file mode 100644
+--- /dev/null
++++ b/new.rs
+@@ -0,0 +1,2 @@
++first
++second
+";
+
+    const GONE_FILE: &str = "\
+diff --git a/gone.rs b/gone.rs
+deleted file mode 100644
+--- a/gone.rs
++++ /dev/null
+@@ -1,2 +0,0 @@
+-first
+-second
+";
+
+    fn one(source: &str) -> FilePatch {
+        unified::parse(source)
+            .expect("fixture parses")
+            .into_iter()
+            .next()
+            .expect("one file")
+    }
+
+    #[test]
+    fn a_new_file_collapses_split_to_the_added_column() {
+        let model = build(&one(NEW_FILE), Layout::Split);
+        assert_eq!(model.single, Some(Pane::Right));
+        // Nothing was invented on the left.
+        assert!(
+            model
+                .rows
+                .iter()
+                .all(|row| matches!(row, Row::Line { left: None, .. })),
+            "a new file has no old side: {:?}",
+            model.rows
+        );
+    }
+
+    #[test]
+    fn a_deleted_file_collapses_split_to_the_old_column() {
+        let model = build(&one(GONE_FILE), Layout::Split);
+        assert_eq!(model.single, Some(Pane::Left));
+    }
+
+    #[test]
+    fn a_modified_file_keeps_both_columns() {
+        assert_eq!(model(Layout::Split).single, None);
+        // Inline never splits, so it never collapses either.
+        assert_eq!(model(Layout::Inline).single, None);
     }
 
     #[test]

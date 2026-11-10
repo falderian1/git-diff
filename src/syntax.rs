@@ -168,6 +168,9 @@ mod imp {
 
     struct Stream {
         syntax: &'static SyntaxReference,
+        /// Whether to paint with the VS Code Dark+ palette or let the syntect
+        /// theme decide (the light theme uses the latter).
+        dark: bool,
         parser: ParseState,
         stack: ScopeStack,
         /// Next stream index to parse.
@@ -196,10 +199,10 @@ mod imp {
             Some(Self {
                 syntax_set,
                 theme,
-                old: SideState::new(patch, syntax, |kind| {
+                old: SideState::new(patch, syntax, dark, |kind| {
                     matches!(kind, LineKind::Context | LineKind::Del)
                 }),
-                new: SideState::new(patch, syntax, |kind| {
+                new: SideState::new(patch, syntax, dark, |kind| {
                     matches!(kind, LineKind::Context | LineKind::Add)
                 }),
             })
@@ -228,6 +231,7 @@ mod imp {
         fn new(
             patch: &FilePatch,
             syntax: &'static SyntaxReference,
+            dark: bool,
             wanted: impl Fn(LineKind) -> bool,
         ) -> Self {
             let mut texts = Vec::new();
@@ -255,7 +259,7 @@ mod imp {
                 texts,
                 map,
                 results,
-                stream: Stream::new(syntax),
+                stream: Stream::new(syntax, dark),
             }
         }
 
@@ -293,9 +297,10 @@ mod imp {
     }
 
     impl Stream {
-        fn new(syntax: &'static SyntaxReference) -> Self {
+        fn new(syntax: &'static SyntaxReference, dark: bool) -> Self {
             Self {
                 syntax,
+                dark,
                 parser: ParseState::new(syntax),
                 stack: ScopeStack::new(),
                 cursor: 0,
@@ -328,16 +333,16 @@ mod imp {
                 return;
             }
             if self.cursor - target <= MAX_REPLAY {
-                let syntax = self.syntax;
-                *self = Self::new(syntax);
+                let (syntax, dark) = (self.syntax, self.dark);
+                *self = Self::new(syntax, dark);
                 return;
             }
             self.restart_at(target);
         }
 
         fn restart_at(&mut self, target: usize) {
-            let syntax = self.syntax;
-            *self = Self::new(syntax);
+            let (syntax, dark) = (self.syntax, self.dark);
+            *self = Self::new(syntax, dark);
             self.cursor = target;
             self.checkpoints.clear();
         }
@@ -356,6 +361,7 @@ mod imp {
                 let text = &texts[self.cursor];
                 let segments = paint(
                     highlighter,
+                    self.dark,
                     syntax_set,
                     &mut self.parser,
                     &mut self.stack,
@@ -382,6 +388,7 @@ mod imp {
     /// Colour one line, advancing the parser state.
     fn paint(
         highlighter: &Highlighter<'_>,
+        dark: bool,
         syntax_set: &SyntaxSet,
         parser: &mut ParseState,
         stack: &mut ScopeStack,
@@ -403,13 +410,20 @@ mod imp {
         for (offset, op) in &ops {
             let at = (*offset).min(text.len());
             if at > region_start {
-                push(highlighter, stack, &mut segments, region_start, at);
+                push(highlighter, dark, stack, &mut segments, region_start, at);
                 region_start = at;
             }
             let _ = stack.apply(op);
         }
         if region_start < text.len() {
-            push(highlighter, stack, &mut segments, region_start, text.len());
+            push(
+                highlighter,
+                dark,
+                stack,
+                &mut segments,
+                region_start,
+                text.len(),
+            );
         }
         trim_trailing_newline(&mut segments, text.trim_end_matches('\n').len());
         segments
@@ -419,18 +433,26 @@ mod imp {
     /// resolves to, merging with the previous segment when the colour repeats.
     fn push(
         highlighter: &Highlighter<'_>,
+        dark: bool,
         stack: &ScopeStack,
         segments: &mut Vec<Segment>,
         start: usize,
         end: usize,
     ) {
-        let style = highlighter.style_for_stack(stack.as_slice());
-        let color = Some(Rgb {
-            r: style.foreground.r,
-            g: style.foreground.g,
-            b: style.foreground.b,
-        });
-        let bold = style.font_style.contains(FontStyle::BOLD);
+        let (color, bold) = if dark {
+            let (color, bold) = dark_plus(stack);
+            (color, bold)
+        } else {
+            let style = highlighter.style_for_stack(stack.as_slice());
+            (
+                Some(Rgb {
+                    r: style.foreground.r,
+                    g: style.foreground.g,
+                    b: style.foreground.b,
+                }),
+                style.font_style.contains(FontStyle::BOLD),
+            )
+        };
         if let Some(last) = segments.last_mut()
             && last.end == start
             && last.color == color
@@ -445,6 +467,88 @@ mod imp {
             color,
             bold,
         });
+    }
+
+    /// VS Code's Dark+ colours, resolved by scope prefix.
+    ///
+    /// syntect's bundled dark theme is base16-ocean, which is blue-grey and
+    /// looks nothing like the editor this app copies. Instead of shipping a
+    /// `.tmTheme`, the scopes the parsers actually produce are mapped onto the
+    /// dozen colours Dark+ uses — syntect keeps doing the hard part, which is
+    /// deciding what a line is.
+    fn dark_plus(stack: &ScopeStack) -> (Option<Rgb>, bool) {
+        // The innermost scope is the specific one (`keyword.control.if.rust`),
+        // the outermost is `source.rust`; eight is more than any stack in
+        // practice and stops a pathological one from costing a walk.
+        for scope in stack.as_slice().iter().rev().take(8) {
+            let name = scope.build_string();
+            if let Some((color, bold)) = pick(&name) {
+                return (Some(color), bold);
+            }
+        }
+        (Some(rgb(0xd4d4d4)), false)
+    }
+
+    /// First matching prefix wins, so the table runs specific → general.
+    fn pick(scope: &str) -> Option<(Rgb, bool)> {
+        const TABLE: &[(&str, u32, bool)] = &[
+            ("markup.bold", 0xd4d4d4, true),
+            ("markup.heading", 0x569cd6, true),
+            ("markup.raw", 0xce9178, false),
+            ("invalid", 0xf44747, false),
+            ("comment", 0x6a9955, false),
+            ("string.regexp", 0xd16969, false),
+            ("constant.character.escape", 0xd7ba7d, false),
+            ("string", 0xce9178, false),
+            ("constant.numeric", 0xb5cea8, false),
+            ("constant.language", 0x569cd6, false),
+            ("constant.other", 0x4fc1ff, false),
+            ("keyword.operator", 0xd4d4d4, false),
+            ("keyword.control", 0xc586c0, false),
+            ("keyword.directive", 0xc586c0, false),
+            ("meta.preprocessor", 0xc586c0, false),
+            ("storage.type.primitive", 0x4ec9b0, false),
+            ("storage.type.numeric", 0x4ec9b0, false),
+            ("storage.type.built-in", 0x4ec9b0, false),
+            ("storage.type", 0x569cd6, false),
+            ("storage", 0x569cd6, false),
+            ("keyword", 0x569cd6, false),
+            ("entity.name.function", 0xdcdcaa, false),
+            ("entity.name.tag", 0x569cd6, false),
+            ("entity.other.attribute-name", 0x9cdcfe, false),
+            ("entity.name.type", 0x4ec9b0, false),
+            ("entity.name.class", 0x4ec9b0, false),
+            ("entity.name.namespace", 0x4ec9b0, false),
+            ("entity.name", 0xdcdcaa, false),
+            ("support.function", 0xdcdcaa, false),
+            ("support.type", 0x4ec9b0, false),
+            ("support.class", 0x4ec9b0, false),
+            ("support.constant", 0x4fc1ff, false),
+            ("variable.parameter", 0x9cdcfe, false),
+            ("variable.other", 0x9cdcfe, false),
+            ("variable", 0x9cdcfe, false),
+            ("constant", 0x4fc1ff, false),
+            ("punctuation.definition.string", 0xce9178, false),
+            ("punctuation.definition.comment", 0x6a9955, false),
+            ("punctuation", 0xd4d4d4, false),
+        ];
+
+        for (prefix, hex, bold) in TABLE {
+            if let Some(rest) = scope.strip_prefix(prefix)
+                && (rest.is_empty() || rest.starts_with('.'))
+            {
+                return Some((rgb(*hex), *bold));
+            }
+        }
+        None
+    }
+
+    const fn rgb(hex: u32) -> Rgb {
+        Rgb {
+            r: ((hex >> 16) & 0xff) as u8,
+            g: ((hex >> 8) & 0xff) as u8,
+            b: (hex & 0xff) as u8,
+        }
     }
 
     fn single_span(text: &str) -> Vec<Segment> {
@@ -649,5 +753,78 @@ mod tests {
             patch.push('\n');
         }
         crate::diff::unified::parse(&patch).unwrap().remove(0)
+    }
+}
+
+#[cfg(all(test, feature = "syntax"))]
+mod palette_tests {
+    use super::*;
+    use crate::diff::unified;
+
+    /// Colours syntect's Rust grammar produces for a line, as `#rrggbb`.
+    fn colours(line: &str) -> Vec<(String, String)> {
+        let patch =
+            format!("diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -0,0 +1 @@\n+{line}\n");
+        let files = unified::parse(&patch).expect("fixture parses");
+        let styles = PatchStyles::new(&files[0], true);
+        let segments = styles.line(Source::New, 0, 0);
+        segments
+            .iter()
+            .filter_map(|segment| {
+                let color = segment.color?;
+                Some((
+                    line.get(segment.start..segment.end)?.to_owned(),
+                    format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b),
+                ))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn colours_follow_the_dark_plus_palette() {
+        let keyword = colours("fn main() {}");
+        assert!(
+            keyword
+                .iter()
+                .any(|(text, hex)| text == "fn" && hex == "#569cd6"),
+            "`fn` should be Dark+ keyword blue: {keyword:?}"
+        );
+        assert!(
+            keyword
+                .iter()
+                .any(|(text, hex)| text == "main" && hex == "#dcdcaa"),
+            "a function name should be yellow: {keyword:?}"
+        );
+
+        let string = colours("let name = \"value\";");
+        assert!(
+            string
+                .iter()
+                .any(|(text, hex)| text == "\"value\"" && hex == "#ce9178"),
+            "a string should be orange: {string:?}"
+        );
+
+        let number = colours("let count = 42;");
+        assert!(
+            number
+                .iter()
+                .any(|(text, hex)| text == "42" && hex == "#b5cea8"),
+            "a number should be green: {number:?}"
+        );
+
+        let comment = colours("// a note");
+        assert_eq!(
+            comment,
+            vec![("// a note".to_owned(), "#6a9955".to_owned())],
+            "a comment should be the one green"
+        );
+
+        let control = colours("if ready { return 1; }");
+        assert!(
+            control
+                .iter()
+                .any(|(text, hex)| text == "if" && hex == "#c586c0"),
+            "control flow should be pink: {control:?}"
+        );
     }
 }

@@ -73,18 +73,38 @@ struct Cells {
 
 impl Cells {
     fn render(root: &Path, layout: DiffLayout) -> Cells {
+        Self::render_with(root, layout, None)
+    }
+
+    fn render_with(root: &Path, layout: DiffLayout, keys: Option<&str>) -> Cells {
         let cli = Cli {
             path: root.to_path_buf(),
             frame: true,
-            keys: None,
-            layout: Layout::Flat,
-            color: ColorMode::Always,
+            keys: keys.map(str::to_owned),
+            layout: Some(Layout::Flat),
+            color: Some(ColorMode::Always),
             no_syntax: true,
+            config: None,
+            no_config: true,
         };
         let repo = Repo::discover(root).expect("repository");
         let mut app = App::new(repo, &cli).expect("app");
-        app.diff_layout = layout;
-        app.load_diff("src/main.rs".to_owned(), false);
+        if keys.is_none() {
+            app.diff_layout = layout;
+            app.load_diff("src/main.rs".to_owned(), false);
+            // `load_diff` puts the keys in the patch, and a focused pane takes
+            // the whole width. These tests look at the two panes side by side,
+            // so the list keeps the keys.
+            app.focus = git_diff::app::Focus::Worktree;
+        }
+
+        if let Some(keys) = keys {
+            for token in git_diff::cli::Cli::split_keys(keys) {
+                if let Some(key) = git_diff::term::input::key_from_token(&token) {
+                    app.handle_key(key);
+                }
+            }
+        }
 
         let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).expect("terminal");
         terminal
@@ -124,11 +144,12 @@ impl Cells {
     }
 
     /// Where the diff pane's content starts on this row: right after the sidebar
-    /// divider (which stays on screen for every row) and its one-column margin.
+    /// divider (light `│`, or heavy `┃` while the list owns the keys) and its
+    /// one-column margin.
     fn pane_start(&self, y: usize) -> usize {
         self.rows[y]
             .iter()
-            .position(|(symbol, _, _)| *symbol == '│')
+            .position(|(symbol, _, _)| *symbol == '│' || *symbol == '┃')
             .unwrap_or_else(|| panic!("no sidebar divider: {}", self.text(y)))
             + 2
     }
@@ -336,5 +357,39 @@ fn a_pure_insertion_leaves_the_other_pane_blank() {
     assert!(
         !left.chars().any(|ch| ch.is_ascii_digit()),
         "a filler row must not carry a number:\n{text}"
+    );
+}
+
+#[test]
+fn the_settings_popup_is_opaque() {
+    // A popup that lets the list show through its own blank cells is unreadable,
+    // so every cell of the panel must carry a background — including the empty
+    // padding after a label.
+    let temp = fixture();
+    let root = temp.path().join("repo");
+    let cells = Cells::render_with(&root, DiffLayout::Split, Some("f1"));
+
+    let mut seen_panel = 0;
+    for y in 0..HEIGHT as usize {
+        let text = cells.text(y);
+        if !text.contains("settings") {
+            continue;
+        }
+        for (x, (_, _, bg)) in cells.rows[y].iter().enumerate() {
+            if *bg != Color::Reset && x > 0 {
+                seen_panel += 1;
+            }
+        }
+    }
+    assert!(
+        seen_panel > 40,
+        "the panel should paint its own background, saw {seen_panel} cells"
+    );
+
+    // Outside the popup the screen is still the normal list, not a dimmed layer.
+    let top = cells.text(1);
+    assert!(
+        top.contains("changes") || top.contains("staged"),
+        "the header must still be there: {top}"
     );
 }

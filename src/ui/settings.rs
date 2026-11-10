@@ -1,0 +1,131 @@
+//! The settings popup: five options, changed in place and written straight
+//! away.
+//!
+//! It is a small opaque panel rather than a full-screen modal — the list and the
+//! patch stay on screen around it and redraw as a value cycles, so changing
+//! `diff pane` shows the patch relaid out before anything is closed.
+
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::Modifier;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Paragraph, Widget};
+
+use crate::app::App;
+use crate::config::{self, Setting};
+use crate::term::theme::Theme;
+
+/// Wide enough for a label, a value and a hint; narrow enough to leave the
+/// screen readable around it.
+const WIDTH: u16 = 72;
+
+pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: usize) {
+    // A border above and below, one row per setting, and one for the hint.
+    let height = (Setting::ALL.len() as u16 + 3).min(area.height).max(5);
+    let width = WIDTH.min(area.width);
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+
+    // Opaque, not translucent: the popup is drawn one cell at a time over
+    // whatever was already there.
+    frame.render_widget(Clear, popup);
+
+    let title = if app.can_save {
+        " settings  ·  saved as you change them "
+    } else {
+        " settings  ·  read only (--no-config or --frame) "
+    };
+    let block = Block::bordered()
+        .title(title)
+        .border_style(theme.dim)
+        .style(theme.panel);
+    let inner = block.inner(popup);
+    block.render(popup, frame.buffer_mut());
+
+    if inner.height == 0 || inner.width < 4 {
+        return;
+    }
+    // One column of air on each side, so hints never touch the border.
+    let inner = Rect {
+        x: inner.x + 1,
+        width: inner.width - 2,
+        ..inner
+    };
+
+    // The value sits in a column of its own, so the eye can run down it.
+    let label_width = Setting::ALL
+        .iter()
+        .map(|setting| setting.label().len())
+        .max()
+        .unwrap_or(0)
+        + 2;
+    let value_width = 7;
+    let hint_width = inner
+        .width
+        .saturating_sub(label_width as u16 + value_width as u16 + 2) as usize;
+
+    let rows = inner.height.saturating_sub(1) as usize;
+    let first = selected.saturating_sub(rows.saturating_sub(1));
+    let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows);
+    for (index, setting) in Setting::ALL.iter().enumerate().skip(first).take(rows) {
+        let is_selected = index == selected;
+        let line = Line::from(vec![
+            Span::styled(
+                format!("{} ", if is_selected { "›" } else { " " }),
+                theme.selected,
+            ),
+            Span::styled(
+                format!("{:<label_width$}", setting.label()),
+                if is_selected {
+                    theme.panel.add_modifier(Modifier::BOLD)
+                } else {
+                    theme.panel
+                },
+            ),
+            Span::styled(
+                format!("{:<value_width$}", setting.value(&app.config)),
+                if is_selected {
+                    theme.selected.add_modifier(Modifier::BOLD)
+                } else {
+                    theme.path.patch(theme.panel)
+                },
+            ),
+            Span::styled(truncate(setting.hint(), hint_width), theme.dim),
+        ]);
+        lines.push(line.style(theme.panel));
+    }
+
+    lines.push(
+        Line::from(Span::styled(
+            " space or ←/→ change · j/k move · esc closes · ? keys",
+            theme.dim,
+        ))
+        .style(theme.panel),
+    );
+
+    Paragraph::new(lines)
+        .style(theme.panel)
+        .render(inner, frame.buffer_mut());
+}
+
+/// Where the settings are stored — `None` when the file cannot be located.
+pub fn location() -> Option<std::path::PathBuf> {
+    config::path(None)
+}
+
+/// Cut a hint to the room it has, marking what was cut.
+fn truncate(text: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if text.chars().count() <= width {
+        return text.to_owned();
+    }
+    let mut cut: String = text.chars().take(width.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}

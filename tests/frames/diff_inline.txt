@@ -1,6 +1,6 @@
 repo  main
 1 changes  2 history  3 branches  4 stash  5 merge   3 staged  1 changes  0 conflicts  1 untracked
-Staged (3)              │ Cargo.toml (Working Tree)                                                        +1 -1 inline
+Staged (3)              │ ▸ Cargo.toml (Working Tree)                                                      +1 -1 inline
   M Cargo.toml          │ 1  [package]
   M README.md           │ 2  name = "demo"
   R src/core.rs  <- src/│ 3- version = "0.1.0"                                                                        ▌
@@ -37,4 +37,4 @@ Untracked (1)           │ 7
                         │
                         │
                         │
-Cargo.toml   q quit  esc back  space stage hunk  v lines  n/p hunk  | layout  / find  r reload
+Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  | layout  / find

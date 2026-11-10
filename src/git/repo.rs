@@ -203,6 +203,31 @@ impl Repo {
         Ok(files.drain(..).next().unwrap_or_default())
     }
 
+    /// Diff a file the index has never seen against nothing. The index cannot
+    /// answer for an untracked file, so this is what lets the preview show one
+    /// instead of a sentence explaining that there is nothing to show.
+    /// `--no-index` exits 1 whenever the files differ, which is always here.
+    pub fn diff_untracked(&self, path: &str) -> Result<FilePatch, RepoError> {
+        let output = self.git.run_allowing(
+            &[
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-index",
+                "--",
+                "/dev/null",
+                path,
+            ],
+            &[1],
+        )?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut files = unified::parse(&text)?;
+        Ok(files.drain(..).next().unwrap_or_default())
+    }
+
     /// Detect an in-progress merge/rebase/cherry-pick/revert/bisect/am.
     ///
     /// Checked by marker file because there is no single porcelain command for

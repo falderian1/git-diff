@@ -76,6 +76,10 @@ pub fn key_from_token(token: &str) -> Option<KeyEvent> {
         "end" => KeyCode::End,
         "pageup" => KeyCode::PageUp,
         "pagedown" => KeyCode::PageDown,
+        // A bare `,` cannot be a token: `--keys` splits on commas.
+        "comma" => KeyCode::Char(','),
+        "slash" => KeyCode::Char('/'),
+        "question" => KeyCode::Char('?'),
         other => {
             let mut chars = other.chars();
             match (chars.next(), chars.next()) {
