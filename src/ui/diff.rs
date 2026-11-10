@@ -6,7 +6,7 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
 use unicode_width::UnicodeWidthChar;
@@ -14,7 +14,7 @@ use unicode_width::UnicodeWidthChar;
 use crate::app::{App, DiffState};
 use crate::diff::unified::LineKind;
 use crate::diff::view::{Row, Side};
-use crate::syntax::Segment;
+use crate::syntax::{Segment, Source};
 use crate::term::theme::Theme;
 
 /// Lines moved by `Ctrl+U` / `Ctrl+D`.
@@ -94,9 +94,6 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     }
     if diff.deleted > 0 {
         spans.push(Span::styled(format!("  -{}", diff.deleted), theme.deleted));
-    }
-    if let Some(note) = diff.styles.skipped {
-        spans.push(Span::styled(format!("  {note}"), theme.dim));
     }
     if let Some(query) = &diff.query
         && !diff.searching
@@ -215,17 +212,17 @@ fn side_line(
     };
     let mut spans = vec![Span::styled(format!("{number} {sign} "), theme.dim)];
 
-    let segments = if old_side {
-        diff.styles.removed(side.source.0, side.source.1)
-    } else {
-        diff.styles.added(side.source.0, side.source.1)
-    };
+    // Lazily parsed and cached inside `PatchStyles`; only rows on screen are
+    // ever asked for, which is what keeps a 50k-line file interactive.
+    let source = if old_side { Source::Old } else { Source::New };
+    let segments = diff.styles.line(source, side.source.0, side.source.1);
     let room = width.saturating_sub((numbers + 3) as u16) as usize;
     spans.extend(text_spans(
         &side.text,
-        segments,
+        &segments,
         &side.emphasis,
         base,
+        theme,
         diff.pan,
         room,
     ));
@@ -239,6 +236,7 @@ fn text_spans(
     segments: &[Segment],
     emphasis: &[std::ops::Range<usize>],
     base: Style,
+    theme: &Theme,
     pan: usize,
     room: usize,
 ) -> Vec<Span<'static>> {
@@ -266,8 +264,8 @@ fn text_spans(
 
         let mut next = base;
         if let Some(segment) = segment_at(segments, offset) {
-            if let Some(color) = segment.color {
-                next = next.fg(Color::Rgb(color.r, color.g, color.b));
+            if let Some(color) = segment.color.and_then(|rgb| theme.syntax(rgb)) {
+                next = next.fg(color);
             }
             if segment.bold {
                 next = next.add_modifier(Modifier::BOLD);
@@ -308,5 +306,38 @@ fn pad_to_width(spans: &mut Vec<Span<'static>>, width: usize) {
         .sum();
     if used < width {
         spans.push(Span::raw(" ".repeat(width - used)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::syntax::{Rgb, Segment};
+    use crate::term::theme::ColorDepth;
+
+    fn colored() -> Vec<Segment> {
+        vec![Segment {
+            start: 0,
+            end: 2,
+            color: Some(Rgb { r: 1, g: 2, b: 3 }),
+            bold: false,
+        }]
+    }
+
+    #[test]
+    fn syntax_colours_reach_truecolor_terminals() {
+        let theme = Theme::new(ColorDepth::TrueColor);
+        let spans = text_spans("ab", &colored(), &[], Style::default(), &theme, 0, 10);
+        assert_eq!(
+            spans.first().and_then(|span| span.style.fg),
+            Some(ratatui::style::Color::Rgb(1, 2, 3))
+        );
+    }
+
+    #[test]
+    fn mono_terminals_keep_the_diff_colour() {
+        let theme = Theme::new(ColorDepth::Mono);
+        let spans = text_spans("ab", &colored(), &[], Style::default(), &theme, 0, 10);
+        assert_eq!(spans.first().and_then(|span| span.style.fg), None);
     }
 }

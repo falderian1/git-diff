@@ -20,7 +20,7 @@ floor) and `git` ≥ 2.30 on `PATH`.
 cargo build --release
 ./target/release/git-diff          # the current directory
 ./target/release/git-diff ~/src/thing
-./target/release/git-diff --no-syntax     # skip the syntax pass
+./target/release/git-diff --no-syntax      # plain text: no syntax colours
 cargo build --release --no-default-features  # 1.3 MB binary, no syntect at all
 ```
 
@@ -38,6 +38,14 @@ familiar unified diff with three lines of context, **split** puts old and new
 side by side, and **aligned** asks git for the whole file (`-U100000`) so
 unchanged runs line up with their real line numbers. Intra-line emphasis
 underlines what changed inside a paired line in all three.
+
+Syntax colouring is lazy: only rows on screen are parsed, and each side of the
+patch keeps a parser state with checkpoints every 200 lines, so scrolling costs
+one line of parsing. A jump further than 2 000 lines restarts the parser at the
+target — `G` on a 100 000-line file takes 2 ms instead of re-parsing for 4.5 s,
+at the price of possibly mis-scoping the first lines after such a jump. Measured
+on a 100 000-line file: first paint 104 ms, 0.6 ms per frame, 3.6 ms to colour
+the first screen (`cargo test --release --test perf -- --ignored --nocapture`).
 
 Headless, for bug reports and snapshots:
 

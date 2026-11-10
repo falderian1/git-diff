@@ -15,6 +15,7 @@
 use ratatui::style::{Color, Modifier, Style};
 
 use crate::cli::ColorMode;
+use crate::syntax::Rgb;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorDepth {
@@ -78,6 +79,22 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// Map a syntax colour onto what this terminal can actually show.
+    ///
+    /// Syntect always reports 24-bit colours; a `Mono` terminal must get none
+    /// (so the line keeps its diff colour), and indexed terminals get the
+    /// nearest cell they have rather than an escape sequence they would ignore.
+    pub fn syntax(&self, rgb: Rgb) -> Option<Color> {
+        match self.depth {
+            ColorDepth::Mono => None,
+            ColorDepth::TrueColor => Some(Color::Rgb(rgb.r, rgb.g, rgb.b)),
+            ColorDepth::Ansi256 => Some(Color::Indexed(
+                16 + 36 * cube(rgb.r) + 6 * cube(rgb.g) + cube(rgb.b),
+            )),
+            ColorDepth::Ansi16 => Some(nearest_ansi16(rgb)),
+        }
+    }
+
     pub fn new(depth: ColorDepth) -> Self {
         let pick = |tr: Color, ansi256: Color, ansi16: Color| match depth {
             ColorDepth::Mono => Color::Reset,
@@ -183,9 +200,76 @@ impl Theme {
     }
 }
 
+/// The 6×6×6 colour cube of the 256-colour palette.
+fn cube(value: u8) -> u8 {
+    match value {
+        0..=47 => 0,
+        48..=114 => 1,
+        _ => (value - 35) / 40,
+    }
+}
+
+/// xterm's 16 base colours, so a 16-colour terminal still gets readable
+/// syntax colours instead of a stray truecolor sequence.
+fn nearest_ansi16(rgb: Rgb) -> Color {
+    const PALETTE: [(u8, u8, u8); 16] = [
+        (0, 0, 0),
+        (128, 0, 0),
+        (0, 128, 0),
+        (128, 128, 0),
+        (0, 0, 128),
+        (128, 0, 128),
+        (0, 128, 128),
+        (192, 192, 192),
+        (128, 128, 128),
+        (255, 0, 0),
+        (0, 255, 0),
+        (255, 255, 0),
+        (0, 0, 255),
+        (255, 0, 255),
+        (0, 255, 255),
+        (255, 255, 255),
+    ];
+    let mut best = 0;
+    let mut best_distance = u32::MAX;
+    for (index, (r, g, b)) in PALETTE.iter().enumerate() {
+        let distance = (i32::from(rgb.r) - i32::from(*r)).pow(2)
+            + (i32::from(rgb.g) - i32::from(*g)).pow(2)
+            + (i32::from(rgb.b) - i32::from(*b)).pow(2);
+        if (distance as u32) < best_distance {
+            best_distance = distance as u32;
+            best = index;
+        }
+    }
+    Color::Indexed(best as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn syntax_colours_follow_the_terminal_depth() {
+        let rgb = Rgb {
+            r: 0x73,
+            g: 0xc9,
+            b: 0x91,
+        };
+        assert!(Theme::new(ColorDepth::Mono).syntax(rgb).is_none());
+        assert_eq!(
+            Theme::new(ColorDepth::TrueColor).syntax(rgb),
+            Some(Color::Rgb(0x73, 0xc9, 0x91))
+        );
+        assert!(matches!(
+            Theme::new(ColorDepth::Ansi256).syntax(rgb),
+            Some(Color::Indexed(index)) if index >= 16
+        ));
+        if let Some(Color::Indexed(index)) = Theme::new(ColorDepth::Ansi16).syntax(rgb) {
+            assert!(index < 16);
+        } else {
+            panic!("a 16-colour terminal should get one of the 16");
+        }
+    }
 
     #[test]
     fn forced_modes_are_authoritative() {

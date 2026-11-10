@@ -92,16 +92,33 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
     let diff_done = started.elapsed();
     let model = view::build(&patch, DiffLayout::Aligned);
     let build_done = started.elapsed();
-    let styles = syntax::highlight(&patch, true);
+    let styles = syntax::PatchStyles::new(&patch, true);
     let first_paint = started.elapsed();
     println!(
         "git diff: {diff_done:?}  build: {:?}",
         build_done - diff_done
     );
+    println!("first paint: {first_paint:?} ({} rows)", model.len());
+
+    // Highlighting is lazy now, so the cost that matters is the first screenful
+    // — the rows the user actually sees when the file opens.
+    let visible = 40;
+    let highlight_started = Instant::now();
+    let mut painted = 0;
+    for index in 0..visible.min(model.rows.len()) {
+        if let git_diff::diff::view::Row::Line { left, right } = &model.rows[index] {
+            for side in [left, right].into_iter().flatten() {
+                let source = match side.kind {
+                    git_diff::diff::unified::LineKind::Del => syntax::Source::Old,
+                    _ => syntax::Source::New,
+                };
+                painted += styles.line(source, side.source.0, side.source.1).len();
+            }
+        }
+    }
     println!(
-        "first paint: {first_paint:?} ({} rows, syntax: {:?})",
-        model.len(),
-        styles.skipped
+        "first screenful: {:?} ({painted} styled segments)",
+        highlight_started.elapsed()
     );
 
     let cli = Cli {
@@ -134,6 +151,19 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
     let per_frame = scroll_started.elapsed() / frames;
     println!("per frame: {per_frame:?} over {frames} frames");
 
+    // Jumping to the end of the file has to replay the parser from the nearest
+    // checkpoint, which is the worst case the lazy highlighter can hit.
+    let jump_started = Instant::now();
+    app.handle_key(ratatui::crossterm::event::KeyEvent::new(
+        ratatui::crossterm::event::KeyCode::Char('G'),
+        ratatui::crossterm::event::KeyModifiers::SHIFT,
+    ));
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    let jump = jump_started.elapsed();
+    println!("jump to end: {jump:?}");
+
     assert!(
         first_paint < FIRST_PAINT,
         "first paint took {first_paint:?}, budget {FIRST_PAINT:?}"
@@ -141,5 +171,9 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
     assert!(
         per_frame < PER_FRAME,
         "scrolling took {per_frame:?} per frame, budget {PER_FRAME:?}"
+    );
+    assert!(
+        jump < FIRST_PAINT,
+        "jumping to the end took {jump:?}, budget {FIRST_PAINT:?}"
     );
 }

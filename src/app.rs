@@ -112,7 +112,7 @@ impl DiffState {
 
     pub fn new(path: String, staged: bool, patch: FilePatch, layout: DiffLayout) -> Self {
         let model = view::build(&patch, layout);
-        let styles = syntax::highlight(&patch, true);
+        let styles = PatchStyles::new(&patch, true);
         let added = patch
             .hunks
             .iter()
