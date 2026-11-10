@@ -21,9 +21,11 @@ use crate::git::status::{Counts, Entry, Kind, Snapshot};
 use crate::git::sync::{self, Event as SyncEvent, Request as SyncRequest};
 use crate::git::watch::Watcher;
 use crate::history::{FilterKind, History};
+use crate::merge::{self, Block, Choice, Conflict};
 use crate::stash::Stash;
 use crate::syntax::{self, PatchStyles};
 use crate::term::theme::{self, Theme};
+use crate::tree;
 use crate::ui::commit::Composer;
 
 /// Context lines around a hunk. The diff pane shows the whole file, like the VS
@@ -90,6 +92,8 @@ pub enum Pending {
         remote: String,
         branch: String,
     },
+    /// Abandon a merge/rebase/cherry-pick: the resolution work in it is lost.
+    Abort,
 }
 
 impl Pending {
@@ -132,6 +136,7 @@ impl Pending {
             }
             Self::Merge(rev) => format!("merge {rev} into the current branch"),
             Self::Rebase(rev) => format!("rebase the current branch onto {rev}"),
+            Self::Abort => "abort the operation (the work in it is lost)".to_owned(),
             Self::ForcePush { remote, branch } => format!(
                 "force-push {branch} to {remote} (--force-with-lease: commits only \
                  someone else pushed are protected)"
@@ -229,6 +234,7 @@ pub enum Place {
     History,
     Branches,
     Stash,
+    Merge,
 }
 
 impl Place {
@@ -238,6 +244,7 @@ impl Place {
             Self::History => "history",
             Self::Branches => "branches",
             Self::Stash => "stash",
+            Self::Merge => "merge",
         }
     }
 }
@@ -282,12 +289,176 @@ impl Group {
 }
 
 /// One line of the worktree view.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
     /// Section heading with its entry count.
     Header { group: Group, count: usize },
-    /// An entry; `index` points into `Snapshot::entries`.
-    Entry { index: usize },
+    /// A directory row, only in the tree layout. Acting on it acts on every
+    /// file beneath, which is the point of grouping them.
+    Dir {
+        group: Group,
+        path: String,
+        depth: usize,
+        count: usize,
+        open: bool,
+    },
+    /// An entry; `index` points into `Snapshot::entries`, `depth` is how far
+    /// the tree layout indents it.
+    Entry { index: usize, depth: usize },
+}
+
+/// One conflicted file being resolved.
+///
+/// The text comes from two places on purpose: the *worktree* file is what the
+/// user's choices are written back to, and the *index* stages are the three
+/// sides git kept, which are what the panes have to show — the worktree copy
+/// is already a mash of all three with markers thrown in.
+pub struct Resolver {
+    pub path: String,
+    /// The conflict blocks of the worktree file, in file order.
+    pub file: merge::File,
+    /// Index into the conflict blocks (not into `file.blocks`).
+    pub selected: usize,
+    /// Cleared on any choice: a file with decisions that are not on disk yet.
+    pub saved: bool,
+    pub error: Option<String>,
+}
+
+impl Resolver {
+    pub fn load(repo: &Repo, path: &str) -> Result<Self, RepoError> {
+        let full = repo.workdir().join(path);
+        let text = std::fs::read_to_string(&full).unwrap_or_default();
+        let mut file = merge::parse(&text);
+        // git's default marker style has no base section, so the middle column
+        // would be empty for the most ordinary merge there is. The stages in the
+        // index still know the ancestor, so ask git to re-merge them in diff3
+        // style and borrow only the missing base text: ours/theirs stay whatever
+        // the user has on disk, edits included.
+        if needs_base(&file)
+            && let Some(diff3) = repo.diff3_content(path)?
+        {
+            let rebuilt = merge::parse(&diff3);
+            if rebuilt.conflicts() == file.conflicts() {
+                for (block, other) in file.blocks.iter_mut().zip(rebuilt.blocks) {
+                    if let (merge::Block::Conflict(conflict), merge::Block::Conflict(base)) =
+                        (block, other)
+                        && !conflict.has_base
+                        && base.has_base
+                    {
+                        conflict.base = base.base;
+                        conflict.has_base = true;
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            path: path.to_owned(),
+            file,
+            selected: 0,
+            saved: true,
+            error: None,
+        })
+    }
+
+    pub fn conflicts(&self) -> usize {
+        self.file.conflicts()
+    }
+
+    pub fn unresolved(&self) -> usize {
+        self.file.unresolved()
+    }
+
+    pub fn selected_conflict(&self) -> Option<&Conflict> {
+        self.conflicts_iter()
+            .nth(self.selected)
+            .map(|(_, conflict)| conflict)
+    }
+
+    /// The block index of the conflict under the cursor, for `File::choose`.
+    fn selected_block(&self) -> Option<usize> {
+        self.conflicts_iter()
+            .nth(self.selected)
+            .map(|(index, _)| index)
+    }
+
+    /// The file's blocks, common and conflicted, in order: the panes show the
+    /// shared context lines around each block so a reader knows where they are.
+    pub fn blocks(&self) -> &[merge::Block] {
+        &self.file.blocks
+    }
+
+    /// Every conflict with its block index, in file order — the UI renders all
+    /// of them and emphasises the one under the cursor.
+    pub fn conflicts_iter(&self) -> impl Iterator<Item = (usize, &Conflict)> {
+        self.file
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| match block {
+                Block::Conflict(conflict) => Some((index, conflict)),
+                Block::Common(_) => None,
+            })
+    }
+
+    pub fn move_selection(&mut self, delta: isize) {
+        let count = self.conflicts();
+        if count == 0 {
+            return;
+        }
+        let next = self.selected as isize + delta;
+        self.selected = next.clamp(0, count as isize - 1) as usize;
+    }
+
+    pub fn choose(&mut self, choice: Choice) {
+        let Some(block) = self.selected_block() else {
+            self.error = Some("no conflict under the cursor".to_owned());
+            return;
+        };
+        if self.file.choose(block, choice) {
+            self.saved = false;
+            // Stay on the same block: the three columns redraw with the choice
+            // marked, which is the feedback. Jumping ahead would hide it.
+        }
+    }
+
+    /// Put the block back to unresolved — a choice is cheap to remove and
+    /// expensive to get wrong.
+    pub fn undo(&mut self) {
+        self.choose(Choice::Unresolved);
+    }
+
+    pub fn render(&self) -> String {
+        self.file.render()
+    }
+
+    pub fn title(&self) -> String {
+        let dirty = if self.saved { "" } else { " *" };
+        format!(
+            " resolve {}{} — {} conflict{}, {} unresolved ",
+            self.path,
+            dirty,
+            self.conflicts(),
+            plural(self.conflicts()),
+            self.unresolved()
+        )
+    }
+
+    /// Write the choices to the worktree file. Staging is a separate job, so a
+    /// user who wants to keep editing can save without touching the index.
+    pub fn save(&mut self, repo: &Repo) -> Result<(), RepoError> {
+        repo.write_worktree(&self.path, &self.file.render())?;
+        self.saved = true;
+        self.error = None;
+        Ok(())
+    }
+}
+
+/// Does any conflict lack the `|||||||` section that a base column needs?
+fn needs_base(file: &merge::File) -> bool {
+    file.blocks.iter().any(|block| match block {
+        merge::Block::Conflict(conflict) => !conflict.has_base,
+        merge::Block::Common(_) => false,
+    })
 }
 
 /// One file's diff, plus everything needed to draw and navigate it.
@@ -419,6 +590,10 @@ pub struct App {
     pub depth: theme::ColorDepth,
     pub theme: Theme,
     pub layout: Layout,
+    /// Directories the user closed in the tree layout, keyed by
+    /// `"{group}\u{1f}{path}"` so the same directory can be open in one section
+    /// and closed in another.
+    pub collapsed: std::collections::BTreeSet<String>,
     pub counts: Counts,
     pub rows: Vec<Row>,
     pub selected: usize,
@@ -431,6 +606,8 @@ pub struct App {
     pub history_height: usize,
     pub branches: Branches,
     pub stash: Stash,
+    /// The file being resolved, when the merge place has one open.
+    pub resolver: Option<Resolver>,
     /// Visible rows of the branches and stash lists, written by the renderer.
     pub branches_height: usize,
     pub stash_height: usize,
@@ -503,9 +680,11 @@ impl App {
             auth: None,
             sync_request: None,
             force_push: None,
+            resolver: None,
             no_syntax: cli.no_syntax,
             diff: None,
             diff_layout: DiffLayout::default(),
+            collapsed: std::collections::BTreeSet::new(),
             marked: Vec::new(),
             mark_anchor: None,
             jobs,
@@ -534,8 +713,10 @@ impl App {
         self.operation = self.repo.operation();
         self.rebuild();
         if let Some(path) = previous {
-            let found = self.rows.iter().position(|row| {
-                matches!(row, Row::Entry { index } if self.snapshot.entries[*index].path == path)
+            let found = self.rows.iter().position(|row| match row {
+                Row::Entry { index, .. } => self.snapshot.entries[*index].path == path,
+                Row::Dir { path: dir, .. } => *dir == path,
+                Row::Header { .. } => false,
             });
             if let Some(index) = found {
                 self.selected = index;
@@ -717,10 +898,38 @@ impl App {
                 continue;
             }
             rows.push(Row::Header { group, count });
-            for (index, entry) in self.snapshot.entries.iter().enumerate() {
-                if belongs(entry, group) {
-                    rows.push(Row::Entry { index });
+            if self.layout == Layout::Flat {
+                for (index, entry) in self.snapshot.entries.iter().enumerate() {
+                    if belongs(entry, group) {
+                        rows.push(Row::Entry { index, depth: 0 });
+                    }
                 }
+                continue;
+            }
+            let entries: Vec<(usize, String)> = self
+                .snapshot
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| belongs(entry, group))
+                .map(|(index, entry)| (index, entry.path.clone()))
+                .collect();
+            for node in tree::build(&entries, &self.collapsed_in(group)) {
+                rows.push(match node {
+                    tree::Node::Dir {
+                        path,
+                        depth,
+                        count,
+                        open,
+                    } => Row::Dir {
+                        group,
+                        path,
+                        depth,
+                        count,
+                        open,
+                    },
+                    tree::Node::File { index, depth } => Row::Entry { index, depth },
+                });
             }
         }
         self.rows = rows;
@@ -733,20 +942,58 @@ impl App {
         let first_entry = self
             .rows
             .iter()
-            .position(|row| matches!(row, Row::Entry { .. }))
+            .position(|row| !matches!(row, Row::Header { .. }))
             .unwrap_or(0);
-        // The cursor must land on an entry, never on a group header: headers are
-        // not selectable, and starting on one makes `k`/PageUp dead at the top.
-        let on_entry = matches!(self.rows.get(self.selected), Some(Row::Entry { .. }));
+        // The cursor must land on a file or a directory, never on a group
+        // header: headers are not selectable, and starting on one makes
+        // `k`/PageUp dead at the top.
+        let on_entry = !matches!(
+            self.rows.get(self.selected),
+            None | Some(Row::Header { .. })
+        );
         if !on_entry {
             self.selected = first_entry;
         }
         self.list_state.select(Some(self.selected));
     }
 
+    /// The collapsed directories of one group, as plain paths: the tree builder
+    /// is group-agnostic, so the group lives in the key.
+    fn collapsed_in(&self, group: Group) -> std::collections::BTreeSet<String> {
+        self.collapsed
+            .iter()
+            .filter_map(|key| key.strip_prefix(&format!("{}\u{1f}", group.title())))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn collapse_key(group: Group, path: &str) -> String {
+        format!("{}\u{1f}{path}", group.title())
+    }
+
+    /// Fold or unfold the directory under the cursor, keeping the cursor on it.
+    fn toggle_directory(&mut self) {
+        let Some(Row::Dir { group, path, .. }) = self.rows.get(self.selected).cloned() else {
+            return;
+        };
+        let key = Self::collapse_key(group, &path);
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
+        }
+        self.rebuild();
+        if let Some(index) = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Dir { path: dir, .. } if *dir == path))
+        {
+            self.selected = index;
+            self.list_state.select(Some(index));
+        }
+    }
+
     pub fn selected_entry(&self) -> Option<&Entry> {
         match self.rows.get(self.selected) {
-            Some(Row::Entry { index }) => self.snapshot.entries.get(*index),
+            Some(Row::Entry { index, .. }) => self.snapshot.entries.get(*index),
             _ => None,
         }
     }
@@ -765,11 +1012,23 @@ impl App {
     }
 
     pub fn open_selected(&mut self) {
+        if matches!(self.rows.get(self.selected), Some(Row::Dir { .. })) {
+            self.toggle_directory();
+            return;
+        }
         let Some(path) = self.selected_path().map(str::to_owned) else {
             self.notice = Some("nothing selected".to_owned());
             return;
         };
         let staged = self.selected_staged_side();
+        // An unmerged file has no useful diff — it has three sides and a
+        // decision to make, so a file editor is the wrong place to send the
+        // user. Enter on one opens the resolver instead.
+        if !staged && self.selected_is_unmerged() {
+            self.open_resolver(&path);
+            self.place = Place::Merge;
+            return;
+        }
         self.load_diff(path, staged);
     }
 
@@ -908,6 +1167,10 @@ impl App {
                 self.enter_place(Place::Stash);
                 return true;
             }
+            KeyCode::Char('5') => {
+                self.enter_place(Place::Merge);
+                return true;
+            }
             _ => {}
         }
 
@@ -915,6 +1178,7 @@ impl App {
             Place::History => return self.handle_history_key(key, ctrl),
             Place::Branches => return self.handle_branches_key(key, ctrl),
             Place::Stash => return self.handle_stash_key(key, ctrl),
+            Place::Merge => return self.handle_merge_key(key, ctrl),
             Place::Changes => {}
         }
 
@@ -951,9 +1215,15 @@ impl App {
                     Layout::Flat => Layout::Tree,
                     Layout::Tree => Layout::Flat,
                 };
-                if self.layout == Layout::Tree {
-                    self.notice = Some("tree view arrives in M4 — flat for now".to_owned());
-                }
+                let on = if self.layout == Layout::Tree {
+                    "tree"
+                } else {
+                    "flat"
+                };
+                // Rebuild before saying anything: a notice about a layout that
+                // is not on screen yet reads as a lie in a headless frame.
+                self.rebuild();
+                self.notice = Some(format!("{on} view"));
             }
             KeyCode::Char(' ') => self.stage_selection(),
             KeyCode::Char('m') => self.toggle_mark(),
@@ -1117,7 +1387,7 @@ impl App {
         if !self.marked.is_empty() {
             return self.marked.clone();
         }
-        self.cursor_mark().into_iter().collect()
+        self.cursor_marks()
     }
 
     /// Which section a row belongs to: the nearest header above it.
@@ -1128,38 +1398,64 @@ impl App {
         let row = row.min(self.rows.len() - 1);
         self.rows[..=row].iter().rev().find_map(|row| match row {
             Row::Header { group, .. } => Some(*group),
+            Row::Dir { group, .. } => Some(*group),
             Row::Entry { .. } => None,
         })
     }
 
+    /// Mark or unmark every file the cursor covers. On a directory that is
+    /// everything beneath it, so `m` on `src/` then `space` stages the lot.
     pub fn toggle_mark(&mut self) {
-        let Some(mark) = self.cursor_mark() else {
+        let marks = self.cursor_marks();
+        if marks.is_empty() {
             return;
-        };
-        match self.marked.iter().position(|existing| *existing == mark) {
-            Some(index) => {
-                self.marked.remove(index);
-                if self.marked.is_empty() {
-                    self.mark_anchor = None;
+        }
+        let all_marked = marks.iter().all(|mark| self.marked.contains(mark));
+        if all_marked {
+            self.marked.retain(|existing| !marks.contains(existing));
+            if self.marked.is_empty() {
+                self.mark_anchor = None;
+            }
+        } else {
+            for mark in marks {
+                if !self.marked.contains(&mark) {
+                    self.marked.push(mark);
                 }
             }
-            None => {
-                self.marked.push(mark);
-                self.mark_anchor = Some(self.selected);
-            }
+            self.mark_anchor = Some(self.selected);
         }
     }
 
-    /// The (path, group) of the row under the cursor.
-    fn cursor_mark(&self) -> Option<Mark> {
-        let Some(Row::Entry { index }) = self.rows.get(self.selected) else {
-            return None;
-        };
-        let group = self.group_at(self.selected)?;
-        Some(Mark {
-            path: self.snapshot.entries.get(*index)?.path.clone(),
-            group,
-        })
+    /// The (path, group) pairs the row under the cursor covers.
+    fn cursor_marks(&self) -> Vec<Mark> {
+        let group = self.group_at(self.selected);
+        match self.rows.get(self.selected) {
+            Some(Row::Entry { index, .. }) => {
+                let Some(entry) = self.snapshot.entries.get(*index) else {
+                    return Vec::new();
+                };
+                group
+                    .map(|group| Mark {
+                        path: entry.path.clone(),
+                        group,
+                    })
+                    .into_iter()
+                    .collect()
+            }
+            Some(Row::Dir { group, path, .. }) => {
+                let prefix = format!("{path}/");
+                self.snapshot
+                    .entries
+                    .iter()
+                    .filter(|entry| entry.path.starts_with(&prefix) && belongs(entry, *group))
+                    .map(|entry| Mark {
+                        path: entry.path.clone(),
+                        group: *group,
+                    })
+                    .collect()
+            }
+            _ => Vec::new(),
+        }
     }
 
     fn clear_marks(&mut self) {
@@ -1347,7 +1643,7 @@ impl App {
             (self.selected, anchor)
         };
         for row in start..=end {
-            let Some(Row::Entry { index }) = self.rows.get(row) else {
+            let Some(Row::Entry { index, .. }) = self.rows.get(row) else {
                 continue;
             };
             let Some(group) = self.group_at(row) else {
@@ -1493,6 +1789,10 @@ impl App {
                 if let Some(request) = self.force_push.take() {
                     self.start_sync(request);
                 }
+            }
+            Pending::Abort => {
+                self.resolver = None;
+                self.submit(Op::Abort);
             }
         }
     }
@@ -1719,9 +2019,10 @@ impl App {
                 let found = if delta < 0 {
                     (0..=edge)
                         .rev()
-                        .find(|row| matches!(self.rows[*row], Row::Entry { .. }))
+                        .find(|row| !matches!(self.rows[*row], Row::Header { .. }))
                 } else {
-                    (edge..self.rows.len()).find(|row| matches!(self.rows[*row], Row::Entry { .. }))
+                    (edge..self.rows.len())
+                        .find(|row| !matches!(self.rows[*row], Row::Header { .. }))
                 };
                 if let Some(row) = found {
                     self.selected = row;
@@ -1729,7 +2030,7 @@ impl App {
                 }
                 return;
             }
-            if matches!(self.rows[index as usize], Row::Entry { .. }) {
+            if !matches!(self.rows[index as usize], Row::Header { .. }) {
                 self.selected = index as usize;
                 self.list_state.select(Some(self.selected));
                 return;
@@ -1741,11 +2042,11 @@ impl App {
         let position = if last {
             self.rows
                 .iter()
-                .rposition(|row| matches!(row, Row::Entry { .. }))
+                .rposition(|row| !matches!(row, Row::Header { .. }))
         } else {
             self.rows
                 .iter()
-                .position(|row| matches!(row, Row::Entry { .. }))
+                .position(|row| !matches!(row, Row::Header { .. }))
         };
         if let Some(index) = position {
             self.selected = index;
@@ -1776,6 +2077,26 @@ impl App {
                 self.stash.reload(&self.repo);
                 self.stash.load_stats(&self.repo);
             }
+            Place::Merge => {
+                self.overlay = None;
+                // Entering the place is how a user says "show me the conflicts";
+                // the first one is the only sensible default, and an already
+                // open file is kept so a detour through another place does not
+                // throw the choices away.
+                let still = self
+                    .resolver
+                    .as_ref()
+                    .map(|resolver| resolver.path.clone())
+                    .filter(|path| !path.is_empty());
+                let path = still.or_else(|| self.first_conflict());
+                match path {
+                    Some(path) => self.open_resolver(&path),
+                    None => {
+                        self.resolver = None;
+                        self.notice = Some("no conflicted files".to_owned());
+                    }
+                }
+            }
             Place::Changes => {
                 self.history.close_inspector();
                 self.stash.close_peek();
@@ -1795,6 +2116,20 @@ impl App {
         self.history.reload(&self.repo);
         self.branches.reload(&self.repo);
         self.stash.reload(&self.repo);
+        // A finished continue/abort leaves the resolver stale: reload the file
+        // that is open, and drop it when it is no longer conflicted at all.
+        if let Some(path) = self.resolver.as_ref().map(|resolver| resolver.path.clone()) {
+            let still = self
+                .snapshot
+                .entries
+                .iter()
+                .any(|entry| entry.kind == Kind::Unmerged && entry.path == path);
+            if still {
+                self.open_resolver(&path);
+            } else {
+                self.resolver = None;
+            }
+        }
     }
 
     // ---- branches, remotes, tags ---------------------------------------
@@ -2084,6 +2419,143 @@ impl App {
             }
         }
         true
+    }
+
+    // ---- merge / conflict resolver -------------------------------------
+
+    /// The first unmerged path the status knows about, in list order, so the
+    /// merge place opens on the same file the Changes list shows first.
+    fn selected_is_unmerged(&self) -> bool {
+        match self.rows.get(self.selected) {
+            Some(Row::Entry { index, .. }) => self
+                .snapshot
+                .entries
+                .get(*index)
+                .is_some_and(|entry| entry.kind == Kind::Unmerged),
+            _ => false,
+        }
+    }
+
+    fn first_conflict(&self) -> Option<String> {
+        self.snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.kind == Kind::Unmerged)
+            .map(|entry| entry.path.clone())
+    }
+
+    fn open_resolver(&mut self, path: &str) {
+        match Resolver::load(&self.repo, path) {
+            Ok(resolver) => {
+                self.resolver = Some(resolver);
+                self.notice = None;
+            }
+            Err(err) => {
+                self.resolver = None;
+                self.notice = Some(format!("could not read {path}: {err}"));
+            }
+        }
+    }
+
+    fn handle_merge_key(&mut self, key: KeyEvent, _ctrl: bool) -> bool {
+        let Some(resolver) = self.resolver.as_mut() else {
+            // Nothing to resolve: `esc` leaves, anything else explains why the
+            // keys do nothing instead of failing silently.
+            if matches!(key.code, KeyCode::Esc | KeyCode::Char('q')) {
+                self.enter_place(Place::Changes);
+            } else if key.code == KeyCode::Char('r') {
+                self.enter_place(Place::Merge);
+            }
+            return true;
+        };
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => {
+                self.overlay = None;
+                self.request_quit();
+            }
+            KeyCode::Char('j') | KeyCode::Down => resolver.move_selection(1),
+            KeyCode::Char('k') | KeyCode::Up => resolver.move_selection(-1),
+            KeyCode::Char('g') | KeyCode::Home => {
+                resolver.selected = 0;
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                resolver.selected = resolver.conflicts().saturating_sub(1);
+            }
+            KeyCode::Char('o') => resolver.choose(Choice::Ours),
+            KeyCode::Char('t') => resolver.choose(Choice::Theirs),
+            KeyCode::Char('b') => resolver.choose(Choice::Both),
+            KeyCode::Char('x') => resolver.choose(Choice::Neither),
+            KeyCode::Char('r') => resolver.choose(Choice::Base),
+            KeyCode::Char('u') => resolver.undo(),
+            KeyCode::Char('s') => match resolver.save(&self.repo) {
+                Ok(()) => self.notice = Some(format!("saved {}", resolver.path)),
+                Err(err) => self.notice = Some(format!("save failed: {err}")),
+            },
+            KeyCode::Char('m') => {
+                let path = resolver.path.clone();
+                match resolver.save(&self.repo) {
+                    Ok(()) => {
+                        self.notice = Some(format!("saved and staged {path}"));
+                        // Staging clears the unmerged index entries, which is
+                        // what makes the file count as resolved downstream.
+                        self.submit(Op::Stage(vec![path]));
+                        self.advance_resolver();
+                    }
+                    Err(err) => self.notice = Some(format!("save failed: {err}")),
+                }
+            }
+            KeyCode::Char('c') => self.request_continue(),
+            KeyCode::Char('a') => self.request_abort(),
+            KeyCode::Char('n') => self.advance_resolver(),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Move to the next conflicted file, or say the list is done.
+    fn advance_resolver(&mut self) {
+        let current = self.resolver.as_ref().map(|resolver| resolver.path.clone());
+        let next = self
+            .snapshot
+            .entries
+            .iter()
+            .filter(|entry| entry.kind == Kind::Unmerged)
+            .map(|entry| entry.path.clone())
+            .find(|path| Some(path) != current.as_ref());
+        match next {
+            Some(path) => self.open_resolver(&path),
+            None => {
+                self.resolver = None;
+                self.notice = Some("every conflict is resolved — c continues".to_owned());
+            }
+        }
+    }
+
+    fn request_continue(&mut self) {
+        let Some(resolver) = self.resolver.as_ref() else {
+            self.notice = Some("no conflicted file is open".to_owned());
+            return;
+        };
+        // Continuing with markers still in the tree is how a broken merge gets
+        // committed; the count is the reason, so name it.
+        if resolver.unresolved() > 0 {
+            self.notice = Some(format!(
+                "{} conflict{} still unresolved — resolve them, then s to save and m to stage",
+                resolver.unresolved(),
+                plural(resolver.unresolved())
+            ));
+            return;
+        }
+        self.submit(Op::Continue);
+    }
+
+    fn request_abort(&mut self) {
+        self.overlay = Some(Overlay::Confirm(Confirm::Again {
+            pending: Pending::Abort,
+            key: KeyCode::Char('a'),
+            ctrl: false,
+            hint: "press a again to abort the operation — the work in it is lost".to_owned(),
+        }));
     }
 
     // ---- sync ----------------------------------------------------------

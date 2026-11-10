@@ -1,5 +1,5 @@
 repo  main  origin/main
-1 changes  2 history  3 branches  4 stash   2 stashes
+1 changes  2 history  3 branches  4 stash  5 merge   2 stashes
  stash@{0}                    │ notes.txt ·  stash@{0}                                                         +1 split
  notes.txt +1                 │                                            │1+ scratch                                ▌
                               │

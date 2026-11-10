@@ -4,7 +4,7 @@ VS Code's Source Control view, in the terminal: staged/unstaged lists, per-file
 diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and a
 3-pane conflict resolver — one static binary that shells out to your `git`.
 
-**Status: M4.** The worktree list, staging and committing work: repo discovery,
+**Status: M5.** The worktree list, staging and committing work: repo discovery,
 branch/upstream header, staged/changes/conflicts/untracked sections, per-file
 diffs in two VS Code-style modes, change-block navigation, in-diff search, syntax colouring,
 stage/unstage/discard per file, hunk or selected line, a commit composer with
@@ -14,11 +14,11 @@ that the snapshot tests run against. History and the graph are in: paged log,
 lanes, ref pills, `+x −y` per commit, a commit inspector with the patch in the
 same diff view, and checkout/branch/tag/cherry-pick/revert/reset. Branches,
 remotes, tags and stash are in too, with fetch/pull/push in the background and a
-passthrough for credentials the UI cannot type. The conflict resolver and the
-tree view are next (see `PLAN.md`).
+passthrough for credentials the UI cannot type, a tree view for the list, and a
+three-column conflict resolver that finishes or aborts the merge for you.
 
-Four places, switched from anywhere: `1` changes · `2` history · `3`
-branches/remotes/tags · `4` stash.
+Five places, switched from anywhere: `1` changes · `2` history · `3`
+branches/remotes/tags · `4` stash · `5` merge.
 
 ## Build and run
 
@@ -34,13 +34,14 @@ cargo build --release --no-default-features  # ~1.3 MB binary (3.3 MB with synte
 ```
 
 Keys, worktree list: `q`/`Esc` quit · `j`/`k` or arrows move · `g`/`G`
-first/last · `PageUp`/`PageDown` · `r` refresh · `t` toggle tree (flat only
-until M4) · `Enter`/`l` open the diff · `Space` stage or unstage · `x` discard
+first/last · `PageUp`/`PageDown` · `r` refresh · `t` toggle tree · `Enter`/`l`
+open the diff (a directory folds or unfolds; an unmerged file opens the resolver) ·
+`Space` stage or unstage · `x` discard
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
 `Ctrl+Z` undo the last commit · `F2` job log · `Ctrl+K` cancel queued writes.
 
-Places: `1` changes · `2` history · `3` branches/remotes/tags · `4` stash.
-`Esc` walks back one level at a time.
+Places: `1` changes · `2` history · `3` branches/remotes/tags · `4` stash ·
+`5` merge. `Esc` walks back one level at a time.
 
 Keys, history: `j`/`k` move (the next page loads before you reach the bottom) ·
 `g`/`G` oldest/newest · `Enter` open the inspector · `a` filter by author ·
@@ -71,6 +72,20 @@ appears: `s` staged only, `t` tracked, `u` untracked too, `Enter` stashes · `a`
 apply · `p` pop · `d` drop (typed — the only stash action that loses data) ·
 `r` reload. Inside the peek: `j`/`k` file · `|` layout · `Esc` back to the list.
 
+Keys, merge: the three columns are ours (`HEAD`), base and theirs, with three
+lines of shared context above each conflict block — the block under the cursor
+is painted, the rest stay dim. `j`/`k`/`g`/`G` move between blocks · `o` ours ·
+`t` theirs · `b` both (ours then theirs) · `x` neither · `r` base · `u` undo the
+decision · `s` save to the file · `m` save and `git add` it (that is what marks
+it resolved) · `n` next conflicted file · `c` continue the merge/rebase ·
+`a` abort (press `a` again — the resolution work goes).
+
+git writes two-way markers, which carry no common ancestor, so the base column
+would be empty for an ordinary merge. The base text is rebuilt from the index
+stages (`git merge-file -p --diff3`) and only the missing base lines are taken
+from it: yours, theirs and anything you typed stay as they are on disk. Continue
+refuses while the open file still has unresolved blocks and names the count.
+
 Fetch, pull and push run in the background: the header shows the job, the footer
 shows git's own progress lines (`Receiving objects: 42%`), and `Ctrl+K` cancels.
 They run with `GIT_TERMINAL_PROMPT=0`, so a private remote fails instead of
@@ -99,11 +114,17 @@ what ran and what git said, and `Ctrl+K` drops writes that have not started. `q`
 waits for a running write instead of killing git mid-`apply`; `Ctrl+C` is the
 escape hatch. A commit that git rejects keeps the message on screen, ready to
 retry. Unmerged files are refused by stage and discard rather than being "resolved"
-with their conflict markers still inside.
+with their conflict markers still inside — `Enter` on one opens the resolver.
 
 The repository is watched, so edits made in your editor refresh the list, and an
 open diff keeps its cursor, search and line selection. If the watch cannot be set
 up (inotify limits on a huge worktree), the header says so and `r` refreshes.
+
+`t` switches the list between flat and tree. The tree groups every section by
+directory; `enter` on a directory folds it (the row keeps the count of what is
+hidden), and `Space`, `x` or `m` on it act on every file beneath — stage the
+folder, discard the folder, mark it. Files show just their name under their
+folder; the flat list keeps the full path.
 
 The diff pane is a copy of the VS Code diff editor, because that is the shape
 already in your fingers: the whole file (`-U100000`, so no hunks are folded

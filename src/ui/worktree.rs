@@ -45,7 +45,33 @@ fn list_items(app: &App) -> Vec<ListItem<'static>> {
                     Span::styled(format!(" ({count})"), theme.dim),
                 ])));
             }
-            Row::Entry { index, .. } => {
+            Row::Dir {
+                group,
+                path,
+                depth,
+                count,
+                open,
+            } => {
+                // Directories are what the tree exists for: the arrow says
+                // whether it is folded, and the count says what folding hides.
+                let marked = app
+                    .marked
+                    .iter()
+                    .any(|mark| mark.group == *group && mark.path.starts_with(&format!("{path}/")));
+                let name = path.rsplit('/').next().unwrap_or(path);
+                let mut spans = vec![
+                    Span::styled(if marked { "* " } else { "  " }, theme.selected),
+                    Span::raw("  ".repeat(*depth)),
+                    Span::styled(if *open { "▾ " } else { "▸ " }, theme.dim),
+                    Span::styled(format!("{name}/"), theme.group),
+                    Span::styled(format!(" {count}"), theme.dim),
+                ];
+                if !marked && app.marked.iter().any(|mark| mark.group == *group) {
+                    spans.push(Span::styled(" ", theme.dim));
+                }
+                items.push(ListItem::new(Line::from(spans)));
+            }
+            Row::Entry { index, depth } => {
                 let entry = &app.snapshot.entries[*index];
                 let indicator = entry.indicator();
                 // A one-character mark column: the list highlight is invisible
@@ -58,11 +84,24 @@ fn list_items(app: &App) -> Vec<ListItem<'static>> {
                     .marked
                     .iter()
                     .any(|mark| mark.path == entry.path && Some(mark.group) == group);
+                // In the tree the directory above already names the path, so
+                // only the leaf is drawn, indented under its folder. Flat keeps
+                // the whole path, which is what makes a rename readable there.
+                let name = match app.layout {
+                    crate::cli::Layout::Flat => entry.path.clone(),
+                    crate::cli::Layout::Tree => entry
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&entry.path)
+                        .to_owned(),
+                };
                 let mut spans = vec![
                     Span::styled(if marked { "* " } else { "  " }, theme.selected),
+                    Span::raw("  ".repeat(*depth)),
                     Span::styled(indicator.to_string(), theme.for_status(indicator)),
                     Span::raw(" "),
-                    Span::styled(entry.path.clone(), theme.path),
+                    Span::styled(name, theme.path),
                 ];
 
                 if let Some(orig) = &entry.orig_path {

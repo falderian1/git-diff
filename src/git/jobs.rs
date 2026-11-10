@@ -121,6 +121,12 @@ pub enum Op {
     StashApply(Option<String>),
     StashPop(Option<String>),
     StashDrop(String),
+    /// Finish the merge/rebase/cherry-pick/revert that left conflicts behind.
+    Continue,
+    /// Throw the whole operation away and go back to where it started.
+    Abort,
+    /// Leave a rebase without rewinding the branch (`rebase --quit`).
+    QuitOperation,
 }
 
 impl Op {
@@ -213,6 +219,9 @@ impl Op {
                 format!("pop {}", reference.as_deref().unwrap_or("the newest stash"))
             }
             Self::StashDrop(reference) => format!("drop {reference}"),
+            Self::Continue => "continue the operation".to_owned(),
+            Self::Abort => "abort the operation".to_owned(),
+            Self::QuitOperation => "quit the rebase".to_owned(),
         }
     }
 
@@ -293,6 +302,9 @@ impl Op {
             Self::StashApply(reference) => repo.stash_apply(reference.as_deref()).map_err(display),
             Self::StashPop(reference) => repo.stash_pop(reference.as_deref()).map_err(display),
             Self::StashDrop(reference) => repo.stash_drop(reference).map_err(display),
+            Self::Continue => repo.continue_operation().map_err(display),
+            Self::Abort => repo.abort_operation().map_err(display),
+            Self::QuitOperation => repo.quit_operation().map_err(display),
         }
     }
 }

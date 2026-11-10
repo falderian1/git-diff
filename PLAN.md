@@ -36,9 +36,9 @@ Dependency budget (approximate, release + LTO + strip): ratatui, crossterm, clap
 ### 2. Changes (Source Control)
 
 - Groups in VS Code's order: **Staged Changes**, **Changes**, **Untracked**, **Conflicts**, with counts and per-group stage/unstage/discard.
-- Tree or flat list (`t` toggles). Flat today; the tree, with collapsible directories that apply an action to everything beneath, is the next milestone and the header says `[tree: M4]` until then.
+- Tree or flat list (`t` toggles, `--layout tree` starts in it). The tree groups every section by directory: a directory row folds with `enter` and counts what it hides, and staging, discarding or marking it applies to every file beneath — the reason to group them at all. Files show their leaf name and are indented under their folder; the flat list keeps the whole path, because that is what makes a rename readable.
 - Per file: status letter, rename source, conflict marker. Churn counts, the LFS flag, `$EDITOR` hand-off, copy path, `.gitignore` append, assume-unchanged and rename/delete actions arrive with their milestones.
-- Actions: stage, unstage, discard (double-press for tracked, typed filename for untracked, the word `discard` for a batch of untracked files), mark resolved (M5). An unmerged row is refused by stage and discard rather than silently staged with its conflict markers still in place.
+- Actions: stage, unstage, discard (double-press for tracked, typed filename for untracked, the word `discard` for a batch of untracked files). An unmerged row is refused by stage and discard rather than silently staged with its conflict markers still in place; `Enter` on one opens the conflict resolver instead of a diff.
 - Multi-select with `m`, range select with `Shift+j/k`; bulk stage/unstage/discard.
 - Commit composer: subject + body, `Ctrl+Enter` commits, `a` amend (prefilled with the last message), `Ctrl+Z` soft-undo last commit (`git reset --soft HEAD~1`, confirmed), signoff toggle. A commit that git rejects (hook, identity, locked index) keeps the draft on screen instead of throwing it away.
 - Every write is queued FIFO on one worker thread, cancellable with `Ctrl+K` while still queued (a half-applied patch cannot be un-issued), and followed by a refresh; the sidebar never goes blank while git runs — it keeps the last snapshot and shows a running job in the header. `F2` opens the log: what ran, what failed, and git's own error text.
@@ -78,10 +78,12 @@ Reference frames for these surfaces live in `docs/design/` (`screenshot_20261110
 ### 6. Merge / conflict resolver
 
 - Operation banner derived from `MERGE_HEAD`, `rebase-merge`/`rebase-apply`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`: operation name, source ref, unresolved-file count, and `Continue` / `Abort` actions that refuse while unmerged files remain.
-- 3-pane editor when width ≥ 160: **incoming (theirs) │ current (ours) │ result**, with `b` toggling base; below that, a tabbed single pane cycled with `[`/`]`.
-- Conflict blocks are addressable units: `o` ours, `t` theirs, `b` both, `x` neither, `r` base; `v` enters fine merge where individual ours/base/theirs lines are included or excluded and interleaved (`Alt+j/k` moves a line within the order).
-- Result pane is editable (insert, delete line, undo/redo); `s` saves to the worktree preserving the file's line endings, `m` runs `git add`, `e` hands off to `$EDITOR` and reloads on return.
-- Continue runs the operation with `-c core.editor=true` and `-c sequence.editor=true` so it never blocks on an editor; abort offers `--abort` and, for rebase, `--quit`.
+- Three columns, always: **ours (HEAD) │ base │ theirs**, in merge order. Every column shows the same conflict blocks with three lines of shared context above each, so the block can be placed in the function around it; the block under the cursor is painted, the rest stay dim but readable, and the panes scroll to keep it in view. A missing side says so ("no such file on this side") instead of drawing a blank.
+- git writes two-way markers by default (`<<<<<<<` / `=======`) with no common ancestor, so a middle column would be empty for the most ordinary merge there is. The base text is therefore rebuilt from the index stages with `git merge-file -p --diff3` (see the command contract) and only the missing base lines are taken from it — ours, theirs and any manual edit stay exactly as they are on disk.
+- Conflict blocks are addressable units: `o` ours, `t` theirs, `b` both (ours then theirs), `x` neither, `r` base, `u` undo the decision; `j`/`k`/`g`/`G` move between blocks, `n` opens the next conflicted file.
+- `s` writes the choices to the worktree, preserving the file's detected line endings and a missing trailing newline; `m` saves and stages, which is what clears the unmerged index entries. Saving without staging is deliberate: a user may want to keep reading.
+- Continue refuses while the open file still has unresolved blocks, naming the count; abort asks for the same key twice, because the resolution work in the operation is lost. Every verb runs with `-c core.editor=true` and `-c sequence.editor=true`, so nothing can block behind the alternate screen.
+- Deferred to a later pass: the fine-merge line picker (`v` interleaving), a directly editable result pane, `$EDITOR` hand-off, and the width-conditional single-pane layout. The block choices plus `s`/`m`/`c`/`a` already resolve a merge or rebase end to end.
 
 ### 7. Sync jobs and passthrough
 
@@ -114,21 +116,24 @@ git-diff/
       refs.rs                for-each-ref parse, branch/remote/tag verbs
       stash.rs               stash list/show/push/apply/pop/drop, scopes
       sync.rs                fetch/pull/push worker threads + tty passthrough
-      merge.rs                                                      (next phase)
+      merge.rs               conflicted paths, index stages, diff3 base, continue/abort
     diff/
       unified.rs             parse(&str) -> FilePatch
       view.rs                rows for inline / split, change blocks, emphasis pairing
       word.rs                character-level emphasis, token-snapped regions
       patch.rs               build(&FilePatch, &[HunkSelection]) -> String
+    tree.rs                  directory grouping for the worktree list (pure model)
     syntax.rs                lazy, resumable per-line highlighting with checkpoints
     history/
       mod.rs                History state: pages, filters, inspector, place wiring
       graph.rs              lane layout from parent lists, one glyph per cell
+    merge/mod.rs            conflict markers -> blocks -> choices -> text (pure)
     ui/
-      layout.rs  worktree.rs  diff.rs  commit.rs  history.rs     (M6 adds the rest)
-      merge_view.rs  panels/  overlay.rs  widgets/  text.rs
-  tests/{frames/, cli.rs, parsers.rs, diff.rs, writes.rs, partial_patch.rs,
-         log.rs, history_actions.rs, perf.rs}
+      layout.rs  worktree.rs  diff.rs  commit.rs  history.rs
+      branches.rs  stash.rs  merge.rs   three columns, every block, one cursor
+  tests/{frames/, cli.rs, parsers.rs, diff.rs, vscode_diff.rs, writes.rs,
+         partial_patch.rs, log.rs, history_actions.rs, refs.rs, stash.rs,
+         sync.rs, merge.rs, perf.rs}
   packaging/arch/PKGBUILD        source build: makedepends rust, depends git
   packaging/aur/git-diff-bin/    prebuilt musl binary package, no toolchain for the user
   .github/workflows/ci.yml       cargo test --locked, clippy -D warnings, fmt --check
@@ -156,7 +161,7 @@ struct DiffLine { kind: LineKind, text: String, old_no: Option<u32>, new_no: Opt
 fn build_partial_patch(file: &FileDiff, sel: &HunkSelection, mode: ApplyMode) -> Vec<u8>;
 fn layout(commits: &[CommitMeta]) -> GraphLayout;  // rows carry lane masks
 fn emphasize(old: &str, new: &str) -> (Vec<Range<usize>>, Vec<Range<usize>>);
-fn load_conflict(path: &Path) -> ConflictFile;     // base/ours/theirs/regions
+fn parse_conflict(text: &str) -> merge::File;       // blocks, ours/base/theirs, choices
 ```
 
 Threading: main thread owns rendering and input only; workers communicate via `Request`/`Response` enums. Reads are coalesced by generation (a newer request drops the older response); writes are strictly serialized so two `git apply` calls never race the index. A `notify` watcher on the worktree plus `.git/{index,HEAD,refs,logs}` with a 200 ms debounce and a 2 s polling fallback refreshes state after external edits.
@@ -185,7 +190,7 @@ Threading: main thread owns rendering and input only; workers communicate via `R
 | Refs | `git for-each-ref --format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream)%00%(upstream:track) refs/heads refs/remotes refs/tags` |
 | Conflict sides | `git show :1:<path>` / `:2:` / `:3:` |
 | Merge markers | `git merge-file -p --diff3 <ours> <base> <theirs>` |
-| Continue/abort | `git -c core.editor=true <op> --continue` / `--abort` |
+| Continue/abort | `git -c core.editor=true -c sequence.editor=true <op> --continue` / `--abort` / `--quit`; a merge continues with `git commit --no-edit` |
 
 Invariants: no shell interpolation anywhere (argv only); every path passed after `--`; `GIT_OPTIONAL_LOCKS=0` for read commands; `LC_ALL=C` for machine parsing; timeouts on reads (10 s) with cancellation on writes.
 
@@ -274,8 +279,8 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 | M1 | Diff viewer: parse, VS Code-style inline + split, syntax, change-block nav, search, word emphasis | Both modes on a 50k-line file within budget — measured on a 100k-line file in release (`tests/perf.rs`): first paint 107 ms, 0.6 ms per frame, 3.7 ms to colour the first screen, 2.4 ms to jump to the end. The look is asserted against the rendered buffer, not a text snapshot (`tests/vscode_diff.rs`) |
 | M2 | Staging + commit: multi-select, hunk/line stage/unstage/discard, composer, watcher, job log (the tree view moved to M4) | Green suite including `tests/partial_patch.rs` (built patches re-applied with `git apply --cached --check` and compared to an independently computed index blob), `tests/writes.rs`, and frame tests that assert the repository state after a headless key replay; external edits refresh without losing the cursor |
 | M3 | History + graph: paging, lanes, refs, stats, inspector, commit actions | `src/history/graph.rs` draws linear, merge, octopus and criss-cross histories (unit tests assert the cells cell-by-cell), the log pages 200 at a time with the cursor kept across refresh (`tests/log.rs`), and every action is exercised against a real repository (`tests/history_actions.rs`); a frame replay shows the list, a filtered list, an inspector and the sha-typing reset gate |
-| M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle — `tests/sync.rs` fetches, pushes and pulls against a real `file://` bare remote; `tests/refs.rs`, `tests/stash.rs` cover the verbs; frame tests replay checkout, delete, peek and the scope menu. Deferred to the next milestone: the tree view |
-| M5 | Conflict resolver: banner, 3-pane, block accept, fine merge, continue/abort | Merge and rebase conflict scenarios pass end-to-end |
+| M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle — `tests/sync.rs` fetches, pushes and pulls against a real `file://` bare remote; `tests/refs.rs`, `tests/stash.rs` cover the verbs; frame tests replay checkout, delete, peek and the scope menu. The tree view groups every section by directory, folds with `enter`, and applies stage/discard/mark to everything beneath |
+| M5 | Conflict resolver: banner, 3-pane, block accept, continue/abort | Merge conflict resolved end-to-end — `tests/merge.rs` builds real merge/rebase/cherry-pick conflicts; `tests/frames.rs` renders the resolver (`tests/frames/merge.txt`), checks the base column comes from the index stages, resolves with ours and stages it, proves `s` does not stage, and covers the unresolved-continue refusal plus the double-press abort |
 | M6 | Hardening: perf, error taxonomy, help, packaging, README, man page, release pipeline | Release binary < 9 MB, clippy clean, snapshot suite green on CI, bare-host `cargo build --release` and `PKGBUILD` build both succeed (packagers use their own toolchain, not ours), and `release.yml` publishes checksummed x86_64/aarch64 musl binaries whose `ldd` proves no dynamic deps |
 
 ## Risks and mitigations

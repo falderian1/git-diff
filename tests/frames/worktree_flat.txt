@@ -1,5 +1,5 @@
 repo  main
-1 changes  2 history  3 branches  4 stash   3 staged  1 changes  0 conflicts  1 untracked
+1 changes  2 history  3 branches  4 stash  5 merge   3 staged  1 changes  0 conflicts  1 untracked
 Staged (3)                              │
   M Cargo.toml                          │  Select a file and press enter to see its diff.
   M README.md                           │

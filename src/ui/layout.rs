@@ -10,7 +10,7 @@ use crate::app::{App, Confirm, Focus, Overlay, Place};
 use crate::cli::Layout as SidebarLayout;
 use crate::git::jobs::JobState;
 use crate::git::status::{Counts, Head};
-use crate::ui::{branches, commit, diff, history, stash, worktree};
+use crate::ui::{branches, commit, diff, history, merge, stash, worktree};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal.
@@ -109,6 +109,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Place::History => history::draw(frame, app, body),
         Place::Branches => branches::draw(frame, app, body),
         Place::Stash => stash::draw(frame, app, body),
+        Place::Merge => match &app.resolver {
+            Some(resolver) => merge::draw(frame, resolver, &app.theme, body),
+            None => {
+                // No conflicts to resolve is a normal, good state — say so
+                // instead of showing an empty three-column shell.
+                let hint = Paragraph::new(Line::from(Span::styled(
+                    "  no conflicted files — nothing to resolve",
+                    app.theme.dim,
+                )));
+                frame.render_widget(hint, body);
+            }
+        },
     }
 
     frame.render_widget(Paragraph::new(footer_line(app)), chunks[2]);
@@ -317,6 +329,7 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
         ("2", Place::History),
         ("3", Place::Branches),
         ("4", Place::Stash),
+        ("5", Place::Merge),
     ]
     .into_iter()
     .enumerate()
@@ -366,6 +379,32 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
         return tabs;
     }
 
+    if app.place == Place::Merge {
+        let (count, unresolved) = match &app.resolver {
+            Some(resolver) => (resolver.conflicts(), resolver.unresolved()),
+            None => (0, 0),
+        };
+        tabs.push(Span::styled(
+            format!("{count} conflict{}", if count == 1 { "" } else { "s" }),
+            theme.dim,
+        ));
+        if unresolved > 0 {
+            tabs.push(Span::styled(
+                format!("  {unresolved} unresolved"),
+                theme.conflict.add_modifier(Modifier::BOLD),
+            ));
+        } else if count > 0 {
+            tabs.push(Span::styled("  all resolved", theme.added));
+        }
+        if let Some(operation) = app.operation {
+            tabs.push(Span::styled(
+                format!("  {}", operation.label().to_lowercase()),
+                theme.conflict,
+            ));
+        }
+        return tabs;
+    }
+
     if app.place == Place::History {
         tabs.push(Span::styled(
             format!(
@@ -412,7 +451,7 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
     }
 
     if app.layout == SidebarLayout::Tree {
-        spans.push(Span::styled("  [tree: M4]", theme.dim));
+        spans.push(Span::styled("  tree", theme.dim));
     }
 
     spans
@@ -488,6 +527,21 @@ fn footer_line(app: &App) -> Line<'static> {
         return Line::from(vec![
             Span::styled(label, theme.path),
             Span::styled(format!("   {keys}"), theme.dim),
+        ]);
+    }
+
+    if app.place == Place::Merge {
+        let label = app
+            .resolver
+            .as_ref()
+            .map(|resolver| resolver.title().trim().to_owned())
+            .unwrap_or_else(|| "no conflicts".to_owned());
+        return Line::from(vec![
+            Span::styled(label, theme.path),
+            Span::styled(
+                "   o ours  t theirs  b both  x neither  r base  u undo  s save  m save+stage  c continue  a abort",
+                theme.dim,
+            ),
         ]);
     }
 

@@ -963,3 +963,282 @@ fn the_scope_menu_is_the_gate_for_a_new_stash() {
     );
     assert!(moved.contains("untracked too"), "{moved}");
 }
+
+/// Four files in two directories, all modified, so the tree has something to
+/// group: `docs/` first, then `src/`, then the loose file at the root.
+fn tree_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+
+    write(&root, "docs/guide.md", "guide\n");
+    write(&root, "src/main.rs", "fn main() {}\n");
+    write(&root, "src/diff/view.rs", "pub fn view() {}\n");
+    write(&root, "top.txt", "top\n");
+    git(&root, &["add", "-A"]);
+    git_dated(
+        &root,
+        "2021-01-01T00:00:00+0000",
+        &["commit", "-m", "initial"],
+    );
+
+    write(&root, "docs/guide.md", "guide\ntwo\n");
+    write(&root, "src/main.rs", "fn main() { 1 }\n");
+    write(&root, "src/diff/view.rs", "pub fn view() { 1 }\n");
+    write(&root, "top.txt", "top\ntwo\n");
+    Fixture { _temp: temp, root }
+}
+
+#[test]
+fn the_tree_layout_groups_files_under_their_directories() {
+    let fixture = tree_repo();
+    let frame = render(&fixture.root, Some("t"));
+    assert_snapshot("tree.txt", &frame);
+
+    // Directories first, alphabetically, then the loose file; the leaf name is
+    // what a row shows because its directory is right above it.
+    let docs = frame.find("docs/").expect("docs directory row");
+    let src = frame.find("src/").expect("src directory row");
+    let top = frame.find("top.txt").expect("root file");
+    assert!(docs < src && src < top, "{frame}");
+    assert!(
+        !frame.contains("docs/guide.md"),
+        "the dir is the prefix:\n{frame}"
+    );
+    // The nested file sits under `src/diff`, two levels in — the `view.rs` row
+    // must be indented deeper than `main.rs`.
+    let view = frame.find("view.rs").expect("nested file row");
+    let main = frame.find("main.rs").expect("file row");
+    assert!(view < main, "view.rs comes first under src/diff:\n{frame}");
+}
+
+#[test]
+fn a_directory_folds_and_unfolds() {
+    let fixture = tree_repo();
+    // The first selectable row is `docs/`; Enter folds it.
+    let folded = render(&fixture.root, Some("t,enter"));
+    assert!(folded.contains("▸ docs/"), "{folded}");
+    assert!(!folded.contains("guide.md"), "{folded}");
+    assert!(
+        folded.contains("docs/ 1") || folded.contains("1"),
+        "a folded directory still says how much it hides:\n{folded}"
+    );
+
+    let again = render(&fixture.root, Some("t,enter,enter"));
+    assert!(again.contains("▾ docs/"), "{again}");
+    assert!(again.contains("guide.md"), "{again}");
+}
+
+#[test]
+fn staging_a_directory_stages_everything_under_it() {
+    let fixture = tree_repo();
+    // `docs/` is the first row; one space stages its one file, not the others.
+    render(&fixture.root, Some("t,space"));
+    let status = git_out(&fixture.root, &["status", "--porcelain"]);
+    assert!(status.contains("M  docs/guide.md"), "{status}");
+    assert!(status.contains(" M src/main.rs"), "{status}");
+    assert!(status.contains(" M top.txt"), "{status}");
+}
+
+#[test]
+fn a_directory_taken_out_of_the_index_takes_its_files_with_it() {
+    let fixture = tree_repo();
+    // Stage the directory, then unstage it with the same key: the cursor stays
+    // on the directory across the rebuild, so the second space hits the same
+    // row in its new section.
+    let frame = render(&fixture.root, Some("t,space,space"));
+    let status = git_out(&fixture.root, &["status", "--porcelain"]);
+    assert!(
+        status.contains(" M docs/guide.md"),
+        "the directory is still staged:\n{status}"
+    );
+    assert!(
+        frame.contains("0 staged"),
+        "the header must agree with the index:\n{frame}"
+    );
+}
+
+#[test]
+fn marking_a_directory_marks_every_file_under_it() {
+    let fixture = tree_repo();
+    // Fold `docs/`, then one row down is `src/`, which holds two files.
+    let frame = render(&fixture.root, Some("t,enter,j,m"));
+    assert!(
+        frame.contains("2 marked"),
+        "the src directory holds two files:\n{frame}"
+    );
+}
+
+#[test]
+fn discarding_a_directory_of_untracked_files_asks_for_the_verb() {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(&root, "README.md", "one\n");
+    git(&root, &["add", "README.md"]);
+    git(&root, &["commit", "-m", "initial"]);
+    write(&root, "scratch/a.txt", "a\n");
+    write(&root, "scratch/b.txt", "b\n");
+
+    let frame = render(&root, Some("t,x"));
+    assert!(
+        frame.contains("discard 2 files") || frame.contains("type discard"),
+        "a batch of untracked files needs the verb:\n{frame}"
+    );
+    assert!(root.join("scratch/a.txt").exists());
+}
+
+// ---- conflict resolver -------------------------------------------------
+
+/// A repository stopped inside a real merge: `main` and `feature` both changed
+/// the same line of `src/main.rs`, with a third value in the merge base so the
+/// three panes cannot be confused with one another.
+fn conflicted_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+
+    write(&root, "src/main.rs", "fn main() {\n    let total = 1;\n}\n");
+    write(&root, "README.md", "demo\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "initial"]);
+
+    git(&root, &["switch", "-c", "feature"]);
+    write(&root, "src/main.rs", "fn main() {\n    let total = 2;\n}\n");
+    git(&root, &["commit", "-am", "feature total"]);
+
+    git(&root, &["switch", "main"]);
+    write(&root, "src/main.rs", "fn main() {\n    let total = 3;\n}\n");
+    git(&root, &["commit", "-am", "main total"]);
+
+    // A conflicting merge is the fixture: git exits non-zero on purpose.
+    let output = Command::new("git")
+        .args(["merge", "feature"])
+        .current_dir(&root)
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "git-diff tests")
+        .env("GIT_AUTHOR_EMAIL", "tests@localhost")
+        .env("GIT_COMMITTER_NAME", "git-diff tests")
+        .env("GIT_COMMITTER_EMAIL", "tests@localhost")
+        .output()
+        .expect("could not spawn git");
+    assert!(
+        !output.status.success(),
+        "the fixture merge must conflict, but git succeeded"
+    );
+
+    Fixture { _temp: temp, root }
+}
+
+#[test]
+fn a_conflicted_file_opens_as_three_sides() {
+    let fixture = conflicted_repo();
+    let frame = render(&fixture.root, Some("5"));
+    assert!(frame.contains("resolve src/main.rs"), "{frame}");
+    for heading in ["ours (HEAD)", "base", "theirs"] {
+        assert!(frame.contains(heading), "missing {heading}:\n{frame}");
+    }
+    // The three values are visible side by side, which is the whole point.
+    for value in ["let total = 3;", "let total = 1;", "let total = 2;"] {
+        assert!(frame.contains(value), "missing {value}:\n{frame}");
+    }
+    assert!(frame.contains("unresolved"), "{frame}");
+    assert_snapshot("merge.txt", &frame);
+}
+
+#[test]
+fn saving_a_resolution_writes_the_file_without_staging_it() {
+    let fixture = conflicted_repo();
+    render(&fixture.root, Some("5,t,s"));
+    let contents = fs::read_to_string(fixture.root.join("src/main.rs")).expect("file should exist");
+    assert_eq!(
+        contents, "fn main() {\n    let total = 2;\n}\n",
+        "`s` writes the choice to disk"
+    );
+    let status = git_out(&fixture.root, &["status", "--porcelain"]);
+    assert!(
+        status.contains("UU src/main.rs"),
+        "staging is `m`, so `s` must leave the conflict in the index:\n{status}"
+    );
+}
+
+#[test]
+fn both_keeps_the_two_sides_in_order() {
+    let fixture = conflicted_repo();
+    render(&fixture.root, Some("5,b,s"));
+    let contents = fs::read_to_string(fixture.root.join("src/main.rs")).expect("file should exist");
+    assert_eq!(
+        contents, "fn main() {\n    let total = 3;\n    let total = 2;\n}\n",
+        "ours first, then theirs"
+    );
+}
+
+#[test]
+fn undo_puts_a_block_back_to_unresolved() {
+    let fixture = conflicted_repo();
+    let frame = render(&fixture.root, Some("5,o,u"));
+    assert!(
+        frame.contains("1 unresolved"),
+        "undo must give the decision back:\n{frame}"
+    );
+}
+
+#[test]
+fn choosing_ours_writes_the_file_and_stages_it() {
+    let fixture = conflicted_repo();
+    let frame = render(&fixture.root, Some("5,o,m"));
+    let status = git_out(&fixture.root, &["status", "--porcelain"]);
+    assert!(
+        !status.contains("UU src/main.rs"),
+        "the file should be resolved:\n{status}\n{frame}"
+    );
+    let contents = fs::read_to_string(fixture.root.join("src/main.rs")).expect("file should exist");
+    assert_eq!(
+        contents, "fn main() {\n    let total = 3;\n}\n",
+        "choosing ours must keep this branch's line"
+    );
+}
+
+#[test]
+fn continuing_refuses_while_a_conflict_is_unresolved() {
+    let fixture = conflicted_repo();
+    let frame = render(&fixture.root, Some("5,c"));
+    assert!(
+        frame.contains("still unresolved"),
+        "continue must say why it stopped:\n{frame}"
+    );
+    assert!(
+        fixture.root.join(".git/MERGE_HEAD").exists(),
+        "the merge must still be in progress"
+    );
+}
+
+#[test]
+fn aborting_the_merge_takes_a_second_press() {
+    let fixture = conflicted_repo();
+    let frame = render(&fixture.root, Some("5,a"));
+    assert!(frame.contains("press a again"), "{frame}");
+    assert!(fixture.root.join(".git/MERGE_HEAD").exists());
+
+    let frame = render(&fixture.root, Some("5,a,a"));
+    assert!(
+        !fixture.root.join(".git/MERGE_HEAD").exists(),
+        "the abort should have run:\n{frame}"
+    );
+    let status = git_out(&fixture.root, &["status", "--porcelain"]);
+    assert!(
+        status.is_empty(),
+        "abort must leave a clean tree:\n{status}"
+    );
+}

@@ -6,6 +6,7 @@ pub mod commit;
 pub mod diff;
 pub mod history;
 pub mod layout;
+pub mod merge;
 pub mod stash;
 pub mod worktree;
 

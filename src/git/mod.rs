@@ -10,6 +10,7 @@ pub mod actions;
 pub mod exec;
 pub mod jobs;
 pub mod log;
+pub mod merge;
 pub mod refs;
 pub mod repo;
 pub mod stash;

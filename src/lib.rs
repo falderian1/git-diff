@@ -9,9 +9,11 @@ pub mod cli;
 pub mod diff;
 pub mod git;
 pub mod history;
+pub mod merge;
 pub mod stash;
 pub mod syntax;
 pub mod term;
+pub mod tree;
 pub mod ui;
 
 use std::error::Error;

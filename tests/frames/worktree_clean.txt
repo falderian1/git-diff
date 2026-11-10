@@ -1,5 +1,5 @@
 repo  main
-1 changes  2 history  3 branches  4 stash   0 staged  0 changes  0 conflicts  0 untracked
+1 changes  2 history  3 branches  4 stash  5 merge   0 staged  0 changes  0 conflicts  0 untracked
 Working tree clean.                     │
                                         │  Select a file and press enter to see its diff.
                                         │
