@@ -573,7 +573,10 @@ fn z_zooms_the_pane_and_z_brings_the_layout_back() {
         focused.contains("Staged (3)"),
         "the list is there:\n{focused}"
     );
-    assert!(focused.contains("▸ Cargo.toml"), "the patch:\n{focused}");
+    assert!(
+        focused.contains("▌ Cargo.toml (Working Tree)"),
+        "the patch:\n{focused}"
+    );
 
     // `z` gives the patch the whole width and folds the list away.
     let zoomed = render(&fixture.root, Some("l,z"));
@@ -581,7 +584,10 @@ fn z_zooms_the_pane_and_z_brings_the_layout_back() {
         !zoomed.contains("Staged (3)"),
         "the list should fold away:\n{zoomed}"
     );
-    assert!(zoomed.contains("▸ Cargo.toml"), "the patch:\n{zoomed}");
+    assert!(
+        zoomed.contains("▌ Cargo.toml (Working Tree)"),
+        "the patch:\n{zoomed}"
+    );
 
     // `z` again brings the layout back.
     let back = render(&fixture.root, Some("l,z,z"));
@@ -622,18 +628,24 @@ fn tab_moves_the_keys_to_the_other_pane() {
 #[test]
 fn the_pane_that_owns_the_keys_is_marked() {
     let fixture = busy_repo();
-    // Focused patch: a marker in its header and a light rule. Focused list:
-    // no marker, and a heavy rule on the divider.
-    let patch = render(&fixture.root, Some("l"));
-    assert!(patch.contains("▸ Cargo.toml"), "patch marker:\n{patch}");
-    assert!(patch.contains("│"), "light divider:\n{patch}");
-
+    // Each pane opens with a one-line strip. The one that owns the keys gets an
+    // accent bar there and its title brightened; the divider turns heavy for the
+    // list, so the cue survives a terminal that drops colour.
     let list = render(&fixture.root, Some("l,tab"));
-    assert!(
-        !list.contains("▸ Cargo.toml"),
-        "no marker in the list:\n{list}"
-    );
+    assert!(list.contains("▌ files"), "the list is marked:\n{list}");
+    assert!(!list.contains("▌ Cargo.toml"), "the patch is not:\n{list}");
     assert!(list.contains("┃"), "heavy divider:\n{list}");
+
+    let patch = render(&fixture.root, Some("l"));
+    assert!(
+        patch.contains("  files"),
+        "the list loses its bar:\n{patch}"
+    );
+    assert!(
+        patch.contains("▌ Cargo.toml (Working Tree)"),
+        "the patch is marked:\n{patch}"
+    );
+    assert!(patch.contains("│"), "light divider:\n{patch}");
 }
 
 #[test]
@@ -660,6 +672,72 @@ fn a_lone_g_does_nothing() {
     let frame = render(&fixture.root, Some("l,g,j"));
     // `g` is a prefix: `gj` is not a motion, so only the `j` counts.
     assert!(frame.contains("line one"), "still at the top:\n{frame}");
+}
+
+#[test]
+fn brackets_jump_between_change_blocks() {
+    let fixture = long_repo();
+
+    // The two edits are 300 lines apart, so reaching the second one with `j` is
+    // the wrong pace: `]h` lands on it, `[h` comes back.
+    let first = render(&fixture.root, Some("l"));
+    assert!(first.contains("line one"), "the first block:\n{first}");
+
+    let second = render(&fixture.root, Some("l,bracketright,h"));
+    assert!(
+        second.contains("line three hundred"),
+        "]h reaches the second block:\n{second}"
+    );
+    assert!(
+        !second.contains("line one\n"),
+        "and scrolls past the first:\n{second}"
+    );
+
+    let back = render(&fixture.root, Some("l,bracketright,h,bracketleft,h"));
+    assert!(back.contains("line one"), "[h comes back:\n{back}");
+}
+
+#[test]
+fn ctrl_hjkl_moves_by_change_block_too() {
+    let fixture = long_repo();
+    // `Ctrl+j`/`Ctrl+k` (and `Ctrl+l`/`Ctrl+h`) are the same motion with the
+    // keys a helix user reaches for; terminals without the kitty protocol send
+    // them as Enter and Backspace, which the app also accepts.
+    let forward = render(&fixture.root, Some("l,ctrl-j"));
+    assert!(
+        forward.contains("line three hundred"),
+        "ctrl-j reaches the second block:\n{forward}"
+    );
+    // The block lands at the top, not on the last visible row where it would be
+    // impossible to tell where you are.
+    let row = forward
+        .lines()
+        .position(|line| line.contains("line three hundred"))
+        .expect("the changed line in the frame");
+    assert!(
+        row < 10,
+        "a jumped-to block sits near the top of the pane (row {row}):\n{forward}"
+    );
+    let back = render(&fixture.root, Some("l,ctrl-l,ctrl-h"));
+    assert!(back.contains("line one"), "ctrl-h comes back:\n{back}");
+
+    let list = render(&fixture.root, Some("ctrl-j"));
+    assert!(
+        list.contains("Changes ("),
+        "ctrl-j steps the list to the next section:\n{list}"
+    );
+}
+
+#[test]
+fn brackets_walk_the_sections_of_the_list() {
+    let fixture = busy_repo();
+    // Staged is the first section and its first entry is the cursor; `]s` steps
+    // to the first entry of the next one instead of pressing `j` four times.
+    let frame = render(&fixture.root, Some("bracketright,s"));
+    assert!(
+        frame.contains("Changes ("),
+        "]s lands inside the next section:\n{frame}"
+    );
 }
 
 #[test]
@@ -826,6 +904,89 @@ fn a_new_file_uses_the_whole_patch_pane() {
         column.is_some_and(|column| column < 60),
         "the added line should start at the pane's left edge, not halfway across \
          (column {column:?}):\n{frame}"
+    );
+}
+
+#[test]
+fn typing_a_filter_narrows_the_list() {
+    let fixture = busy_repo();
+    let root = &fixture.root;
+    let frame = render(root, Some("slash,c,o,r,e"));
+
+    assert!(
+        frame.contains("src/core.rs") || frame.contains("core.rs"),
+        "the one file that matches:\n{frame}"
+    );
+    assert!(
+        !frame.contains("README.md"),
+        "a file the filter excludes must be gone:\n{frame}"
+    );
+    assert!(
+        frame.contains("/core  1/"),
+        "the header counts the match:\n{frame}"
+    );
+}
+
+#[test]
+fn enter_keeps_the_filter_and_esc_clears_it() {
+    let fixture = busy_repo();
+    let root = &fixture.root;
+
+    let kept = render(root, Some("slash,c,o,r,e,enter"));
+    assert!(kept.contains("/core"), "enter keeps it:\n{kept}");
+
+    let cleared = render(root, Some("slash,c,o,r,e,enter,esc"));
+    assert!(
+        cleared.contains("README.md") && !cleared.contains("/core  "),
+        "esc throws it away:\n{cleared}"
+    );
+}
+
+#[test]
+fn every_word_of_a_filter_must_match() {
+    let fixture = busy_repo();
+    let root = &fixture.root;
+
+    let both = render(root, Some("slash,s,r,c,space,c,o,r,e"));
+    assert!(
+        both.contains("core.rs"),
+        "`src core` still matches:\n{both}"
+    );
+
+    let neither = render(root, Some("slash,s,r,c,space,r,e,a,d"));
+    assert!(
+        neither.contains("No file matches that filter"),
+        "a word with no file says so:\n{neither}"
+    );
+}
+
+#[test]
+fn a_filtered_file_can_still_be_staged() {
+    let fixture = busy_repo();
+    let root = &fixture.root;
+    let frame = render(root, Some("slash,n,o,t,e,s,enter,space"));
+
+    let status = git_out(root, &["status", "--porcelain", "--", "notes.txt"]);
+    assert!(
+        status.starts_with("A "),
+        "space stages the filtered file: {status:?}\n{frame}"
+    );
+    assert!(
+        !frame.contains("README.md"),
+        "and the filter is still on:\n{frame}"
+    );
+}
+
+#[test]
+fn a_filter_that_matches_nothing_closes_the_patch() {
+    let fixture = busy_repo();
+    let root = &fixture.root;
+    let frame = render(root, Some("l,esc,slash,z,z,z"));
+
+    assert!(frame.contains("No file matches that filter"), "{frame}");
+    assert!(
+        !frame.contains("Working Tree"),
+        "no stale patch is left behind:\n{frame}"
     );
 }
 
@@ -1008,6 +1169,42 @@ fn confirming_discards_the_tracked_change() {
         .trim(),
         "M  Cargo.toml",
         "the worktree change must be gone, the staged one kept:\n{frame}"
+    );
+}
+
+#[test]
+fn the_list_shows_lines_added_and_removed() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, None);
+
+    // `Cargo.toml` gains a `version` line and loses one in the worktree change,
+    // and the untracked `notes.txt` counts as one addition.
+    // An `MM` file is listed twice: the staged row only adds the new version
+    // line, the worktree row changes it, so only that one shows a removal.
+    assert!(
+        frame
+            .lines()
+            .any(|line| line.contains("Cargo.toml") && line.contains("+1") && line.contains("-1")),
+        "a `+1 -1` next to the worktree row of Cargo.toml:\n{frame}"
+    );
+
+    let untracked = frame
+        .lines()
+        .find(|line| line.contains("notes.txt"))
+        .expect("notes.txt in the list");
+    assert!(
+        untracked.contains('+'),
+        "an untracked file is all additions, not a blank column: {untracked:?}"
+    );
+
+    // The section line carries the total, so a folded tree still says how much.
+    let changes = frame
+        .lines()
+        .find(|line| line.contains("Changes ("))
+        .expect("a Changes header");
+    assert!(
+        changes.contains('+') && changes.contains('-'),
+        "the section totals its files:\n{frame}"
     );
 }
 

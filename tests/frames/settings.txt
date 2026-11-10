@@ -1,16 +1,16 @@
 repo  main
 1 changes  2 history  3 branches  4 stash  5 merge   3 staged  1 changes  0 conflicts  1 untracked
- ▎ Staged (3)                           │
-▌  M Cargo.toml                         │  Select a file and press enter to see its diff.
-  M README.md                           │
+▌ files                                 │  patch
+ ▎ Staged (3)                       +2  │
+▌  M Cargo.toml                      +1 │  Select a file and press enter to see its diff.
+  M README.md                       +1  │
   R src/core.rs  <- src/lib.rs          │
                                         │
- ▎ Changes (1)                          │
-  M Cargo.toml                          │
+ ▎ Changes (1)                   +1 -1  │
+  M Cargo.toml                   +1 -1  │
                                         │
- ▎ Untracked (1)                        │
-  ? notes.txt                           │
-                                        │
+ ▎ Untracked (1)                    +1  │
+  ? notes.txt                       +1  │
                                         │
                                         │
                                         │
@@ -37,4 +37,4 @@ repo  main
                                         │
                                         │
                                         │
-Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  f1 help
+Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f1 help

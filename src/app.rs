@@ -16,6 +16,7 @@ use crate::editor;
 use crate::git::Repo;
 use crate::git::actions::ResetMode;
 use crate::git::jobs::{Jobs, Op, Outcome};
+use crate::git::numstat::Stat;
 use crate::git::repo::{Operation, RepoError};
 use crate::git::stash::Scope;
 use crate::git::status::{Counts, Entry, Kind, Snapshot};
@@ -34,6 +35,9 @@ use crate::ui::commit::Composer;
 /// everything. Reading the file itself instead would give a second source of
 /// truth for content, renames and line-ending normalisation.
 const FULL_CONTEXT: u32 = 100_000;
+
+/// Lines of context kept above a change block when a motion lands on it.
+const HUNK_LEAD: usize = 2;
 
 /// How long the cursor has to rest in the file list before its diff is read.
 /// Reading one is a `git diff` (78 ms on a 100 000-line file), so running it
@@ -577,7 +581,11 @@ impl DiffState {
         } else if self.row >= self.offset + height {
             self.offset = self.row + 1 - height;
         }
-        self.offset = self.offset.min(self.model.len().saturating_sub(height));
+        // The window may start at the last row: a motion that lands on a block
+        // near the end of the file still puts it at the top, with blank space
+        // under it, instead of pinning it to the bottom edge where it is
+        // impossible to see where you are.
+        self.offset = self.offset.min(self.model.len().saturating_sub(1));
     }
 
     pub fn visible_rows(&self, height: usize) -> std::ops::Range<usize> {
@@ -638,6 +646,17 @@ impl DiffState {
         self.offset = self.offset.min(self.row);
     }
 
+    /// Put a change block at the top of the pane with a couple of lines of
+    /// context above it. Landing on the last visible row tells you nothing about
+    /// where you are in the file; putting the block at the top does.
+    pub fn jump_to_top(&mut self, row: usize, lead: usize) {
+        if self.model.is_empty() {
+            return;
+        }
+        self.row = row.min(self.model.len() - 1);
+        self.offset = self.row.saturating_sub(lead);
+    }
+
     pub fn jump_to(&mut self, row: usize) {
         if !self.model.is_empty() {
             self.row = row.min(self.model.len() - 1);
@@ -663,6 +682,11 @@ pub struct App {
     /// First worktree row on screen, and how many fit: the list is drawn by
     /// hand so it can carry the same cursor bar the patch does, which means the
     /// scroll offset is ours to keep.
+    /// A substring the file list is narrowed to; each whitespace-separated
+    /// word must appear in the path (or in a rename's old path).
+    pub filter: String,
+    /// True while the filter is being typed: keys go to it, not to the list.
+    pub filtering: bool,
     pub list_offset: usize,
     pub list_height: usize,
     pub focus: Focus,
@@ -690,6 +714,9 @@ pub struct App {
     /// The chosen pane takes the whole body, the way a zoomed tmux pane does.
     /// Only `z` changes it: the layout never moves on its own.
     pub zoomed: bool,
+    /// `[` or `]` was pressed and is waiting for the key that names what to jump
+    /// to (`]h` is the next change block), the way helix does it.
+    pub pending_bracket: Option<char>,
     /// `g` was pressed and is waiting for its second key (`gg`, `ge`), the way
     /// helix's `g` is a prefix rather than a motion on its own.
     pending_g: bool,
@@ -708,6 +735,10 @@ pub struct App {
     pub diff_layout: DiffLayout,
     /// Marked rows for a bulk action. A mark carries its group because the same
     /// path can appear twice with opposite meanings.
+    /// Line counts per path, one map per side of the index: the `+3 −1` the
+    /// sidebar shows next to a file. Refreshed with the status, never per frame.
+    pub index_stats: std::collections::HashMap<String, Stat>,
+    pub worktree_stats: std::collections::HashMap<String, Stat>,
     pub marked: Vec<Mark>,
     /// Row the mark range extends from, set by the first `m`.
     pub mark_anchor: Option<usize>,
@@ -773,6 +804,8 @@ impl App {
             counts: Counts::default(),
             rows: Vec::new(),
             selected: 0,
+            filter: String::new(),
+            filtering: false,
             list_offset: 0,
             list_height: 1,
             focus: Focus::Worktree,
@@ -789,6 +822,7 @@ impl App {
             pending_editor: None,
             pending_g: false,
             zoomed: false,
+            pending_bracket: None,
             sync_request: None,
             force_push: None,
             resolver: None,
@@ -796,6 +830,8 @@ impl App {
             diff: None,
             diff_layout: config.diff_layout,
             collapsed: std::collections::BTreeSet::new(),
+            index_stats: std::collections::HashMap::new(),
+            worktree_stats: std::collections::HashMap::new(),
             marked: Vec::new(),
             mark_anchor: None,
             jobs,
@@ -814,6 +850,7 @@ impl App {
             can_save: !cli.no_config && !cli.frame,
             settings_row: 0,
         };
+        app.refresh_stats();
         app.rebuild();
         if let Some(warning) = config_warning {
             app.notice = Some(warning);
@@ -828,10 +865,79 @@ impl App {
     /// Re-read the worktree. Selection stays on the same path when it still
     /// exists, otherwise on the nearest row — a background refresh must not
     /// yank the cursor away from what the user is looking at.
+    /// Re-read the per-file line counts the list shows. Two git calls cover the
+    /// whole tree; untracked files are counted from the file itself because git
+    /// reports no diff for something that is not in the index.
+    pub fn refresh_stats(&mut self) {
+        self.index_stats = self.repo.numstat(true).unwrap_or_default();
+        self.worktree_stats = self.repo.numstat(false).unwrap_or_default();
+        for entry in &self.snapshot.entries {
+            // `unstaged()` is about tracked files; an untracked one is only ever
+            // in the worktree, and the list shows it as `?`.
+            if entry.kind != Kind::Untracked {
+                continue;
+            }
+            if let Some(stat) =
+                crate::git::numstat::count_file(&self.repo.workdir().join(&entry.path))
+            {
+                self.worktree_stats.insert(entry.path.clone(), stat);
+            }
+        }
+    }
+
+    /// The section total, so a folded tree still says how much is inside it.
+    pub fn group_stat(&self, group: Group) -> Option<Stat> {
+        let stats = match group {
+            Group::Staged => &self.index_stats,
+            Group::Changes | Group::Untracked | Group::Conflicts => &self.worktree_stats,
+        };
+        let mut total: Option<Stat> = None;
+        for entry in &self.snapshot.entries {
+            let belongs = match group {
+                Group::Staged => entry.staged(),
+                Group::Changes => entry.unstaged() && entry.kind == Kind::Tracked,
+                Group::Conflicts => entry.kind == Kind::Unmerged,
+                Group::Untracked => entry.kind == Kind::Untracked,
+            };
+            if !belongs {
+                continue;
+            }
+            if let Some(stat) = stats
+                .get(&entry.path)
+                .copied()
+                .filter(|stat| !stat.is_empty())
+            {
+                total = Some(total.map_or(stat, |sum: Stat| sum.merge(stat)));
+            }
+        }
+        total
+    }
+
+    /// The `+n −m` for one row: a file's own count, or everything under a
+    /// directory in the same section.
+    pub fn stat_of(&self, path: &str, group: Group, directory: bool) -> Option<Stat> {
+        let stats = match group {
+            Group::Staged => &self.index_stats,
+            Group::Changes | Group::Untracked | Group::Conflicts => &self.worktree_stats,
+        };
+        if !directory {
+            return stats.get(path).copied().filter(|stat| !stat.is_empty());
+        }
+        let prefix = format!("{path}/");
+        let mut total: Option<Stat> = None;
+        for (name, stat) in stats {
+            if name.starts_with(&prefix) && !stat.is_empty() {
+                total = Some(total.map_or(*stat, |sum: Stat| sum.merge(*stat)));
+            }
+        }
+        total
+    }
+
     pub fn refresh(&mut self) -> Result<(), RepoError> {
         let previous = self.selected_path().map(str::to_owned);
         self.snapshot = self.repo.status()?;
         self.operation = self.repo.operation();
+        self.refresh_stats();
         self.rebuild();
         if let Some(path) = previous {
             let found = self.rows.iter().position(|row| match row {
@@ -859,6 +965,7 @@ impl App {
     pub fn refresh_quiet(&mut self) -> Result<(), RepoError> {
         self.snapshot = self.repo.status()?;
         self.operation = self.repo.operation();
+        self.refresh_stats();
         self.rebuild();
         self.prune_marks();
         if self.diff.is_some() {
@@ -1183,31 +1290,103 @@ impl App {
         }
     }
 
+    /// Whether the list is narrowed right now.
+    pub fn filtering_list(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Whether a path belongs in the narrowed list.
+    pub fn matches_filter(&self, entry: &crate::git::status::Entry) -> bool {
+        matches_filter(&self.filter, entry)
+    }
+
+    fn start_filter(&mut self) {
+        self.filtering = true;
+        self.notice = None;
+    }
+
+    /// Keys while the filter is being typed. `enter` keeps the filter and hands
+    /// the list back; `esc` throws it away; anything else edits it.
+    fn handle_filter_key(&mut self, key: KeyEvent) -> bool {
+        match key.code {
+            KeyCode::Enter => self.filtering = false,
+            KeyCode::Esc => {
+                self.filtering = false;
+                self.filter.clear();
+                self.rebuild();
+                self.select_after_filter(None);
+            }
+            KeyCode::Backspace => {
+                self.filter.pop();
+                self.keep_selection();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.filter.clear();
+                self.keep_selection();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.filter.push(c);
+                self.keep_selection();
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// Rebuild after a filter edit and put the cursor back on the file it was
+    /// on, or on the nearest survivor of that group.
+    fn keep_selection(&mut self) {
+        let before = self.selected_entry().map(|entry| entry.path.clone());
+        self.rebuild();
+        self.select_after_filter(before);
+    }
+
+    fn select_after_filter(&mut self, path: Option<String>) {
+        if let Some(path) = path
+            && let Some(index) = self.rows.iter().position(|row| match row {
+                Row::Entry { index, .. } => self
+                    .snapshot
+                    .entries
+                    .get(*index)
+                    .is_some_and(|entry| entry.path == path),
+                Row::Dir { .. } => false,
+                Row::Header { .. } => false,
+            })
+        {
+            self.selected = index;
+        }
+        self.keep_cursor_visible();
+        self.queue_preview();
+    }
+
     fn rebuild(&mut self) {
         self.counts = self.snapshot.counts();
         let mut rows = Vec::new();
         for group in Group::ALL {
-            let count = group.count(self.counts);
-            if count == 0 {
-                continue;
-            }
-            rows.push(Row::Header { group, count });
-            if self.layout == Layout::Flat {
-                for (index, entry) in self.snapshot.entries.iter().enumerate() {
-                    if belongs(entry, group) {
-                        rows.push(Row::Entry { index, depth: 0 });
-                    }
-                }
-                continue;
-            }
+            // A filter narrows the list itself: a group whose files all fall
+            // out of the pattern disappears, and the header counts what is left.
             let entries: Vec<(usize, String)> = self
                 .snapshot
                 .entries
                 .iter()
                 .enumerate()
-                .filter(|(_, entry)| belongs(entry, group))
+                .filter(|(_, entry)| belongs(entry, group) && self.matches_filter(entry))
                 .map(|(index, entry)| (index, entry.path.clone()))
                 .collect();
+            let count = entries.len();
+            if count == 0 {
+                continue;
+            }
+            rows.push(Row::Header { group, count });
+            if self.layout == Layout::Flat {
+                for (index, _) in &entries {
+                    rows.push(Row::Entry {
+                        index: *index,
+                        depth: 0,
+                    });
+                }
+                continue;
+            }
             for node in tree::build(&entries, &self.collapsed_in(group)) {
                 rows.push(match node {
                     tree::Node::Dir {
@@ -1227,6 +1406,12 @@ impl App {
             }
         }
         self.rows = rows;
+
+        // A filter that hides everything should not leave some other file's
+        // patch on screen pretending to be the selection.
+        if self.rows.is_empty() && self.filtering_list() {
+            self.diff = None;
+        }
 
         if self.rows.is_empty() {
             self.selected = 0;
@@ -1468,6 +1653,13 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         self.notice = None;
 
+        // While the list's filter is being typed it owns every key, including
+        // `z`, the digits and `f1`: a letter is a letter before it is a
+        // shortcut.
+        if self.filtering {
+            return self.handle_filter_key(key);
+        }
+
         if ctrl && matches!(key.code, KeyCode::Char('c')) {
             // Inside the composer, ctrl-c throws away the draft, not the app:
             // a half-typed commit message is not worth an accidental exit.
@@ -1589,19 +1781,33 @@ impl App {
             }
         }
 
-        match self.place {
-            Place::History => {
-                // The inspector is a pane with its own keys, so `Tab` moves
-                // between it and the list instead of guessing from what is open.
-                if self.history.inspector.is_some() && self.focus == Focus::Inspector {
-                    return self.handle_inspector_key(key, ctrl);
+        // `[` and `]` are prefixes in helix: they take one more key and name a
+        // direction. `]h` / `[h` are the next and previous change block, the
+        // motion that matters in a long patch.
+        if let Some(direction) = self.pending_bracket.take() {
+            let forward = direction == ']';
+            match key.code {
+                KeyCode::Char('h') => {
+                    if forward {
+                        self.diff_next();
+                    } else {
+                        self.diff_previous_hunk();
+                    }
+                    return true;
                 }
-                return self.handle_history_key(key, ctrl);
+                KeyCode::Char('s') => {
+                    self.jump_group(forward);
+                    return true;
+                }
+                KeyCode::Esc => return true,
+                _ => {}
             }
-            Place::Branches => return self.handle_branches_key(key, ctrl),
-            Place::Stash => return self.handle_stash_key(key, ctrl),
-            Place::Merge => return self.handle_merge_key(key, ctrl),
-            Place::Changes => {}
+        }
+        if matches!(key.code, KeyCode::Char('[') | KeyCode::Char(']')) && !ctrl {
+            if let KeyCode::Char(direction) = key.code {
+                self.pending_bracket = Some(direction);
+            }
+            return true;
         }
 
         // `gg` is top and `ge` is bottom, so a lone `g` is a prefix: it waits
@@ -1626,6 +1832,21 @@ impl App {
             return true;
         }
 
+        match self.place {
+            Place::History => {
+                // The inspector is a pane with its own keys, so `Tab` moves
+                // between it and the list instead of guessing from what is open.
+                if self.history.inspector.is_some() && self.focus == Focus::Inspector {
+                    return self.handle_inspector_key(key, ctrl);
+                }
+                return self.handle_history_key(key, ctrl);
+            }
+            Place::Branches => return self.handle_branches_key(key, ctrl),
+            Place::Stash => return self.handle_stash_key(key, ctrl),
+            Place::Merge => return self.handle_merge_key(key, ctrl),
+            Place::Changes => {}
+        }
+
         match self.focus {
             Focus::Worktree => self.handle_worktree_key(key, ctrl),
             Focus::Diff => self.handle_diff_key(key, ctrl),
@@ -1634,7 +1855,15 @@ impl App {
     }
 
     fn handle_worktree_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        // The filter is a small text box in the footer; while it has the keys,
+        // nothing else sees them.
+        if self.filtering {
+            return self.handle_filter_key(key);
+        }
         match key.code {
+            // `/` narrows the list, like `/` in the patch searches what is on
+            // the right. It keeps whatever was typed so it can be amended.
+            KeyCode::Char('/') => self.start_filter(),
             // Control combinations first: `ctrl-k` must not fall through to the
             // plain `k` arm below.
             KeyCode::Char('k') if ctrl => self.cancel_jobs(),
@@ -1647,7 +1876,23 @@ impl App {
                 let page = self.page_height() as isize;
                 self.move_selection(-page);
             }
+            // Sections, by the same four keys the patch uses for change blocks.
+            KeyCode::Char('j') | KeyCode::Char('l') | KeyCode::Enter | KeyCode::Right if ctrl => {
+                self.jump_group(true)
+            }
+            KeyCode::Char('k') | KeyCode::Char('h') | KeyCode::Backspace | KeyCode::Left
+                if ctrl =>
+            {
+                self.jump_group(false)
+            }
             KeyCode::F(3) => self.overlay = Some(Overlay::Jobs),
+            // `esc` takes the filter off before it means anything else: a
+            // narrowed list is the only thing on this screen `esc` can undo.
+            KeyCode::Esc if self.filtering_list() => {
+                self.filter.clear();
+                self.keep_selection();
+                self.select_after_filter(None);
+            }
             KeyCode::Char('q') | KeyCode::Esc => self.request_quit(),
             KeyCode::Char('e') => self.open_in_editor(),
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
@@ -1696,9 +1941,6 @@ impl App {
             KeyCode::Char('x') => self.discard_selection(),
             KeyCode::Char('c') => self.open_composer(false),
             KeyCode::Char('a') => self.open_composer(true),
-            KeyCode::Char('/') => {
-                self.notice = Some("worktree search arrives in M3".to_owned());
-            }
             _ => return false,
         }
         true
@@ -1756,6 +1998,17 @@ impl App {
             return true;
         }
         match key.code {
+            // `Ctrl+hjkl` moves by change block, the way the arrows would move by
+            // line. Terminals without the kitty keyboard protocol send `Ctrl+j`
+            // as Enter and `Ctrl+h` as Backspace, so both spellings are accepted.
+            KeyCode::Char('j') | KeyCode::Char('l') | KeyCode::Enter | KeyCode::Right if ctrl => {
+                self.diff_next()
+            }
+            KeyCode::Char('k') | KeyCode::Char('h') | KeyCode::Backspace | KeyCode::Left
+                if ctrl =>
+            {
+                self.diff_previous_hunk()
+            }
             KeyCode::Char('q') => self.request_quit(),
             KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Worktree,
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
@@ -1822,7 +2075,7 @@ impl App {
 
     fn diff_page(&mut self, pages: isize) {
         let height = self.page_height();
-        if let Some(diff) = self.diff.as_mut() {
+        if let Some(diff) = self.active_diff_mut() {
             diff.page_by(pages, height);
         }
     }
@@ -1845,8 +2098,22 @@ impl App {
         }
     }
 
+    /// The patch the keys are driving: the worktree diff in Changes, the commit
+    /// patch while the history inspector has the keys.
+    fn active_diff_mut(&mut self) -> Option<&mut DiffState> {
+        match self.place {
+            Place::Changes => self.diff.as_mut(),
+            Place::History => self
+                .history
+                .inspector
+                .as_mut()
+                .and_then(|inspector| inspector.patch.as_mut()),
+            Place::Branches | Place::Stash | Place::Merge => None,
+        }
+    }
+
     fn diff_next(&mut self) {
-        let Some(diff) = self.diff.as_mut() else {
+        let Some(diff) = self.active_diff_mut() else {
             return;
         };
         match diff.query.clone() {
@@ -1857,18 +2124,18 @@ impl App {
             }
             None => {
                 if let Some(row) = diff.model.next_hunk(diff.row) {
-                    diff.jump_to(row);
+                    diff.jump_to_top(row, HUNK_LEAD);
                 }
             }
         }
     }
 
     fn diff_previous_hunk(&mut self) {
-        let Some(diff) = self.diff.as_mut() else {
+        let Some(diff) = self.active_diff_mut() else {
             return;
         };
         if let Some(row) = diff.model.previous_hunk(diff.row.saturating_sub(1)) {
-            diff.jump_to(row);
+            diff.jump_to_top(row, HUNK_LEAD);
         }
     }
 
@@ -2563,6 +2830,56 @@ impl App {
                 return;
             }
         }
+    }
+
+    /// Move the cursor to the first entry of the next (or previous) group.
+    fn jump_group(&mut self, forward: bool) {
+        let groups = [
+            Group::Staged,
+            Group::Changes,
+            Group::Conflicts,
+            Group::Untracked,
+        ];
+        let current = self.group_at(self.selected);
+        let target = if forward {
+            groups
+                .iter()
+                .copied()
+                .skip_while(|group| Some(*group) != current)
+                .skip(1)
+                .find(|group| self.has_entries(*group))
+        } else {
+            groups
+                .iter()
+                .rev()
+                .copied()
+                .skip_while(|group| Some(*group) != current)
+                .skip(1)
+                .find(|group| self.has_entries(*group))
+        };
+        let Some(group) = target else {
+            return;
+        };
+        if let Some(index) = self.rows.iter().position(|row| match row {
+            Row::Header { .. } => false,
+            _ => self.group_at_row(row) == Some(group),
+        }) {
+            self.selected = index;
+            self.keep_cursor_visible();
+            self.queue_preview();
+        }
+    }
+
+    fn has_entries(&self, group: Group) -> bool {
+        self.rows
+            .iter()
+            .any(|row| !matches!(row, Row::Header { .. }) && self.group_at_row(row) == Some(group))
+    }
+
+    /// Which group a row belongs to, without needing its index.
+    fn group_at_row(&self, row: &Row) -> Option<Group> {
+        let position = self.rows.iter().position(|candidate| candidate == row)?;
+        self.group_at(position)
     }
 
     fn select_edge(&mut self, last: bool) {
@@ -3736,6 +4053,23 @@ impl App {
         }
         self.notice = Some("copied the commit id".to_owned());
     }
+}
+
+/// Every whitespace-separated word must appear in the path, in the old path of
+/// a rename, or in the file name, ignoring case. Empty pattern matches all.
+fn matches_filter(pattern: &str, entry: &Entry) -> bool {
+    if pattern.trim().is_empty() {
+        return true;
+    }
+    let path = entry.path.to_lowercase();
+    let old = entry
+        .orig_path
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
+    pattern
+        .split_whitespace()
+        .all(|word| path.contains(word) || old.contains(word))
 }
 
 fn belongs(entry: &Entry, group: Group) -> bool {

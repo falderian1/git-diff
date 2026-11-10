@@ -17,6 +17,9 @@ pub mod theme;
 use std::io::{self, Write};
 
 use crossterm::cursor::{Hide, Show};
+use crossterm::event::{
+    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -25,6 +28,9 @@ use crossterm::terminal::{
 /// Owns the terminal's "application mode" for as long as it is active.
 pub struct TerminalGuard {
     active: bool,
+    /// The terminal understood the kitty keyboard protocol, so `Ctrl+h` is not
+    /// the same byte as `Backspace` and `Ctrl+j` is not `Enter`.
+    enhanced: bool,
 }
 
 impl TerminalGuard {
@@ -35,7 +41,11 @@ impl TerminalGuard {
         enable_raw_mode()?;
         let mut out = io::stdout();
         execute!(out, EnterAlternateScreen, Hide)?;
-        Ok(Self { active: true })
+        let enhanced = push_enhancement(&mut out);
+        Ok(Self {
+            active: true,
+            enhanced,
+        })
     }
 
     /// Hand the terminal back to a child process (editor, pager, `git diff`).
@@ -47,6 +57,7 @@ impl TerminalGuard {
             return Ok(());
         }
         let mut out = io::stdout();
+        pop_enhancement(&mut out, self.enhanced);
         execute!(out, LeaveAlternateScreen, Show)?;
         disable_raw_mode()?;
         self.active = false;
@@ -61,6 +72,7 @@ impl TerminalGuard {
         enable_raw_mode()?;
         let mut out = io::stdout();
         execute!(out, EnterAlternateScreen, Hide)?;
+        self.enhanced = push_enhancement(&mut out);
         self.active = true;
         Ok(())
     }
@@ -79,10 +91,57 @@ impl Drop for TerminalGuard {
 /// Best-effort restore. Never panics: it runs from `Drop`, where a panic would
 /// abort the process and skip the rest of the unwinding.
 fn restore() {
+    let mut out = io::stdout();
+    let _ = execute!(out, PopKeyboardEnhancementFlags);
     let _ = disable_raw_mode();
     let mut out = io::stdout();
     let _ = execute!(out, LeaveAlternateScreen, Show);
     let _ = out.flush();
+}
+
+/// Ask for the kitty keyboard protocol so that `Ctrl+h`, `Ctrl+j`, `Ctrl+k` and
+/// `Ctrl+l` arrive as themselves instead of as `Backspace` and `Enter`. Not
+/// every terminal speaks it; when it does not, the keys still work as plain
+/// `h`/`j`/`k`/`l` motions, and the app also accepts the bytes those terminals
+/// send instead.
+fn push_enhancement(out: &mut impl Write) -> bool {
+    if !speaks_kitty_keys() {
+        return false;
+    }
+    execute!(
+        out,
+        PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    )
+    .is_ok()
+}
+
+/// crossterm 0.29 has no capability query for this, and pushing the sequence at
+/// a terminal that does not understand it would print an escape code into the
+/// UI, so the check is by identity: the terminals that implement the protocol
+/// all advertise themselves in the environment.
+fn speaks_kitty_keys() -> bool {
+    const MARKERS: &[&str] = &[
+        "KITTY_WINDOW_ID",
+        "GHOSTTY_RESOURCES_DIR",
+        "WEZTERM_EXECUTABLE",
+        "ALACRITTY_WINDOW_ID",
+        "ALACRITTY_SOCKET",
+    ];
+    if MARKERS
+        .iter()
+        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+    {
+        return true;
+    }
+    std::env::var_os("TERM").is_some_and(|term| term.to_string_lossy().contains("kitty"))
+        || std::env::var_os("TERM_PROGRAM")
+            .is_some_and(|program| program.to_string_lossy().eq_ignore_ascii_case("wezterm"))
+}
+
+fn pop_enhancement(out: &mut impl Write, enhanced: bool) {
+    if enhanced {
+        let _ = execute!(out, PopKeyboardEnhancementFlags);
+    }
 }
 
 fn install_panic_hook() {

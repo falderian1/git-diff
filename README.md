@@ -58,7 +58,9 @@ from disk as an all-added patch because the index cannot diff them yet.
 
 Keys, worktree list: `q`/`Esc` quit · `j`/`k` or arrows move · `gg`/`ge`
 first/last (`G` too) · `Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page ·
-`Tab` moves the keys into the patch · `z` zoom the pane you are in · `r` refresh · `t` toggle tree ·
+`Ctrl+j`/`Ctrl+k` (or `]s`/`[s`) the next/previous section · `Tab` moves the keys into the patch ·
+`z` zoom the pane you are in · `r` refresh · `t` toggle tree ·
+`/` filter the list by path · `Esc` clear the filter ·
 `Enter`/`l` open the file (a directory folds or unfolds; an unmerged file
 opens the resolver) ·
 `Space` stage or unstage · `x` discard
@@ -67,8 +69,17 @@ opens the resolver) ·
 `Ctrl+K` cancel queued writes · `F1` settings · `?` (or `F2`) the keys for
 wherever you are.
 
+`/` narrows the file list: every whitespace-separated word has to appear in the
+path (or in a rename's old path), case-insensitively, so `/src diff` leaves
+`src/ui/diff.rs` and nothing else. The header counts what survived (`/core
+1/4`), `Enter` keeps the filter and hands the keys back to the list, `Esc`
+clears it, and a pattern that hides everything says so instead of leaving a
+patch on screen from the file you were on. Staging, marks and discard work on
+the narrowed list — that is the point of it.
+
 Places: `1` changes · `2` history · `3` branches/remotes/tags · `4` stash ·
-`5` merge. `Esc` walks back one level at a time.
+`5` merge. `Esc` walks back one level at a time, and on the changes place it
+clears the list filter first.
 
 ### `e`: hand the file to your editor
 
@@ -129,8 +140,11 @@ keys back to the commit list without closing the patch, `Tab` again returns ·
 `w` toggle between the commit's own patch and "commit vs worktree" ·
 `|` cycle split/inline · `/` search inside the patch · `z` zoom the patch ·
 `Esc` close it. The pane
-that owns the keys is marked: a heavy rule on the divider for the file column,
-a triangle in the patch header for the patch.
+that owns the keys is marked the same way everywhere: every pane opens with a
+one-line strip (`files`, or the patch's breadcrumb), and the strip of the pane
+that has the keys carries a blue block and a bright title while the others sit
+dim. The divider turns heavy for the file column too, so the cue survives a
+terminal that drops colour.
 
 Keys, branches: `Tab`/`Shift+Tab` cycle local → remotes → tags · `j`/`k` move ·
 `Enter` check out (a remote branch asks for a local name and creates the
@@ -173,6 +187,7 @@ two would fight over the same refs.
 
 Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page ·
 `Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page · `gg`/`ge` start/end (`G` too)
+· `Ctrl+j`/`Ctrl+k` (or `Ctrl+l`/`Ctrl+h`) next/previous change block, landed at the top of the pane with two lines of context above it; `]h`/`[h` and `n`/`p` do the same
 · `Tab` moves the keys back to the list · `z` zoom the patch ·
 `n` next match or next hunk · `p` previous hunk · `|` cycle
 split ⇄ inline · `+`/`-` pan sideways · `/` search · `r` reload ·
@@ -211,13 +226,14 @@ away and every line keeps its real number), no `@@` headers, and the two VS Code
 modes — **split** (side by side, the default, as in the editor) and **inline** —
 cycled with `|`. The file list never leaves the screen, but it narrows to a
 reading column while a diff is open so both panes get the editor's share of the
-width. `▸` in the patch header says the patch has the keys; a heavy rule on the
+width. A blue block in a pane's strip says that pane has the keys; a heavy rule on the
 divider says the list does.
 
 The row the cursor is on is marked the same way everywhere — a blue bar in the
-margin (`▌`), the line numbers brightened, and a faint wash on patch rows that
-carry no red or green of their own, so it stays findable on top of the diff
-colours. In the lists the selected row is also washed to the pane edge.
+margin (`▌`), the line numbers filled with the same blue, and a faint wash on
+patch rows that carry no red or green of their own. On a changed row the wash
+already owns the background, so the gutter becomes the loud part instead: the
+numbers sit in a solid block that survives any red or green behind it. In the lists the selected row is also washed to the pane edge.
 
 `z` zooms the pane you are in: the patch (or the commit inspector, or a stash
 peek) takes the whole body and the pane beside it folds away. `z` again brings

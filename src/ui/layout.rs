@@ -137,7 +137,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     symbols::border::PLAIN
                 })
                 .border_style(if list_owns_keys {
-                    app.theme.selected
+                    app.theme.title
                 } else {
                     app.theme.dim
                 });
@@ -485,6 +485,18 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
         ));
     }
 
+    if app.filtering_list() {
+        let hits = app
+            .rows
+            .iter()
+            .filter(|row| matches!(row, crate::app::Row::Entry { .. }))
+            .count();
+        spans.push(Span::styled(
+            format!("  /{}  {hits}/{}", app.filter, app.snapshot.entries.len()),
+            theme.modified,
+        ));
+    }
+
     if !app.marked.is_empty() {
         spans.push(Span::styled(
             format!("  {} marked", app.marked.len()),
@@ -526,6 +538,17 @@ fn footer_line(app: &App) -> Line<'static> {
         };
         return Line::from(Span::styled(
             text,
+            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        ));
+    }
+
+    // The filter box is live: what is typed is what the list is narrowed to.
+    if app.filtering {
+        return Line::from(Span::styled(
+            format!(
+                "/{}_   enter keep   esc clear   (words must all match)",
+                app.filter
+            ),
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
         ));
     }
@@ -628,7 +651,7 @@ fn footer_line(app: &App) -> Line<'static> {
         }
         Focus::Worktree if app.rows.is_empty() => "q quit  r refresh  c commit (nothing staged)",
         Focus::Worktree => {
-            "q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  f1 help"
+            "q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f1 help"
         }
         Focus::Inspector => "tab list  z zoom  q close  j/k file  w vs worktree  | layout  / find",
     };

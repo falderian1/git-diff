@@ -266,8 +266,10 @@ fn the_cursor_bar_follows_the_keys() {
         // first patch row and then scan the whole column.
         let row = cells.find("let total =");
         let margin = cells.pane_start(row);
+        // The pane strip opens with the same glyph, so it is not a cursor bar.
+        let strip = cells.find("(Working Tree)");
         (0..cells.rows.len())
-            .filter(|y| cells.rows[*y][margin].0 == '▌')
+            .filter(|y| *y != strip && cells.rows[*y][margin].0 == '▌')
             .collect()
     };
 
@@ -279,6 +281,36 @@ fn the_cursor_bar_follows_the_keys() {
         next[0],
         first[0] + 1,
         "`j` moves the bar down one row: {first:?} → {next:?}"
+    );
+}
+
+#[test]
+fn the_cursor_gutter_stays_visible_on_a_washed_row() {
+    let temp = fixture();
+    let root = temp.path().join("repo");
+    // `j` puts the cursor on the changed line, whose text carries the red wash.
+    let cells = Cells::render_with(&root, DiffLayout::Inline, Some("l,j"));
+    let row = cells.find("let total = 1;");
+    let margin = cells.pane_start(row);
+    let number = cells.rows[row][margin + 1];
+    let neighbour = cells.rows[row + 1][margin + 1];
+    let theme = Theme::new(ColorDepth::TrueColor);
+
+    assert_eq!(
+        number.2,
+        theme.cursor_gutter.bg.expect("the accent background"),
+        "the cursor line's gutter is filled, not just brightened: {:?}",
+        number
+    );
+    assert_ne!(
+        number.2, neighbour.2,
+        "and it differs from the rows above and below"
+    );
+    // The row keeps its wash: the gutter is a block, the text is still red.
+    assert_eq!(
+        cells.rows[row][margin + 4].2,
+        theme.del_bg.bg.expect("removed row wash"),
+        "the wash survives"
     );
 }
 

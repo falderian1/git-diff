@@ -318,18 +318,27 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     };
     draw_inspector_header(frame, inspector, &theme, header_area, true);
-    draw_inspector_side(frame, inspector, &theme, columns[0]);
-    // A heavy rule while the file column owns the keys, a light one otherwise.
-    frame.render_widget(
+    // In this place the commit list is `Worktree` focus and the inspector is
+    // `Inspector`: the file column belongs to the first.
+    let on_files = app.focus == crate::app::Focus::Worktree;
+    draw_inspector_side(frame, inspector, &theme, columns[0], on_files);
+    // The divider only speaks for the file column: heavy and accented while it
+    // owns the keys, plain otherwise. The patch says the same thing with the bar
+    // in its own header.
+    let divider = if on_files {
         ratatui::widgets::Block::new()
             .borders(ratatui::widgets::Borders::LEFT)
             .border_set(symbols::border::Set {
                 vertical_left: "┃",
                 ..symbols::border::PLAIN
             })
-            .border_style(theme.selected),
-        columns[1],
-    );
+            .border_style(theme.title)
+    } else {
+        ratatui::widgets::Block::new()
+            .borders(ratatui::widgets::Borders::LEFT)
+            .border_style(theme.dim)
+    };
+    frame.render_widget(divider, columns[1]);
     diffpane::draw_patch(
         frame,
         inspector.patch.as_mut(),
@@ -372,7 +381,27 @@ fn draw_inspector_header(
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
-fn draw_inspector_side(frame: &mut Frame, inspector: &Inspector, theme: &Theme, area: Rect) {
+fn draw_inspector_side(
+    frame: &mut Frame,
+    inspector: &Inspector,
+    theme: &Theme,
+    area: Rect,
+    focused: bool,
+) {
+    let [strip, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    let mut title = vec![Span::styled(if focused { "▌ " } else { "  " }, theme.title)];
+    title.push(Span::styled(
+        "files",
+        if focused { theme.title } else { theme.dim },
+    ));
+    if let Some(detail) = &inspector.detail {
+        title.push(Span::styled(
+            format!("  {} changed", detail.files.len()),
+            theme.dim,
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(title)), strip);
+
     let mut lines: Vec<Line<'static>> = Vec::new();
     let Some(detail) = &inspector.detail else {
         let message = inspector

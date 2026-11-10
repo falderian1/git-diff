@@ -33,9 +33,14 @@ A patch that only adds or only removes lines (a new file, a deleted file) is
 shown as one full-width column, the way VS Code shows a file that did not exist
 before as a single editor rather than a diff against nothing.
 .PP
-The row under the cursor is marked with a bar in the margin, bright line
-numbers and, on patch rows that carry no diff tint, a faint wash, so it can be
-found on top of the red and green.
+The row under the cursor is marked with a bar in the margin, line numbers on a
+filled accent background, and, on patch rows that carry no diff tint, a faint
+wash; on a changed row the filled gutter is what stays visible over the red and
+green.
+.PP
+Each file row ends with its line counts (\(en+lN \(enmN) from
+.BR "git diff --numstat" ,
+and a directory or section row sums what is inside it.
 .PP
 Syntax colours come from syntect's parsers mapped onto VS Code's Dark+ palette;
 \fB--no-syntax\fP turns them off.
@@ -74,6 +79,8 @@ Comma separated: single characters plus
 .BR comma ,
 .BR slash ,
 .BR question ,
+.BR bracketleft ,
+.BR bracketright ,
 .B F1
 to
 .BR F12 ,
@@ -123,8 +130,9 @@ at once and is written at once to
 .IR $XDG_CONFIG_HOME/git-diff/config.toml
 (or
 .IR ~/.config/git-diff/config.toml ),
-so it survives a restart. The pane that owns the keys is marked with a triangle
-in its header, or a heavy rule on the divider while the list has the keys. The
+so it survives a restart. Each pane opens with a one-line strip, and the strip
+of the pane that owns the keys carries a blue block and a bright title while the
+others stay dim; the divider is heavy while the list has the keys. The
 file is TOML with five keys:
 .BR layout ,
 .BR diff_layout ,
@@ -138,6 +146,34 @@ start.
 .BR \-h ", " \-\-help ", " \-V ", " \-\-version
 The usual.
 .SH KEYS
+.B Ctrl+j
+and
+.B Ctrl+k
+(or
+.B Ctrl+l
+and
+.BR Ctrl+h )
+move to the next or previous change block in the patch, and
+.B ]s
+and
+.B [s
+to the next or previous section in the file list. In a long file this is the
+difference between reaching an edit and scrolling to it. The block is put at the
+top of the pane with two lines of context above it, so the place is obvious
+rather than barely visible at the bottom edge.
+.B ]h
+and
+.B ]s
+do the same in helix style: the bracket opens a motion, and a lone bracket does
+nothing.
+.PP
+On terminals that speak the kitty keyboard protocol the four Control keys arrive
+as themselves; elsewhere
+.B Ctrl+j
+is indistinguishable from Enter and
+.B Ctrl+h
+from Backspace, and both spellings are accepted.
+.PP
 .B z
 zooms the pane you are in: the patch, the commit inspector or a stash peek takes
 the whole body and the pane beside it folds away; a second

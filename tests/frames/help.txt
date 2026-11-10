@@ -5,7 +5,11 @@
                       │   gg / ge   first / last  (G works too)                                  │
                       │   z         zoom this pane; z again to go back                           │
                       │   Ctrl+F/B  a page down / up                                             │
+                      │   Ctrl+j/k  next / previous section                                      │
+                      │   ]s / [s   the same, helix style                                        │
                       │   Tab       keys to the patch                                            │
+                      │   /         filter the list by path  (every word must match)             │
+                      │   Esc       clear the filter                                             │
                       │   Space     stage or unstage                                             │
                       │   x         discard                                                      │
                       │   m         mark  (Shift+J/K extends)                                    │
@@ -25,10 +29,6 @@
                       │   q         quit (waits for a running write)                             │
                       │   Ctrl+C    quit now                                                     │
                       │   Esc       back one level                                               │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
                       │                                                                          │
                       │                                                                          │
                       │                                                                          │

@@ -5,7 +5,7 @@
 //! print.
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
@@ -92,11 +92,18 @@ pub fn body_height(diff: Option<&DiffState>, area: Rect) -> usize {
 }
 
 fn draw_placeholder(frame: &mut Frame, theme: &Theme, area: Rect, hint: &str) {
+    // The strip keeps the pane's shape when nothing is open: the layout should
+    // not move the moment a file is selected.
+    let [strip, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled("  patch", theme.dim))),
+        strip,
+    );
     let hint = Paragraph::new(vec![
         Line::from(""),
         Line::from(Span::styled(format!("  {hint}"), theme.dim)),
     ]);
-    frame.render_widget(hint, area);
+    frame.render_widget(hint, body);
 }
 
 fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, focused: bool) {
@@ -126,15 +133,16 @@ fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, f
     }
     right.push_str(diff.model.layout.label());
 
-    // Which pane owns the keys, in one glyph: the same idea as lazygit's
-    // highlighted panel, without drawing a box around a full-width pane.
-    let mut spans = vec![Span::styled(
-        if focused { "▸ " } else { "  " },
-        theme.selected,
-    )];
+    // The pane that owns the keys gets an accent bar and a bright breadcrumb;
+    // everything else about it stays the same, so the header does not jump.
+    let mut spans = vec![Span::styled(if focused { "▌ " } else { "  " }, theme.title)];
     spans.push(Span::styled(
         format!("{crumbs} "),
-        theme.path.add_modifier(Modifier::BOLD),
+        if focused {
+            theme.title
+        } else {
+            theme.dim.add_modifier(Modifier::BOLD)
+        },
     ));
     spans.push(Span::styled(format!("{side} "), theme.dim));
     if diff.visual.is_some() {
@@ -340,7 +348,11 @@ fn pane(
         LineKind::Del => (theme.del_bg, '-'),
         _ => (Style::default(), ' '),
     };
-    let numbers_style = if selected { theme.cursor } else { theme.gutter };
+    let numbers_style = if selected {
+        theme.cursor_gutter
+    } else {
+        theme.gutter
+    };
     // A row that carries no diff wash gets a faint one of its own so the line
     // reads as a block; a washed row keeps its red or green and is picked out by
     // the bar and the bright numbers instead.

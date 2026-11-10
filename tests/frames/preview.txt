@@ -1,18 +1,16 @@
 repo  main
 1 changes  2 history  3 branches  4 stash  5 merge   3 staged  1 changes  0 conflicts  1 untracked
- ▎ Staged (3)           ┃   README.md (Index)                                                                  +1 split
-  M Cargo.toml          ┃ ▌1  one                                      │▌1  one
-▌  M README.md          ┃                                               │ 2+ two                                      ▌
-  R src/core.rs  <- src/┃
+▌ files                 ┃   README.md (Index)                                                                  +1 split
+ ▎ Staged (3)       +2  ┃ ▌1  one                                      │▌1  one
+  M Cargo.toml      +1  ┃                                               │ 2+ two                                      ▌
+▌  M README.md       +1 ┃
+  R src/core.rs  <- sr… ┃
                         ┃
- ▎ Changes (1)          ┃
-  M Cargo.toml          ┃
+ ▎ Changes (1)   +1 -1  ┃
+  M Cargo.toml   +1 -1  ┃
                         ┃
- ▎ Untracked (1)        ┃
-  ? notes.txt           ┃
-                        ┃
-                        ┃
-                        ┃
+ ▎ Untracked (1)    +1  ┃
+  ? notes.txt       +1  ┃
                         ┃
                         ┃
                         ┃
@@ -37,4 +35,6 @@ repo  main
                         ┃
                         ┃
                         ┃
-README.md   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  f1 help
+                        ┃
+                        ┃
+README.md   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f1 help

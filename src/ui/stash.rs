@@ -185,10 +185,20 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
     ])
     .areas(area);
 
-    let mut lines = vec![Line::from(Span::styled(
-        format!(" {}", peek.reference),
-        theme.group.add_modifier(Modifier::BOLD),
-    ))];
+    let on_files = app.focus == crate::app::Focus::Worktree;
+    let mut title = vec![Span::styled(
+        if on_files { "▌ " } else { "  " },
+        theme.title,
+    )];
+    title.push(Span::styled(
+        peek.reference.clone(),
+        if on_files {
+            theme.title
+        } else {
+            theme.group.add_modifier(Modifier::BOLD)
+        },
+    ));
+    let mut lines = vec![Line::from(title)];
     if let Some(error) = &peek.error {
         lines.push(Line::from(Span::styled(
             format!("  {error}"),
@@ -228,17 +238,26 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let divider = ratatui::widgets::Block::new()
         .borders(ratatui::widgets::Borders::LEFT)
-        .border_style(theme.dim);
+        .border_set(if on_files {
+            ratatui::symbols::border::Set {
+                vertical_left: "┃",
+                ..ratatui::symbols::border::PLAIN
+            }
+        } else {
+            ratatui::symbols::border::PLAIN
+        })
+        .border_style(if on_files { theme.title } else { theme.dim });
     frame.render_widget(divider, divider_area);
 
     let theme_owned = app.theme;
+    let on_patch = app.focus == crate::app::Focus::Diff;
     diffpane::draw_patch(
         frame,
         peek_mut(app),
         &theme_owned,
         patch,
         "  this stash has no textual changes",
-        false,
+        on_patch,
     );
 }
 

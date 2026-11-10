@@ -90,7 +90,14 @@ pub struct Theme {
     /// faint wash on rows that carry no diff tint of their own.
     pub cursor_bar: Style,
     pub cursor: Style,
+    /// The gutter of the cursor line, filled: on a red or green row the only
+    /// thing that still reads at a glance is a solid block, so the numbers get
+    /// the accent as a background instead of just a brighter foreground.
+    pub cursor_gutter: Style,
     pub cursor_row: Style,
+    /// The title strip of the pane that owns the keys: the same accent the
+    /// cursor bar uses, so "where am I" has one colour everywhere.
+    pub title: Style,
     /// An opaque panel background, so a popup hides what is behind it instead
     /// of letting the list below show through the gaps.
     pub panel: Style,
@@ -269,6 +276,29 @@ impl Theme {
                     Color::White,
                 ))
                 .add_modifier(Modifier::BOLD),
+            title: Style::default()
+                .fg(pick(
+                    Color::Rgb(0x37, 0x94, 0xff),
+                    Color::Indexed(75),
+                    Color::Gray,
+                ))
+                .add_modifier(Modifier::BOLD),
+            cursor_gutter: match depth {
+                ColorDepth::TrueColor => Style::default()
+                    .fg(Color::Rgb(0x10, 0x14, 0x18))
+                    .bg(Color::Rgb(0x37, 0x94, 0xff))
+                    .add_modifier(Modifier::BOLD),
+                ColorDepth::Ansi256 => Style::default()
+                    .fg(Color::Indexed(232))
+                    .bg(Color::Indexed(75))
+                    .add_modifier(Modifier::BOLD),
+                // Two colours are not enough for a filled chip that stays
+                // readable, so the sixteen-colour and mono terminals invert the
+                // cell instead.
+                ColorDepth::Ansi16 | ColorDepth::Mono => {
+                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                }
+            },
             cursor_row: match depth {
                 ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0x2a, 0x2d, 0x2e)),
                 ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(237)),

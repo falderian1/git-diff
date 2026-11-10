@@ -80,6 +80,9 @@ pub fn key_from_token(token: &str) -> Option<KeyEvent> {
         "comma" => KeyCode::Char(','),
         "slash" => KeyCode::Char('/'),
         "question" => KeyCode::Char('?'),
+        // `--keys` splits on commas, so the bracket motions need names.
+        "bracketleft" => KeyCode::Char('['),
+        "bracketright" => KeyCode::Char(']'),
         other => {
             let mut chars = other.chars();
             match (chars.next(), chars.next()) {
