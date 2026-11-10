@@ -288,7 +288,7 @@ impl History {
             .inspector
             .as_ref()
             .and_then(|inspector| inspector.patch.as_ref().map(|patch| patch.model.layout))
-            .unwrap_or(DiffLayout::Stacked);
+            .unwrap_or(DiffLayout::Inline);
         let Some(inspector) = self.inspector.as_mut() else {
             return;
         };

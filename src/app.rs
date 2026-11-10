@@ -22,11 +22,11 @@ use crate::syntax::{self, PatchStyles};
 use crate::term::theme::{self, Theme};
 use crate::ui::commit::Composer;
 
-/// Context lines around a hunk. The aligned view asks git for the whole file
-/// instead of reading the file itself: one source of truth for content,
-/// renames and normalisation.
-const CONTEXT: u32 = 3;
-const ALIGNED_CONTEXT: u32 = 100_000;
+/// Context lines around a hunk. The diff pane shows the whole file, like the VS
+/// Code diff editor does, so it asks git for a context large enough to include
+/// everything. Reading the file itself instead would give a second source of
+/// truth for content, renames and line-ending normalisation.
+const FULL_CONTEXT: u32 = 100_000;
 
 /// Which pane receives keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,7 +215,7 @@ pub struct DiffState {
     /// Cursor row inside `model`.
     pub row: usize,
     /// First visible row. Shared by split and aligned because they are one
-    /// model; stacked has different rows but the same invariant.
+    /// model; inline has different rows but the same invariant.
     pub offset: usize,
     /// First visible column (characters, not bytes).
     pub pan: usize,
@@ -300,7 +300,9 @@ impl DiffState {
             .filter_map(|side| side.no)
             .max()
             .unwrap_or(1);
-        widest.to_string().len().max(3)
+        // VS Code sizes the column to the file, not to a fixed minimum: a
+        // four-line file gets one digit, a 12 000-line file gets five.
+        widest.to_string().len().max(1)
     }
 
     /// Move the cursor, clamped to the model. Headers are jumpable here: `n`
@@ -603,11 +605,7 @@ impl App {
     }
 
     pub fn load_diff(&mut self, path: String, staged: bool) {
-        let context = match self.diff_layout {
-            DiffLayout::Aligned => ALIGNED_CONTEXT,
-            _ => CONTEXT,
-        };
-        match self.repo.diff(&path, staged, context) {
+        match self.repo.diff(&path, staged, FULL_CONTEXT) {
             Ok(patch) => {
                 let untracked = self
                     .snapshot
@@ -648,11 +646,7 @@ impl App {
         else {
             return;
         };
-        let context = match self.diff_layout {
-            DiffLayout::Aligned => ALIGNED_CONTEXT,
-            _ => CONTEXT,
-        };
-        if let Ok(patch) = self.repo.diff(&path, staged, context) {
+        if let Ok(patch) = self.repo.diff(&path, staged, FULL_CONTEXT) {
             let mut state = DiffState::new(path, staged, patch, self.diff_layout);
             if self.no_syntax {
                 state.styles = syntax::PatchStyles::default();
@@ -1354,7 +1348,6 @@ impl App {
     fn hunk_at_cursor(&self) -> Option<usize> {
         let diff = self.diff.as_ref()?;
         match diff.model.rows.get(diff.row)? {
-            DiffRow::Header { index, .. } => Some(*index),
             DiffRow::Line { left, right } => {
                 left.as_ref().or(right.as_ref()).map(|side| side.source.0)
             }

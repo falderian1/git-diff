@@ -14,8 +14,15 @@ use crate::ui::{commit, diff, history, worktree};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal.
-fn sidebar_width(width: u16) -> u16 {
-    (width / 3).clamp(20, 40).min(width.saturating_sub(24))
+fn sidebar_width(width: u16, diff_open: bool) -> u16 {
+    // The list always stays on screen — it is how you pick the next file — but
+    // a side-by-side patch needs columns, so it narrows to a reading column
+    // while a diff is open.
+    if diff_open {
+        (width / 6).clamp(24, 30).min(width.saturating_sub(48))
+    } else {
+        (width / 3).clamp(20, 40).min(width.saturating_sub(24))
+    }
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -78,7 +85,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let body = chunks[1];
     match app.place {
         Place::Changes => {
-            let width = sidebar_width(body.width);
+            let width = sidebar_width(body.width, app.diff.is_some());
             let panes = Layout::horizontal([
                 Constraint::Length(width),
                 Constraint::Length(1),

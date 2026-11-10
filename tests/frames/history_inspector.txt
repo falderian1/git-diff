@@ -1,10 +1,10 @@
 repo  main
 1 changes  2 history   3 commits
  90ddd3e  fix off-by-one  git-diff tests  2021-03-01 00:00
-commit 90ddd3e8a436907bd67d2d2a3e0edf31f│ src/lib.rs  src/lib.rs  1/1  ·  introduced by 90ddd3e  stacked  +1  -1
-Author: git-diff tests <tests@localhost>│ @@ -1,1 +1,1 @@
-Date:   2021-03-01 00:00  5y ago        │  1 - pub fn one() {}
-Refs:   HEAD -> main                    │  1 + pub fn one() -> u8 { 1 }
+commit 90ddd3e8a436907bd67d2d2a3e0edf31f│ src › lib.rs src/lib.rs  1/1  ·  introduced by 90ddd3e           +1 -1 inline
+Author: git-diff tests <tests@localhost>│ 1- pub fn one() {}                                                          ▌
+Date:   2021-03-01 00:00  5y ago        │ 1+ pub fn one() -> u8 { 1 }                                                 ▌
+Refs:   HEAD -> main                    │
                                         │
                                         │
                                         │

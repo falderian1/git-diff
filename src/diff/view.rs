@@ -1,13 +1,16 @@
 //! Layout model: hunks → rows to draw.
 //!
-//! One model serves all three views, because they differ only in which side of
-//! a row is shown:
+//! The model mirrors the VS Code diff editor: the whole file is present, and the
+//! two views differ only in how a row is arranged.
 //!
-//! * **stacked** — unified: every line once, in patch order.
-//! * **split** — hunk rows only, deleted lines paired against added ones with
-//!   fillers where one side is longer.
-//! * **aligned** — the same as split, but the patch was fetched with a huge
-//!   context, so unchanged runs appear too.
+//! * **inline** — one column in file order, the way VS Code's default diff shows
+//!   deleted and added lines one under the other.
+//! * **split** — two columns, deleted lines paired against added ones, with
+//!   filler rows where one side is longer.
+//!
+//! Neither view draws `@@` headers: VS Code does not, and with the full file in
+//! hand the changed rows themselves are the landmarks (`n`/`p` jump between
+//! them).
 //!
 //! Paired rows carry intra-line emphasis, computed once here so both views draw
 //! exactly the same thing.
@@ -28,34 +31,33 @@ type LineEmphasis = Option<(Vec<Range<usize>>, Vec<Range<usize>>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layout {
+    /// Two columns, side by side — what VS Code opens by default and what this
+    /// pane is a copy of.
     #[default]
-    Stacked,
     Split,
-    Aligned,
+    /// One column, for terminals too narrow to show two.
+    Inline,
 }
 
 impl Layout {
-    pub const ALL: [Layout; 3] = [Layout::Stacked, Layout::Split, Layout::Aligned];
+    pub const ALL: [Layout; 2] = [Layout::Inline, Layout::Split];
 
     pub fn next(self) -> Layout {
         match self {
-            Layout::Stacked => Layout::Split,
-            Layout::Split => Layout::Aligned,
-            Layout::Aligned => Layout::Stacked,
+            Layout::Inline => Layout::Split,
+            Layout::Split => Layout::Inline,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Layout::Stacked => "stacked",
+            Layout::Inline => "inline",
             Layout::Split => "split",
-            Layout::Aligned => "aligned",
         }
     }
 
-    /// Split and aligned share one scroll offset and one horizontal pan.
     pub fn two_columns(self) -> bool {
-        !matches!(self, Layout::Stacked)
+        matches!(self, Layout::Split)
     }
 }
 
@@ -84,9 +86,7 @@ impl Side {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Row {
-    /// A hunk header, drawn as a reversed band. `index` is the hunk number.
-    Header { index: usize, text: String },
-    /// One visual line. `left` is the old side, `right` the new one; stacked
+    /// One visual line. `left` is the old side, `right` the new one; inline
     /// rows only ever fill `left` (or `right` for pure additions).
     Line {
         left: Option<Side>,
@@ -97,7 +97,7 @@ pub enum Row {
 }
 
 impl Row {
-    /// The line a cursor on this row refers to (left first: stacked and delete
+    /// The line a cursor on this row refers to (left first: inline and delete
     /// rows live there, additions live on the right).
     pub fn side(&self) -> Option<&Side> {
         match self {
@@ -116,7 +116,7 @@ pub struct Model {
     /// Which view this model was built for; the panel header names it.
     pub layout: Layout,
     pub rows: Vec<Row>,
-    /// Row indexes of hunk headers, for `n`/`p`.
+    /// First row of every changed block, for `n`/`p`.
     pub hunks: Vec<usize>,
     /// Whether intra-line emphasis was computed. False once a hunk is bigger
     /// than `MAX_EMPHASIS_PAIRS`; the header says so rather than silently
@@ -170,7 +170,6 @@ impl Model {
                 .into_iter()
                 .flatten()
                 .any(|side| side.text.contains(needle)),
-            Row::Header { text, .. } => text.contains(needle),
             Row::Note(text) => text.contains(needle),
         };
 
@@ -204,14 +203,8 @@ pub fn build(patch: &FilePatch, layout: Layout) -> Model {
 
     let mut emphasized = true;
     for (hunk_index, hunk) in patch.hunks.iter().enumerate() {
-        model.hunks.push(model.rows.len());
-        model.rows.push(Row::Header {
-            index: hunk_index,
-            text: hunk.header(),
-        });
-
         // Emphasis is computed per (deleted, added) pair; keyed by line index so
-        // the stacked view can look it up while walking in patch order.
+        // the inline view can look it up while walking in patch order.
         let mut emphasis: Vec<LineEmphasis> = vec![None; hunk.lines.len()];
         let pairs = pair_runs(&hunk.lines);
         if pairs.len() <= MAX_EMPHASIS_PAIRS {
@@ -226,7 +219,7 @@ pub fn build(patch: &FilePatch, layout: Layout) -> Model {
         }
 
         match layout {
-            Layout::Stacked => {
+            Layout::Inline => {
                 for (line_index, line) in hunk.lines.iter().enumerate() {
                     if line.kind == LineKind::NoNewline {
                         continue;
@@ -245,16 +238,42 @@ pub fn build(patch: &FilePatch, layout: Layout) -> Model {
                     });
                 }
             }
-            Layout::Split | Layout::Aligned => {
+            Layout::Split => {
                 build_split_rows(hunk_index, &hunk.lines, &pairs, &mut model);
             }
         }
     }
 
-    if layout == Layout::Stacked {
+    if layout == Layout::Inline {
         model.emphasized = emphasized;
     }
+    model.hunks = change_blocks(&model.rows);
     model
+}
+
+/// Whether a row shows changed content, from either side.
+fn changed(row: &Row) -> bool {
+    match row {
+        Row::Line { left, right } => [left, right]
+            .into_iter()
+            .flatten()
+            .any(|side| matches!(side.kind, LineKind::Del | LineKind::Add)),
+        Row::Note(_) => false,
+    }
+}
+
+/// First row of every run of changed rows — what `n`/`p` jump between.
+fn change_blocks(rows: &[Row]) -> Vec<usize> {
+    let mut blocks = Vec::new();
+    let mut previous = false;
+    for (index, row) in rows.iter().enumerate() {
+        let now = changed(row);
+        if now && !previous {
+            blocks.push(index);
+        }
+        previous = now;
+    }
+    blocks
 }
 
 /// Indexes of `(deleted, added)` line pairs inside one hunk.
@@ -293,7 +312,7 @@ fn pair_runs(lines: &[Line]) -> Vec<(usize, usize)> {
 fn build_split_rows(hunk: usize, lines: &[Line], pairs: &[(usize, usize)], model: &mut Model) {
     let mut emphasis: Vec<LineEmphasis> = vec![None; lines.len()];
     let emphasize = pairs.len() <= MAX_EMPHASIS_PAIRS;
-    model.emphasized = emphasize;
+    model.emphasized &= emphasize;
     if emphasize {
         for (del, add) in pairs {
             let (old_regions, new_regions) = word::emphasis(&lines[*del].text, &lines[*add].text);
@@ -386,20 +405,20 @@ diff --git a/y.rs b/y.rs
     }
 
     #[test]
-    fn stacked_shows_every_line_once() {
-        let model = model(Layout::Stacked);
+    fn inline_shows_every_line_once() {
+        let model = model(Layout::Inline);
         let lines: Vec<&Side> = model.rows.iter().filter_map(Row::side).collect();
         assert_eq!(lines.len(), 4);
-        assert_eq!(model.hunks, vec![0]);
+        assert_eq!(model.hunks, vec![1]);
         assert_eq!(lines[1].kind, LineKind::Del);
         assert_eq!(lines[2].kind, LineKind::Add);
     }
 
     #[test]
-    fn stacked_emphasis_lands_on_the_right_side() {
-        let model = model(Layout::Stacked);
-        let del = model.rows[2].side().expect("del row");
-        let add = model.rows[3].side().expect("add row");
+    fn inline_emphasis_lands_on_the_right_side() {
+        let model = model(Layout::Inline);
+        let del = model.rows[1].side().expect("del row");
+        let add = model.rows[2].side().expect("add row");
         assert_eq!(&del.text[del.emphasis[0].clone()], "value");
         assert_eq!(&add.text[add.emphasis[0].clone()], "another");
     }
@@ -442,17 +461,20 @@ diff --git a/y.rs b/y.rs
     }
 
     #[test]
-    fn hunk_navigation_wraps() {
-        let model = model(Layout::Stacked);
-        assert_eq!(model.next_hunk(0), Some(0));
-        assert_eq!(model.previous_hunk(0), Some(0));
+    fn change_block_navigation_wraps() {
+        let model = model(Layout::Inline);
+        // context, -value, +another, context
+        assert_eq!(model.hunks, vec![1]);
+        assert_eq!(model.next_hunk(0), Some(1));
+        assert_eq!(model.previous_hunk(3), Some(1));
+        assert_eq!(model.previous_hunk(1), Some(1));
     }
 
     #[test]
-    fn search_wraps_and_skips_headers() {
-        let model = model(Layout::Stacked);
+    fn search_wraps_over_changed_and_unchanged_rows() {
+        let model = model(Layout::Inline);
         let hit = model.find("another", 0).expect("should find");
-        assert!(hit > 0);
+        assert_eq!(model.rows[hit].kind(), Some(LineKind::Add));
         assert_eq!(model.find("no-such-token", 0), None);
     }
 
@@ -462,26 +484,35 @@ diff --git a/y.rs b/y.rs
             "diff --git a/a.png b/a.png\nindex 1..2 100644\nBinary files a/a.png and b/a.png differ\n",
         )
         .unwrap();
-        let model = build(&patch[0], Layout::Stacked);
+        let model = build(&patch[0], Layout::Inline);
         assert!(matches!(model.rows[0], Row::Note(_)));
     }
 
     #[test]
-    fn hunk_headers_are_recorded_for_navigation() {
+    fn two_separate_changes_are_two_blocks() {
         let patch = "\
 diff --git a/x b/x
 --- a/x
 +++ b/x
-@@ -1 +1 @@
+@@ -1,2 +1,2 @@
 -a
 +b
-@@ -10 +10 @@
+ keep
+@@ -10,2 +10,2 @@
 -c
 +d
 ";
         let files = unified::parse(patch).unwrap();
-        let model = build(&files[0], Layout::Stacked);
-        assert_eq!(model.hunks.len(), 2);
-        assert_eq!(model.next_hunk(0), Some(model.hunks[1]));
+        let model = build(&files[0], Layout::Inline);
+        // del, add, context, del, add — two blocks, five rows.
+        assert_eq!(model.hunks, vec![0, 3]);
+        assert_eq!(model.next_hunk(0), Some(3));
+        assert_eq!(model.rows[model.hunks[0]].kind(), Some(LineKind::Del));
+    }
+
+    #[test]
+    fn split_blocks_count_paired_rows_once() {
+        let model = model(Layout::Split);
+        assert_eq!(model.hunks, vec![1]);
     }
 }

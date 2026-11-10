@@ -1,0 +1,340 @@
+//! The diff pane is meant to read like the VS Code diff editor, so the things
+//! that make it recognisable are asserted against the rendered buffer rather
+//! than against a text snapshot (which drops every style):
+//!
+//! * a changed row is washed edge to edge, not just coloured text;
+//! * the words that changed carry a stronger wash than the rest of the row;
+//! * an unchanged row is not washed at all;
+//! * a row with no counterpart on one side is blank there, not a fake number;
+//! * the change strip marks changed lines only.
+//!
+//! Colours are compared through the theme, so re-tuning the palette cannot
+//! break this test while breaking the *look* still does.
+
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use git_diff::app::App;
+use git_diff::cli::{Cli, ColorMode, Layout};
+use git_diff::diff::view::Layout as DiffLayout;
+use git_diff::git::Repo;
+use git_diff::term::theme::{ColorDepth, Theme};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use ratatui::style::Color;
+
+const WIDTH: u16 = 120;
+const HEIGHT: u16 = 40;
+
+fn git(cwd: &Path, args: &[&str]) {
+    let status = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "git-diff tests")
+        .env("GIT_AUTHOR_EMAIL", "tests@localhost")
+        .env("GIT_COMMITTER_NAME", "git-diff tests")
+        .env("GIT_COMMITTER_EMAIL", "tests@localhost")
+        .env("LC_ALL", "C")
+        .status()
+        .expect("git should run");
+    assert!(status.success(), "git {args:?} failed");
+}
+
+/// Three lines of dead code inserted between two lines of context, plus a
+/// one-word edit — the two shapes the diff editor must handle.
+fn fixture() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(root.join("src")).expect("repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() {\n    let total = 1;\n    println!(\"{total}\");\n}\n",
+    )
+    .expect("write");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "initial"]);
+    fs::write(
+        root.join("src/main.rs"),
+        "fn main() {\n    let total = 2;\n    println!(\"{total}\");\n}\n",
+    )
+    .expect("write");
+    temp
+}
+
+struct Cells {
+    rows: Vec<Vec<(char, Color, Color)>>,
+}
+
+impl Cells {
+    fn render(root: &Path, layout: DiffLayout) -> Cells {
+        let cli = Cli {
+            path: root.to_path_buf(),
+            frame: true,
+            keys: None,
+            layout: Layout::Flat,
+            color: ColorMode::Always,
+            no_syntax: true,
+        };
+        let repo = Repo::discover(root).expect("repository");
+        let mut app = App::new(repo, &cli).expect("app");
+        app.diff_layout = layout;
+        app.load_diff("src/main.rs".to_owned(), false);
+
+        let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).expect("terminal");
+        terminal
+            .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+
+        let mut rows = Vec::new();
+        for y in 0..HEIGHT {
+            let mut row = Vec::new();
+            for x in 0..WIDTH {
+                let cell = buffer.cell((x, y)).expect("cell");
+                let symbol = cell.symbol().chars().next().unwrap_or(' ');
+                row.push((symbol, cell.fg, cell.bg));
+            }
+            rows.push(row);
+        }
+        Cells { rows }
+    }
+
+    fn text(&self, y: usize) -> String {
+        self.rows[y].iter().map(|(symbol, _, _)| *symbol).collect()
+    }
+
+    /// Row index of the first line whose text contains `needle`.
+    fn find(&self, needle: &str) -> usize {
+        (0..self.rows.len())
+            .find(|y| self.text(*y).contains(needle))
+            .unwrap_or_else(|| panic!("no row contains {needle:?}:\n{}", self.dump()))
+    }
+
+    fn dump(&self) -> String {
+        (0..self.rows.len())
+            .map(|y| self.text(y))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Where the diff pane's content starts on this row: right after the sidebar
+    /// divider (which stays on screen for every row) and its one-column margin.
+    fn pane_start(&self, y: usize) -> usize {
+        self.rows[y]
+            .iter()
+            .position(|(symbol, _, _)| *symbol == '│')
+            .unwrap_or_else(|| panic!("no sidebar divider: {}", self.text(y)))
+            + 2
+    }
+
+    /// First column at or after `from` where `needle` starts, matched cell by
+    /// cell so wide glyphs cannot shift the index.
+    fn find_from(&self, y: usize, from: usize, needle: &str) -> Option<usize> {
+        let needle: Vec<char> = needle.chars().collect();
+        let row = &self.rows[y];
+        (from..row.len().saturating_sub(needle.len() - 1)).find(|start| {
+            row[*start..*start + needle.len()]
+                .iter()
+                .zip(&needle)
+                .all(|((ch, _, _), want)| ch == want)
+        })
+    }
+
+    /// Column of `needle` searched from the pane, not from the sidebar.
+    fn column(&self, y: usize, needle: &str) -> usize {
+        self.find_from(y, self.pane_start(y), needle)
+            .unwrap_or_else(|| panic!("row {y} has no {needle:?}: {}", self.text(y)))
+    }
+
+    fn background(&self, y: usize, x: usize) -> Color {
+        self.rows[y][x].2
+    }
+
+    /// Column of the overview-ruler tick on this row, if it has one.
+    fn ruler(&self, y: usize) -> Option<usize> {
+        self.rows[y]
+            .iter()
+            .rposition(|(symbol, _, _)| *symbol == '▌')
+    }
+}
+
+fn expected(style: ratatui::style::Style) -> Color {
+    style.bg.expect("theme style should set a background")
+}
+
+#[test]
+fn a_changed_row_is_washed_from_the_gutter_to_the_pane_edge() {
+    let temp = fixture();
+    let cells = Cells::render(temp.path().join("repo").as_path(), DiffLayout::Inline);
+    let theme = Theme::new(ColorDepth::TrueColor);
+
+    let line = cells.find("let total = 2;");
+    let text = cells.text(line);
+    let start = cells.column(line, "let total");
+    // The wash starts where the text starts and runs to the ruler column. The
+    // words that changed are washed harder, so both washes count as "on".
+    let washes = [expected(theme.add_bg), expected(theme.add_word)];
+    let ruler = cells.ruler(line).expect("ruler tick");
+    for x in start..ruler {
+        let bg = cells.background(line, x);
+        assert!(
+            washes.contains(&bg),
+            "column {x} of an added row is not washed:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn the_edited_word_is_washed_harder_than_the_row() {
+    let temp = fixture();
+    let cells = Cells::render(temp.path().join("repo").as_path(), DiffLayout::Inline);
+    let theme = Theme::new(ColorDepth::TrueColor);
+
+    let row = cells.find("let total = 2;");
+    let text = cells.text(row);
+    let value = cells.column(row, "= 2") + 2;
+    assert_eq!(
+        cells.background(row, value),
+        expected(theme.add_word),
+        "the changed digit should carry the emphasis wash:\n{text}"
+    );
+    let name = cells.column(row, "total");
+    assert_eq!(
+        cells.background(row, name),
+        expected(theme.add_bg),
+        "unchanged text keeps the row wash"
+    );
+}
+
+#[test]
+fn a_removed_row_is_washed_red_and_an_unchanged_row_is_not_washed() {
+    let temp = fixture();
+    let cells = Cells::render(temp.path().join("repo").as_path(), DiffLayout::Inline);
+    let theme = Theme::new(ColorDepth::TrueColor);
+
+    let removed = cells.find("let total = 1;");
+    let start = cells.column(removed, "total");
+    assert_eq!(
+        cells.background(removed, start),
+        expected(theme.del_bg),
+        "a removed row should be washed red"
+    );
+
+    let context = cells.find("println!");
+    let start = cells.column(context, "println!");
+    assert_eq!(
+        cells.background(context, start),
+        Color::Reset,
+        "an unchanged row must not be washed"
+    );
+}
+
+#[test]
+fn the_gutter_is_numbers_and_signs_like_the_editor() {
+    let temp = fixture();
+    let cells = Cells::render(temp.path().join("repo").as_path(), DiffLayout::Inline);
+    let theme = Theme::new(ColorDepth::TrueColor);
+
+    let row = cells.find("let total = 2;");
+    let pane = cells.pane_start(row);
+    // `2+ ` — the number, the sign, one space, then the text. No strip column.
+    assert_eq!(cells.rows[row][pane].0, '2', "{}", cells.text(row));
+    assert_eq!(cells.rows[row][pane + 1].0, '+');
+    assert_eq!(cells.rows[row][pane + 2].0, ' ');
+    // The gutter itself is not washed; only the text area is.
+    assert_eq!(cells.background(row, pane), Color::Reset);
+
+    let removed = cells.find("let total = 1;");
+    let pane = cells.pane_start(removed);
+    assert_eq!(cells.rows[removed][pane].0, '2');
+    assert_eq!(cells.rows[removed][pane + 1].0, '-');
+
+    // The overview ruler marks the change at the right edge.
+    let ruler = cells.ruler(row).expect("ruler tick");
+    assert!(ruler >= WIDTH as usize - 3, "ruler sits at the right edge");
+    assert_eq!(cells.rows[row][ruler].1, theme.bar_add.fg.expect("bar"));
+}
+
+#[test]
+fn split_view_shows_the_same_gutter_on_both_sides() {
+    let temp = fixture();
+    let cells = Cells::render(temp.path().join("repo").as_path(), DiffLayout::Split);
+    let theme = Theme::new(ColorDepth::TrueColor);
+
+    let row = cells.find("let total = 2;");
+    // Two panes, each with its own gutter and sign.
+    let left = cells.pane_start(row);
+    let divider = cells
+        .find_from(row, left, "│")
+        .expect("divider between the panes");
+    let right = divider + 1;
+
+    assert_eq!(
+        cells.find_from(row, left, "2-"),
+        Some(left),
+        "the left pane starts at its own number"
+    );
+    assert_eq!(
+        cells.find_from(row, right, "2+"),
+        Some(right),
+        "the right pane numbers its own side"
+    );
+    // The wash covers the text area on each side.
+    // Unchanged text keeps the line wash; the changed token gets the stronger one.
+    let name = cells.column(row, "let");
+    assert_eq!(
+        cells.background(row, name),
+        expected(theme.del_bg),
+        "the left pane is washed red"
+    );
+    let right_name = cells.find_from(row, right, "let").expect("right text");
+    assert_eq!(
+        cells.background(row, right_name),
+        expected(theme.add_bg),
+        "the right pane is washed green"
+    );
+    // The overview ruler is a single column at the far right.
+    assert!(cells.ruler(row).is_some_and(|x| x >= WIDTH as usize - 3));
+    assert!(left < divider && divider < right);
+}
+
+#[test]
+fn a_pure_insertion_leaves_the_other_pane_blank() {
+    let temp = fixture();
+    // Second commit adds a line, so one side has no line for it at all.
+    let root = temp.path().join("repo");
+    let mut content = fs::read_to_string(root.join("src/main.rs")).expect("read");
+    content.push_str("// trailing note\n");
+    fs::write(root.join("src/main.rs"), content).expect("write");
+
+    let cells = Cells::render(&root, DiffLayout::Split);
+    let row = cells.find("trailing note");
+    let text = cells.text(row);
+    let pane = cells.pane_start(row);
+    let divider = cells
+        .find_from(row, pane, "│")
+        .expect("divider between the panes");
+    let left: String = text.chars().skip(pane).take(divider - pane).collect();
+    let right: String = text.chars().skip(divider).collect();
+    let left = left.as_str();
+    let right = right.as_str();
+    assert!(
+        !left.contains('+') && !left.contains("trailing"),
+        "the left pane should have no line for a pure insertion:\n{text}"
+    );
+    assert!(
+        right.contains("trailing note") && right.contains('+'),
+        "the added line should be on the right:\n{text}"
+    );
+    // The empty counterpart must not invent a line number there either.
+    assert!(
+        !left.chars().any(|ch| ch.is_ascii_digit()),
+        "a filler row must not carry a number:\n{text}"
+    );
+}

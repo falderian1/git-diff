@@ -76,6 +76,16 @@ pub struct Theme {
     pub selected: Style,
     pub group: Style,
     pub path: Style,
+    /// Diff-row tints, modeled on the VS Code diff editor: a dark wash over the
+    /// whole row, a stronger wash on the words that changed, and a solid strip
+    /// in the gutter for every changed line.
+    pub add_bg: Style,
+    pub del_bg: Style,
+    pub add_word: Style,
+    pub del_word: Style,
+    pub bar_add: Style,
+    pub bar_del: Style,
+    pub gutter: Style,
 }
 
 impl Theme {
@@ -162,6 +172,23 @@ impl Theme {
                 .add_modifier(Modifier::BOLD)
         };
 
+        // Row tints only exist where the terminal can mix a background without
+        // drowning the text. A 16-colour palette has no dark green or dark red
+        // background, so those depths keep the `+`/`-` signs and the coloured
+        // gutter strip and mark changed words with underline instead of a wash.
+        let tint = |tr: Color, ansi256: Color, fallback: Style| match depth {
+            ColorDepth::Mono | ColorDepth::Ansi16 => fallback,
+            ColorDepth::Ansi256 => Style::default().bg(ansi256),
+            ColorDepth::TrueColor => Style::default().bg(tr),
+        };
+        let emphasis = |tr: Color, ansi256: Color| match depth {
+            ColorDepth::Mono | ColorDepth::Ansi16 => Style::default()
+                .add_modifier(Modifier::UNDERLINED)
+                .add_modifier(Modifier::BOLD),
+            ColorDepth::Ansi256 => Style::default().bg(ansi256),
+            ColorDepth::TrueColor => Style::default().bg(tr),
+        };
+
         // In `Mono` every semantic colour collapses to Reset, so states must
         // stay distinguishable by text alone; keep styles distinct anyway for
         // the `DIM`/`BOLD` carriers.
@@ -183,6 +210,29 @@ impl Theme {
             selected,
             group: bold,
             path: plain,
+            // The four VS Code blends, sampled from the reference screenshot
+            // and equal to `inserted/removedLineBackground` (#9BB95533 /
+            // #FF000033) and `inserted/removedTextBackground` (#9BB9554D /
+            // #FF00004D) composited over the editor background #1E1E1E.
+            add_bg: tint(
+                Color::Rgb(0x37, 0x3d, 0x29),
+                Color::Indexed(22),
+                Style::default(),
+            ),
+            del_bg: tint(
+                Color::Rgb(0x4b, 0x18, 0x18),
+                Color::Indexed(52),
+                Style::default(),
+            ),
+            add_word: emphasis(Color::Rgb(0x55, 0x62, 0x36), Color::Indexed(28)),
+            del_word: emphasis(Color::Rgb(0x81, 0x11, 0x11), Color::Indexed(88)),
+            bar_add: Style::default().fg(added),
+            bar_del: Style::default().fg(deleted),
+            gutter: Style::default().fg(pick(
+                Color::Rgb(0x8b, 0x93, 0x9e),
+                Color::Indexed(246),
+                Color::Gray,
+            )),
         }
     }
 

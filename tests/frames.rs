@@ -331,14 +331,21 @@ fn frame_never_leaks_absolute_paths() {
 #[test]
 fn diff_pane_shows_the_patch_for_the_selected_file() {
     let fixture = busy_repo();
-    let frame = render(&fixture.root, Some("l"));
+    // `|` switches away from the default side-by-side view.
+    let frame = render(&fixture.root, Some("l,|"));
 
     assert!(
         frame.contains("Cargo.toml"),
         "missing file header:\n{frame}"
     );
-    assert!(frame.contains("unstaged"), "missing side label:\n{frame}");
-    assert!(frame.contains("@@ -"), "missing hunk header band:\n{frame}");
+    assert!(
+        frame.contains("(Working Tree)"),
+        "missing side label:\n{frame}"
+    );
+    assert!(
+        !frame.contains("@@ -"),
+        "hunk headers belong to git, not to a VS Code-style diff:\n{frame}"
+    );
     assert!(
         frame.contains("- version = \"0.1.0\""),
         "missing removed line:\n{frame}"
@@ -347,35 +354,34 @@ fn diff_pane_shows_the_patch_for_the_selected_file() {
         frame.contains("+ version = \"0.2.0\""),
         "missing added line:\n{frame}"
     );
-    assert_snapshot("diff_stacked.txt", &frame);
+    assert_snapshot("diff_inline.txt", &frame);
 }
 
 #[test]
-fn every_layout_renders_the_same_hunk_differently() {
+fn the_two_layouts_are_the_two_vs_code_modes() {
     let fixture = busy_repo();
-    let stacked = render(&fixture.root, Some("l"));
-    let split = render(&fixture.root, Some("l,|"));
-    let aligned = render(&fixture.root, Some("l,|,|"));
-    let back = render(&fixture.root, Some("l,|,|,|"));
+    // VS Code opens a diff side by side, so that is the default here too.
+    let split = render(&fixture.root, Some("l"));
+    let inline = render(&fixture.root, Some("l,|"));
+    let back = render(&fixture.root, Some("l,|,|"));
 
-    assert_ne!(stacked, split, "`|` should switch to the split layout");
-    assert_ne!(split, aligned, "`|` should switch to the aligned layout");
-    assert_eq!(stacked, back, "layouts should cycle back to stacked");
+    assert_ne!(inline, split, "`|` should switch to the inline layout");
+    assert_eq!(split, back, "`|` should cycle back to split");
 
+    assert!(inline.contains("inline"), "inline layout not labelled");
     assert!(split.contains("split"), "split layout not labelled");
     assert!(split.contains("│"), "split layout has no column divider");
-    assert!(aligned.contains("aligned"), "aligned layout not labelled");
 
-    // Aligned asks git for the whole file, so changes far outside the three
-    // context lines show up too.
-    assert!(
-        aligned.contains("serde = \"1\""),
-        "aligned view should include the whole file:\n{aligned}"
-    );
-    assert!(
-        !stacked.contains("serde = \"1\""),
-        "stacked view should stop after the context lines:\n{stacked}"
-    );
+    // Both views carry the whole file, like the VS Code diff editor: neither
+    // shows `@@` headers, and both reach past the last change.
+    for frame in [&inline, &split] {
+        assert!(
+            frame.contains("serde = \"1\""),
+            "the whole file should be present:\n{frame}"
+        );
+        assert!(!frame.contains("@@ -"), "@@ header leaked:\n{frame}");
+    }
+    assert_snapshot("diff_inline.txt", &inline);
     assert_snapshot("diff_split.txt", &split);
 }
 

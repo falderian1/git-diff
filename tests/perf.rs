@@ -90,7 +90,7 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
         .diff("src/big.rs", false, 100_000)
         .expect("diff should work");
     let diff_done = started.elapsed();
-    let model = view::build(&patch, DiffLayout::Aligned);
+    let model = view::build(&patch, DiffLayout::Split);
     let build_done = started.elapsed();
     let styles = syntax::PatchStyles::new(&patch, true);
     let first_paint = started.elapsed();
@@ -130,7 +130,7 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
         no_syntax: false,
     };
     let mut app = App::new(repo, &cli).expect("app");
-    app.diff_layout = DiffLayout::Aligned;
+    app.diff_layout = DiffLayout::Split;
     app.load_diff("src/big.rs".to_owned(), false);
 
     let backend = TestBackend::new(120, 40);

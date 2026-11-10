@@ -47,10 +47,10 @@ Dependency budget (approximate, release + LTO + strip): ratatui, crossterm, clap
 
 ### 3. Diff viewer
 
-- Three layouts, cycled with `|` (persistence lands with the config file in M6): **stacked** (unified inline), **split** (aligned side-by-side), **aligned** (full-file side-by-side including unchanged runs with line numbers).
-- Split/aligned views share one vertical scroll offset and one horizontal pan offset, so paired rows stay paired.
-- Paired del/add rows underline only the changed tokens, on both sides; the same emphasis is drawn in stacked mode.
-- Hunk headers as reversed bands; `n`/`p` jump hunks, `/` searches with match stepping, `g`/`G` jump file ends, `Ctrl+U/D` half-page.
+- The diff pane copies the VS Code diff editor, because that is the shape people already know: the whole file, no `@@` hunk headers, two modes cycled with `|`, side by side by default (persistence lands with the config file in M6): **split** (the *Side by Side* mode VS Code opens) and **inline** (the *Inline View* mode). The file list never leaves the screen — it is how the next file is chosen — but it narrows to a reading column while a diff is open, so both panes get roughly the editor's share of the width, split evenly. Both ask git for the entire file (`-U100000`), so unchanged lines sit at their real numbers instead of being folded away.
+- Each pane is drawn like the editor: `number` immediately followed by the sign (`3-`, `3+`), an unwrapped gutter, the text area washed edge to edge, the words that actually changed washed harder, and an overview ruler tick down the right edge. Unchanged rows are not washed. A line with no counterpart leaves the other pane blank rather than inventing a number. The four washes are VS Code's own `inserted/removedLineBackground` and `inserted/removedTextBackground` composited over `#1E1E1E`, sampled from `docs/design/screenshot_20261110_095403.png`.
+- Inline and split share one vertical scroll offset and one horizontal pan offset.
+- `n`/`p` jump change blocks, `/` searches with match stepping, `g`/`G` jump file ends, `Ctrl+U/D` half-page.
 - Line mode `v`: `▸` cursor + `▪` range; `Space` stages (or unstages) exactly that range, `d d` discards it.
 - Gutter actions on the hunk under the cursor: stage hunk, unstage hunk, discard hunk, revert hunk (all confirmed where destructive).
 - Large input guards: > 2 MB or > 200k lines renders a truncated view with an explicit notice instead of hanging.
@@ -114,7 +114,7 @@ git-diff/
       refs.rs  stash.rs  merge.rs  sync.rs                       (M4+)
     diff/
       unified.rs             parse(&str) -> FilePatch
-      view.rs                rows for stacked / split / aligned, emphasis pairing
+      view.rs                rows for inline / split, change blocks, emphasis pairing
       word.rs                character-level emphasis, token-snapped regions
       patch.rs               build(&FilePatch, &[HunkSelection]) -> String
     syntax.rs                lazy, resumable per-line highlighting with checkpoints
@@ -268,7 +268,7 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 | # | Deliverable | Done when |
 |---|---|---|
 | M0 | Scaffold: crate, terminal guard, event loop, config, repo discovery, status list, git fixtures | `cargo test` green on the host, `cargo clippy --all-targets -- -D warnings` clean, goldens committed, `--frame` shows a correct file list for any repo |
-| M1 | Diff viewer: parse, stacked, syntax, hunk nav, search, split + aligned, word emphasis | All three layouts on a 50k-line file within budget — measured on a 100k-line file in release (`tests/perf.rs`): first paint 80–111 ms, 0.5–0.8 ms per frame, 3.6 ms to colour the first screen, 2.2 ms to jump to the end |
+| M1 | Diff viewer: parse, VS Code-style inline + split, syntax, change-block nav, search, word emphasis | Both modes on a 50k-line file within budget — measured on a 100k-line file in release (`tests/perf.rs`): first paint 107 ms, 0.6 ms per frame, 3.7 ms to colour the first screen, 2.4 ms to jump to the end. The look is asserted against the rendered buffer, not a text snapshot (`tests/vscode_diff.rs`) |
 | M2 | Staging + commit: multi-select, hunk/line stage/unstage/discard, composer, watcher, job log (the tree view moved to M4) | Green suite including `tests/partial_patch.rs` (built patches re-applied with `git apply --cached --check` and compared to an independently computed index blob), `tests/writes.rs`, and frame tests that assert the repository state after a headless key replay; external edits refresh without losing the cursor |
 | M3 | History + graph: paging, lanes, refs, stats, inspector, commit actions | `src/history/graph.rs` draws linear, merge, octopus and criss-cross histories (unit tests assert the cells cell-by-cell), the log pages 200 at a time with the cursor kept across refresh (`tests/log.rs`), and every action is exercised against a real repository (`tests/history_actions.rs`); a frame replay shows the list, a filtered list, an inspector and the sha-typing reset gate |
 | M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle |

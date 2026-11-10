@@ -44,6 +44,14 @@ pub fn draw_patch(
         return;
     };
 
+    // A one-column margin so the gutter does not sit on the terminal edge, the
+    // way the editor keeps a sliver of background left of its line numbers.
+    let area = Rect {
+        x: area.x + 1,
+        width: area.width.saturating_sub(1),
+        ..area
+    };
+
     let search_height = u16::from(diff.searching || diff.query.is_some());
     let header_area = Rect { height: 1, ..area };
     let body_area = Rect {
@@ -89,45 +97,69 @@ fn draw_placeholder(frame: &mut Frame, theme: &Theme, area: Rect, hint: &str) {
 }
 
 fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
-    let state = diff.subtitle.clone().unwrap_or_else(|| {
+    // A breadcrumb, like the path VS Code shows above a diff: the state in
+    // parentheses is the same word VS Code uses for the two sides.
+    let side = diff.subtitle.clone().unwrap_or_else(|| {
         if diff.staged {
-            "staged".to_owned()
+            "(Index)".to_owned()
         } else {
-            "unstaged".to_owned()
+            "(Working Tree)".to_owned()
         }
     });
-    let mut spans = vec![
-        Span::styled(
-            format!(" {}", diff.path),
-            theme.path.add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("  {state}  {}", diff.model.layout.label()),
-            theme.dim,
-        ),
-    ];
+    let mut crumbs = String::new();
+    for (index, part) in diff.path.split('/').enumerate() {
+        if index > 0 {
+            crumbs.push_str(" › ");
+        }
+        crumbs.push_str(part);
+    }
 
+    let mut right = String::new();
     if diff.added > 0 {
-        spans.push(Span::styled(format!("  +{}", diff.added), theme.added));
+        right.push_str(&format!("+{} ", diff.added));
     }
     if diff.deleted > 0 {
-        spans.push(Span::styled(format!("  -{}", diff.deleted), theme.deleted));
+        right.push_str(&format!("-{} ", diff.deleted));
     }
+    right.push_str(diff.model.layout.label());
+
+    let mut spans = vec![Span::styled(
+        format!("{crumbs} "),
+        theme.path.add_modifier(Modifier::BOLD),
+    )];
+    spans.push(Span::styled(format!("{side} "), theme.dim));
     if diff.visual.is_some() {
         spans.push(Span::styled(
-            "  lines: space stage  d discard  esc cancel",
+            " lines: space stage  d discard  esc cancel",
             theme.modified,
         ));
-    }
-    if let Some(query) = &diff.query
+    } else if let Some(query) = &diff.query
         && !diff.searching
     {
         let result = match diff.model.find(query, diff.row) {
-            Some(row) => format!("  /{query}  row {}", row + 1),
-            None => format!("  /{query}  no match"),
+            Some(row) => format!(" /{query}  row {}", row + 1),
+            None => format!(" /{query}  no match"),
         };
         spans.push(Span::styled(result, theme.modified));
     }
+
+    let used: usize = spans
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .map(|ch| ch.width().unwrap_or(0))
+        .sum();
+    let room = (area.width as usize).saturating_sub(used + right.chars().count() + 1);
+    if room > 0 {
+        spans.push(Span::raw(" ".repeat(room)));
+    }
+    let style = if diff.added > 0 && diff.deleted == 0 {
+        theme.added
+    } else if diff.deleted > 0 && diff.added == 0 {
+        theme.deleted
+    } else {
+        theme.dim
+    };
+    spans.push(Span::styled(right, style));
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
@@ -145,13 +177,22 @@ fn draw_search(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
+/// Gutter geometry: the change strip, the number, the sign and one space.
+fn gutter_used(numbers: usize, marker: bool) -> usize {
+    numbers + 3 + usize::from(marker)
+}
+
 fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
     let split = diff.model.layout.two_columns();
-    let half = area.width.saturating_sub(1) / 2;
+    // A one-column ruler on the right edge, like the diff marks down the side
+    // of VS Code's overview ruler.
+    let ruler = 1u16.min(area.width);
+    let panes_width = area.width.saturating_sub(ruler);
     let (left_width, right_width) = if split {
-        (half, area.width.saturating_sub(half + 1))
+        let half = panes_width.saturating_sub(1) / 2;
+        (half, panes_width.saturating_sub(half + 1))
     } else {
-        (area.width, area.width)
+        (panes_width, panes_width)
     };
     let numbers = diff.gutter_width();
 
@@ -179,50 +220,51 @@ fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>
         };
         let selected = index == diff.row;
         match row {
-            Row::Header { text, .. } => {
-                let mut style = Style::default().add_modifier(Modifier::REVERSED);
-                if selected {
-                    style = style.add_modifier(Modifier::BOLD);
-                }
-                lines.push(Line::from(Span::styled(
-                    format!(
-                        " {text:<width$}",
-                        width = area.width.saturating_sub(1) as usize
-                    ),
-                    style,
-                )));
-            }
-            Row::Note(text) => lines.push(Line::from(Span::styled(format!("  {text}"), theme.dim))),
+            Row::Note(text) => lines.push(Line::from(Span::styled(
+                format!(
+                    "  {text:<width$}",
+                    width = area.width.saturating_sub(3) as usize
+                ),
+                theme.dim,
+            ))),
             Row::Line { left, right } => {
                 let mark = mark_of(index);
                 // A row that only adds lines has no left side, so the marker
                 // goes on whichever side exists — otherwise a line selection in
-                // split or aligned view would be invisible on exactly the rows
-                // you select to stage.
+                // split view would be invisible on exactly the rows you select
+                // to stage.
                 let left_mark = if left.is_some() { mark } else { None };
                 let right_mark = if left.is_some() { None } else { mark };
-                let mut spans = match left {
-                    Some(side) => side_line(
-                        diff, side, true, left_width, numbers, theme, selected, left_mark,
-                    ),
-                    None => Vec::new(),
-                };
+                let mut spans = pane(
+                    diff,
+                    left.as_ref(),
+                    true,
+                    left_width,
+                    numbers,
+                    theme,
+                    selected,
+                    left_mark,
+                );
                 if split {
-                    pad_to_width(&mut spans, left_width as usize);
                     spans.push(Span::styled("│", theme.dim));
-                    if let Some(side) = right {
-                        spans.extend(side_line(
-                            diff,
-                            side,
-                            false,
-                            right_width,
-                            numbers,
-                            theme,
-                            selected,
-                            right_mark,
-                        ));
-                    }
+                    spans.extend(pane(
+                        diff,
+                        right.as_ref(),
+                        false,
+                        right_width,
+                        numbers,
+                        theme,
+                        selected,
+                        right_mark,
+                    ));
                 }
+                let tick = row.kind();
+                let (glyph, style) = match tick {
+                    Some(LineKind::Add) => ('▌', theme.bar_add),
+                    Some(LineKind::Del) => ('▌', theme.bar_del),
+                    _ => (' ', Style::default()),
+                };
+                spans.push(Span::styled(glyph.to_string(), style));
                 lines.push(Line::from(spans));
             }
         }
@@ -230,10 +272,13 @@ fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>
     lines
 }
 
+/// One side of a row, padded to `width` so the wash reaches the pane edge like
+/// the editor background does. A `None` side is the empty counterpart of an
+/// insertion or a deletion: blank, no number, no strip.
 #[allow(clippy::too_many_arguments)]
-fn side_line(
+fn pane(
     diff: &DiffState,
-    side: &Side,
+    side: Option<&Side>,
     old_side: bool,
     width: u16,
     numbers: usize,
@@ -241,37 +286,41 @@ fn side_line(
     selected: bool,
     mark: Option<char>,
 ) -> Vec<Span<'static>> {
-    let sign = match side.kind {
-        LineKind::Add => '+',
-        LineKind::Del => '-',
-        _ => ' ',
+    let Some(side) = side else {
+        return vec![Span::raw(" ".repeat(width as usize))];
     };
-    let mut base = match side.kind {
-        LineKind::Add => theme.added,
-        LineKind::Del => theme.deleted,
-        _ => Style::default(),
-    };
-    if selected {
-        base = base.add_modifier(Modifier::BOLD);
-    }
 
+    let (base, sign) = match side.kind {
+        LineKind::Add => (theme.add_bg, '+'),
+        LineKind::Del => (theme.del_bg, '-'),
+        _ => (Style::default(), ' '),
+    };
+    let numbers_style = if selected {
+        theme.gutter.add_modifier(Modifier::BOLD)
+    } else {
+        theme.gutter
+    };
+
+    let mut spans = Vec::with_capacity(8);
+    // VS Code has no strip column: the gutter is numbers and the sign, and the
+    // wash behind the text is what marks the line. Only line selection needs a
+    // column of its own, so it only exists while `v` is active.
+    if let Some(mark) = mark {
+        spans.push(Span::styled(mark.to_string(), theme.selected));
+    }
     let number = match side.no {
         Some(no) => format!("{no:>numbers$}"),
         None => " ".repeat(numbers),
     };
-    let gutter = match mark {
-        Some(mark) => format!("{mark}{number} {sign} "),
-        None => format!("{number} {sign} "),
-    };
-    let mut spans = vec![Span::styled(gutter, theme.dim)];
+    spans.push(Span::styled(format!("{number}{sign} "), numbers_style));
 
     // Lazily parsed and cached inside `PatchStyles`; only rows on screen are
     // ever asked for, which is what keeps a 50k-line file interactive.
     let source = if old_side { Source::Old } else { Source::New };
     let segments = diff.styles.line(source, side.source.0, side.source.1);
-    let used = numbers + 3 + usize::from(mark.is_some());
-    let room = width.saturating_sub(used as u16) as usize;
-    spans.extend(text_spans(
+    let used = gutter_used(numbers, mark.is_some());
+    let room = (width as usize).saturating_sub(used);
+    let text = text_spans(
         &side.text,
         &segments,
         &side.emphasis,
@@ -279,7 +328,20 @@ fn side_line(
         theme,
         diff.pan,
         room,
-    ));
+    );
+    let text_width: usize = text
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .map(|ch| ch.width().unwrap_or(0))
+        .sum();
+    spans.extend(text);
+
+    // The wash runs to the pane edge, which is what makes a block read as a
+    // block rather than as coloured text.
+    let padding = room.saturating_sub(text_width);
+    if padding > 0 {
+        spans.push(Span::styled(" ".repeat(padding), base));
+    }
     spans
 }
 
@@ -326,7 +388,11 @@ fn text_spans(
             }
         }
         if emphasis.iter().any(|range| range.contains(&offset)) {
-            next = next.add_modifier(Modifier::UNDERLINED);
+            next = next.patch(if base.bg == theme.add_bg.bg {
+                theme.add_word
+            } else {
+                theme.del_word
+            });
         }
 
         if next != style && !buffer.is_empty() {
@@ -350,17 +416,6 @@ fn segment_at(segments: &[Segment], offset: usize) -> Option<&Segment> {
     segments
         .iter()
         .find(|segment| segment.start <= offset && offset < segment.end)
-}
-
-fn pad_to_width(spans: &mut Vec<Span<'static>>, width: usize) {
-    let used: usize = spans
-        .iter()
-        .flat_map(|span| span.content.chars())
-        .map(|ch| ch.width().unwrap_or(0))
-        .sum();
-    if used < width {
-        spans.push(Span::raw(" ".repeat(width - used)));
-    }
 }
 
 #[cfg(test)]

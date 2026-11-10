@@ -6,7 +6,7 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
 
 **Status: M3.** The worktree list, staging and committing work: repo discovery,
 branch/upstream header, staged/changes/conflicts/untracked sections, per-file
-diffs in three layouts, hunk navigation, in-diff search, syntax colouring,
+diffs in two VS Code-style modes, change-block navigation, in-diff search, syntax colouring,
 stage/unstage/discard per file, hunk or selected line, a commit composer with
 amend/signoff, a cancellable FIFO write queue with a job log, and a worktree
 watcher that refreshes on outside edits — plus a headless `--frame` renderer
@@ -45,12 +45,12 @@ leave the place · `b` new branch here · `t` new tag here · `c` cherry-pick ·
 inspector showing what applying the commit now would do.
 
 Keys, inspector: `j`/`k` move between changed files · `w` toggle between the
-commit's own patch and "commit vs worktree" · `|` cycle the three layouts ·
+commit's own patch and "commit vs worktree" · `|` cycle split/inline ·
 `/` search inside the patch · `Esc` back to the list.
 
 Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page · `g`/`G` start/end
 · `n` next match or next hunk · `p` previous hunk · `|` cycle
-stacked → split → aligned · `+`/`-` pan sideways · `/` search · `r` reload ·
+split ⇄ inline · `+`/`-` pan sideways · `/` search · `r` reload ·
 `Space` stage or unstage the hunk under the cursor · `v` start a line selection
 (`Space` stages it, `d` discards it) · `Esc`/`h` back to the list.
 
@@ -74,11 +74,21 @@ The repository is watched, so edits made in your editor refresh the list, and an
 open diff keeps its cursor, search and line selection. If the watch cannot be set
 up (inotify limits on a huge worktree), the header says so and `r` refreshes.
 
-The three layouts are the same model drawn differently: **stacked** is the
-familiar unified diff with three lines of context, **split** puts old and new
-side by side, and **aligned** asks git for the whole file (`-U100000`) so
-unchanged runs line up with their real line numbers. Intra-line emphasis
-underlines what changed inside a paired line in all three.
+The diff pane is a copy of the VS Code diff editor, because that is the shape
+already in your fingers: the whole file (`-U100000`, so no hunks are folded
+away and every line keeps its real number), no `@@` headers, and the two VS Code
+modes — **split** (side by side, the default, as in the editor) and **inline** —
+cycled with `|`. The file list never leaves the screen, but it narrows to a
+reading column while a diff is open so both panes get the editor's share of the
+width. Each pane is the editor's gutter: `number`+sign (`3-`, `3+`),
+an unwrapped number column, a dark red or green wash over the text area that runs
+to the pane edge, a stronger wash on the words that actually changed, and a tick
+on the overview ruler at the right edge. The four washes are the editor's own
+`inserted/removedLineBackground` and `inserted/removedTextBackground` composited
+over `#1E1E1E`, sampled from the reference screenshot. Unchanged rows are left alone, and
+a line with no counterpart leaves the other pane blank instead of inventing a
+number. `tests/vscode_diff.rs` asserts those properties against the rendered
+buffer, so the look cannot quietly drift.
 
 Syntax colouring is lazy: only rows on screen are parsed, and each side of the
 patch keeps a parser state with checkpoints every 200 lines, so scrolling costs
