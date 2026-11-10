@@ -7,6 +7,7 @@ pub mod app;
 pub mod cli;
 pub mod diff;
 pub mod git;
+pub mod history;
 pub mod syntax;
 pub mod term;
 pub mod ui;

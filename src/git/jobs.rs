@@ -60,6 +60,24 @@ pub enum Op {
     },
     /// Drop the last commit but keep its content staged (`git reset --soft`).
     UndoCommit,
+    /// Leave the branch: move HEAD to a commit without a branch.
+    CheckoutDetached(String),
+    CheckoutBranch(String),
+    CreateBranch {
+        name: String,
+        at: String,
+    },
+    CreateTag {
+        name: String,
+        at: String,
+        message: Option<String>,
+    },
+    CherryPick(String),
+    Revert(String),
+    Reset {
+        mode: crate::git::actions::ResetMode,
+        rev: String,
+    },
 }
 
 impl Op {
@@ -93,6 +111,24 @@ impl Op {
                 }
             }
             Self::UndoCommit => "undo last commit".to_owned(),
+            Self::CheckoutDetached(rev) => format!("check out {}", truncate(rev, 40)),
+            Self::CheckoutBranch(branch) => format!("switch to {branch}"),
+            Self::CreateBranch { name, at } => {
+                format!("create branch {name} at {}", truncate(at, 12))
+            }
+            Self::CreateTag { name, at, message } => {
+                let kind = if message.is_some() {
+                    "annotated tag"
+                } else {
+                    "tag"
+                };
+                format!("create {kind} {name} at {}", truncate(at, 12))
+            }
+            Self::CherryPick(oid) => format!("cherry-pick {}", truncate(oid, 12)),
+            Self::Revert(oid) => format!("revert {}", truncate(oid, 12)),
+            Self::Reset { mode, rev } => {
+                format!("reset --{} {}", mode.as_str(), truncate(rev, 12))
+            }
         }
     }
 
@@ -142,6 +178,15 @@ impl Op {
                 let oid = repo.undo_commit().map_err(display)?;
                 Ok(format!("undid commit {oid}, changes are staged"))
             }
+            Self::CheckoutDetached(rev) => repo.checkout_detached(rev).map_err(display),
+            Self::CheckoutBranch(branch) => repo.checkout_branch(branch).map_err(display),
+            Self::CreateBranch { name, at } => repo.create_branch(name, at).map_err(display),
+            Self::CreateTag { name, at, message } => repo
+                .create_tag(name, at, message.as_deref())
+                .map_err(display),
+            Self::CherryPick(oid) => repo.cherry_pick(oid).map_err(display),
+            Self::Revert(oid) => repo.revert(oid).map_err(display),
+            Self::Reset { mode, rev } => repo.reset(*mode, rev).map_err(display),
         }
     }
 }

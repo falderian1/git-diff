@@ -6,9 +6,12 @@
 //! that accept user input; the status/diff plumbing here never takes a path
 //! from the user in M0.
 
+pub mod actions;
 pub mod exec;
 pub mod jobs;
+pub mod log;
 pub mod repo;
+pub mod stats;
 pub mod status;
 pub mod watch;
 pub mod write;

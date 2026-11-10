@@ -21,8 +21,26 @@ use crate::term::theme::Theme;
 pub const HALF_PAGE: usize = 10;
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
-    let Some(diff) = app.diff.as_mut() else {
-        draw_placeholder(frame, app, area);
+    draw_patch(
+        frame,
+        app.diff.as_mut(),
+        &app.theme,
+        area,
+        "Select a file and press enter to see its diff.",
+    );
+}
+
+/// Draw one patch pane. Shared with the history inspector, which shows a
+/// commit's patch in exactly this view but with its own navigation state.
+pub fn draw_patch(
+    frame: &mut Frame,
+    pane: Option<&mut DiffState>,
+    theme: &Theme,
+    area: Rect,
+    placeholder: &str,
+) {
+    let Some(diff) = pane else {
+        draw_placeholder(frame, theme, area, placeholder);
         return;
     };
 
@@ -35,15 +53,16 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     };
 
     diff.ensure_visible(body_area.height as usize);
-    draw_header(frame, app, header_area);
+    draw_header(frame, diff, theme, header_area);
 
-    let rows = render_rows(app, body_area);
+    let rows = render_rows(diff, theme, body_area);
     Paragraph::new(rows).render(body_area, frame.buffer_mut());
 
     if search_height > 0 {
         draw_search(
             frame,
-            app,
+            diff,
+            theme,
             Rect {
                 y: body_area.y + body_area.height,
                 height: 1,
@@ -61,23 +80,22 @@ pub fn body_height(diff: Option<&DiffState>, area: Rect) -> usize {
     area.height.saturating_sub(1 + search) as usize
 }
 
-fn draw_placeholder(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_placeholder(frame: &mut Frame, theme: &Theme, area: Rect, hint: &str) {
     let hint = Paragraph::new(vec![
         Line::from(""),
-        Line::from(Span::styled(
-            "  Select a file and press enter to see its diff.",
-            app.theme.dim,
-        )),
+        Line::from(Span::styled(format!("  {hint}"), theme.dim)),
     ]);
     frame.render_widget(hint, area);
 }
 
-fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(diff) = &app.diff else {
-        return;
-    };
-    let theme = &app.theme;
-    let state = if diff.staged { "staged" } else { "unstaged" };
+fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
+    let state = diff.subtitle.clone().unwrap_or_else(|| {
+        if diff.staged {
+            "staged".to_owned()
+        } else {
+            "unstaged".to_owned()
+        }
+    });
     let mut spans = vec![
         Span::styled(
             format!(" {}", diff.path),
@@ -113,11 +131,8 @@ fn draw_header(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
-fn draw_search(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(diff) = &app.diff else {
-        return;
-    };
-    let mut spans = vec![Span::styled("/", app.theme.dim)];
+fn draw_search(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
+    let mut spans = vec![Span::styled("/", theme.dim)];
     if let Some(query) = &diff.query {
         spans.push(Span::styled(query.clone(), Style::default()));
     }
@@ -126,15 +141,11 @@ fn draw_search(frame: &mut Frame, app: &App, area: Rect) {
     } else {
         "  n next match  esc close"
     };
-    spans.push(Span::styled(hint, app.theme.dim));
+    spans.push(Span::styled(hint, theme.dim));
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
-fn render_rows(app: &App, area: Rect) -> Vec<Line<'static>> {
-    let Some(diff) = &app.diff else {
-        return Vec::new();
-    };
-    let theme = &app.theme;
+fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
     let split = diff.model.layout.two_columns();
     let half = area.width.saturating_sub(1) / 2;
     let (left_width, right_width) = if split {

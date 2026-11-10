@@ -6,11 +6,11 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::{App, Confirm, Focus, Overlay};
+use crate::app::{App, Confirm, Focus, Overlay, Place};
 use crate::cli::Layout as SidebarLayout;
 use crate::git::jobs::JobState;
 use crate::git::status::{Counts, Head};
-use crate::ui::{commit, diff, worktree};
+use crate::ui::{commit, diff, history, worktree};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal.
@@ -55,6 +55,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_jobs(frame, app, area);
             return;
         }
+        Some(Overlay::Prompt(_)) => {
+            draw_prompt(frame, app, area);
+            return;
+        }
+        Some(Overlay::Reset(_)) => {
+            draw_reset(frame, app, area);
+            return;
+        }
         Some(Overlay::Confirm(_)) | None => {}
     }
 
@@ -68,24 +76,88 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_widget(Paragraph::new(header_lines(app)), chunks[0]);
 
     let body = chunks[1];
-    let width = sidebar_width(body.width);
-    let panes = Layout::horizontal([
-        Constraint::Length(width),
-        Constraint::Length(1),
-        Constraint::Min(10),
-    ])
-    .split(body);
+    match app.place {
+        Place::Changes => {
+            let width = sidebar_width(body.width);
+            let panes = Layout::horizontal([
+                Constraint::Length(width),
+                Constraint::Length(1),
+                Constraint::Min(10),
+            ])
+            .split(body);
 
-    worktree::draw(frame, panes[0], app);
-    frame.render_widget(
-        Block::new()
-            .borders(Borders::LEFT)
-            .border_style(app.theme.dim),
-        panes[1],
-    );
-    diff::draw(frame, app, panes[2]);
+            worktree::draw(frame, panes[0], app);
+            frame.render_widget(
+                Block::new()
+                    .borders(Borders::LEFT)
+                    .border_style(app.theme.dim),
+                panes[1],
+            );
+            diff::draw(frame, app, panes[2]);
+        }
+        Place::History => history::draw(frame, app, body),
+    }
 
     frame.render_widget(Paragraph::new(footer_line(app)), chunks[2]);
+}
+
+fn draw_prompt(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.theme;
+    let Some(Overlay::Prompt(prompt)) = &app.overlay else {
+        return;
+    };
+    let lines = vec![
+        Line::from(Span::styled(
+            format!(" {}", prompt.title),
+            theme.group.add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(format!("  {}", prompt.hint), theme.dim)),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(" > ", theme.branch),
+            Span::styled(prompt.value.clone(), Style::default()),
+            Span::styled("_", theme.dim),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(" enter apply  esc cancel", theme.dim)),
+    ];
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn draw_reset(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.theme;
+    let Some(Overlay::Reset(menu)) = &app.overlay else {
+        return;
+    };
+    let lines = vec![
+        Line::from(Span::styled(
+            format!(" reset to {}", crate::history::short(&menu.oid)),
+            theme.group.add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            " how much of the current state should survive?",
+            theme.dim,
+        )),
+        Line::from(""),
+        Line::from(vec![
+            Span::styled(" s  soft   ", theme.added),
+            Span::styled("move HEAD, keep index and worktree", theme.dim),
+        ]),
+        Line::from(vec![
+            Span::styled(" m  mixed  ", theme.modified),
+            Span::styled("move HEAD and unstage, keep the worktree", theme.dim),
+        ]),
+        Line::from(vec![
+            Span::styled(" h  hard   ", theme.deleted),
+            Span::styled("move HEAD and discard worktree changes", theme.dim),
+        ]),
+        Line::from(""),
+        Line::from(Span::styled(
+            " esc cancel  ·  each choice asks once more before it runs",
+            theme.dim,
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 /// The write log, newest last: the same order a terminal history reads.
@@ -183,6 +255,45 @@ fn header_lines(app: &App) -> Vec<Line<'static>> {
 
 fn second_header(app: &App) -> Vec<Span<'static>> {
     let theme = &app.theme;
+    let mut tabs = Vec::new();
+    for (index, (key, label, place)) in [
+        ("1", "changes", Place::Changes),
+        ("2", "history", Place::History),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if index > 0 {
+            tabs.push(Span::styled("  ", theme.dim));
+        }
+        let style = if app.place == place {
+            theme.selected.add_modifier(Modifier::BOLD)
+        } else {
+            theme.dim
+        };
+        tabs.push(Span::styled(format!("{key} {label}"), style));
+    }
+    tabs.push(Span::styled("   ", theme.dim));
+
+    if app.place == Place::History {
+        tabs.push(Span::styled(
+            format!(
+                "{} commit{}",
+                app.history.commits.len(),
+                if app.history.commits.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+            theme.dim,
+        ));
+        if app.history.filtered() {
+            tabs.push(Span::styled("  filtered", theme.modified));
+        }
+        return tabs;
+    }
+
     let counts: Counts = app.counts;
     let cells = [
         (counts.staged, "staged", theme.added),
@@ -191,7 +302,7 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
         (counts.untracked, "untracked", theme.untracked),
     ];
 
-    let mut spans = Vec::new();
+    let mut spans = tabs;
     for (index, (count, label, style)) in cells.into_iter().enumerate() {
         if index > 0 {
             spans.push(Span::styled("  ", theme.dim));
@@ -249,6 +360,38 @@ fn footer_line(app: &App) -> Line<'static> {
 
     if let Some(notice) = &app.notice {
         return Line::from(Span::styled(notice.clone(), theme.modified));
+    }
+
+    if app.place == Place::History {
+        let keys = if app.history.inspector.is_some() {
+            "esc list  j/k file  w vs worktree  | layout  / find  q quit"
+        } else {
+            "esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert  x reset"
+        };
+        let label = app
+            .history
+            .selected_commit()
+            .map(|commit| format!("{} {}", commit.short(), commit.subject))
+            .unwrap_or_else(|| "no commit selected".to_owned());
+        return Line::from(vec![
+            Span::styled(label, theme.path),
+            Span::styled(format!("   {keys}"), theme.dim),
+        ]);
+    }
+
+    // A repository in the middle of a merge or a failed cherry-pick has one
+    // question above all others: how do I get out. The header already names the
+    // operation; the footer says what to do about it.
+    if let Some(operation) = app.operation
+        && app.focus == Focus::Worktree
+    {
+        return Line::from(vec![
+            Span::styled(operation.label().to_lowercase(), theme.conflict),
+            Span::styled(
+                "  ·  resolve, stage the files, then commit; c commits  ·  r refresh",
+                theme.dim,
+            ),
+        ]);
     }
 
     let keys = match app.focus {

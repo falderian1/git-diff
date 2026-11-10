@@ -1,0 +1,464 @@
+//! The history place: paged commit list, its graph column, and the inspector.
+//!
+//! Nothing here draws. The state is deliberately plain data so the frame
+//! renderer stays a pure function of it, and so headless key replay can assert
+//! on what a user would see after real git calls.
+
+pub mod graph;
+
+use crate::app::DiffState;
+use crate::diff::view::Layout as DiffLayout;
+use crate::git::log::{Commit, Detail, LogFilter, PAGE_SIZE};
+use crate::git::repo::Repo;
+
+/// Which filter a prompt is editing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterKind {
+    Message,
+    Author,
+    Path,
+}
+
+impl FilterKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Message => "filter message",
+            Self::Author => "filter author",
+            Self::Path => "filter path",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Message => " commit subjects containing this text",
+            Self::Author => " author name or email",
+            Self::Path => " commits touching this path",
+        }
+    }
+}
+
+/// The commit inspector: metadata, message, changed files, one patch.
+pub struct Inspector {
+    pub oid: String,
+    pub detail: Option<Detail>,
+    pub error: Option<String>,
+    /// Cursor in `detail.files`.
+    pub selected: usize,
+    /// First visible file row.
+    pub offset: usize,
+    /// The selected file's patch, in whichever layout the diff pane last used.
+    pub patch: Option<DiffState>,
+}
+
+/// The history list plus its inspector.
+pub struct History {
+    pub commits: Vec<Commit>,
+    /// `(insertions, deletions)` per commit, same order as `commits`.
+    pub stats: Vec<(u64, u64)>,
+    pub graph: graph::Graph,
+    /// Cursor in `commits`.
+    pub selected: usize,
+    /// First visible commit row.
+    pub offset: usize,
+    pub loading: bool,
+    pub exhausted: bool,
+    pub filter: LogFilter,
+    pub inspector: Option<Inspector>,
+    /// Last error from `git log`, shown instead of a list.
+    pub error: Option<String>,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl History {
+    pub fn new() -> Self {
+        Self {
+            commits: Vec::new(),
+            stats: Vec::new(),
+            graph: graph::build(&[]),
+            selected: 0,
+            offset: 0,
+            loading: false,
+            exhausted: false,
+            filter: LogFilter::default(),
+            inspector: None,
+            error: None,
+        }
+    }
+
+    /// True when a filter is narrowing the list.
+    pub fn filtered(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.commits.is_empty()
+    }
+
+    pub fn selected_commit(&self) -> Option<&Commit> {
+        self.commits.get(self.selected)
+    }
+
+    /// Forget everything and load the first page again. The cursor stays on the
+    /// same commit when it is still in the list, so a refresh does not move the
+    /// selection out from under the reader.
+    pub fn reload(&mut self, repo: &Repo) {
+        let anchor = self.selected_commit().map(|commit| commit.oid.clone());
+        self.commits.clear();
+        self.stats.clear();
+        self.selected = 0;
+        self.offset = 0;
+        self.exhausted = false;
+        self.loading = false;
+        self.error = None;
+        self.load_page(repo, 0);
+        if let Some(oid) = anchor
+            && let Some(index) = self.commits.iter().position(|commit| commit.oid == oid)
+        {
+            self.selected = index;
+        }
+        self.ensure_visible(1);
+    }
+
+    /// Append the next page. Called when the cursor approaches the end of what
+    /// is loaded, which is what makes scrolling paged rather than a full read.
+    pub fn load_more(&mut self, repo: &Repo) {
+        if self.loading || self.exhausted {
+            return;
+        }
+        let skip = self.commits.len();
+        self.load_page(repo, skip);
+        self.rebuild_graph();
+    }
+
+    fn load_page(&mut self, repo: &Repo, skip: usize) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        match repo.log(skip, PAGE_SIZE, &self.filter) {
+            Ok(page) => {
+                self.error = None;
+                self.exhausted = !page.has_more;
+                let oids: Vec<String> = page
+                    .commits
+                    .iter()
+                    .map(|commit| commit.oid.clone())
+                    .collect();
+                match repo.commit_stats(&oids) {
+                    Ok(stats) => self.stats.extend(stats),
+                    Err(_) => self
+                        .stats
+                        .extend(std::iter::repeat_n((0, 0), page.commits.len())),
+                }
+                self.commits.extend(page.commits);
+                if skip == 0 {
+                    self.selected = self.selected.min(self.commits.len().saturating_sub(1));
+                }
+            }
+            Err(err) => self.error = Some(err.to_string()),
+        }
+        self.loading = false;
+        self.rebuild_graph();
+    }
+
+    fn rebuild_graph(&mut self) {
+        let parents: Vec<Vec<&str>> = self
+            .commits
+            .iter()
+            .map(|commit| commit.parents.iter().map(String::as_str).collect())
+            .collect();
+        let nodes: Vec<graph::Node<'_>> = self
+            .commits
+            .iter()
+            .zip(&parents)
+            .map(|(commit, parents)| graph::Node {
+                oid: &commit.oid,
+                parents,
+            })
+            .collect();
+        self.graph = graph::build(&nodes);
+    }
+
+    pub fn ensure_visible(&mut self, height: usize) {
+        if height == 0 {
+            return;
+        }
+        if self.selected < self.offset {
+            self.offset = self.selected;
+        } else if self.selected >= self.offset + height {
+            self.offset = self.selected + 1 - height;
+        }
+        self.offset = self.offset.min(self.commits.len().saturating_sub(height));
+    }
+
+    pub fn move_selection(&mut self, delta: isize, height: usize) {
+        if self.commits.is_empty() {
+            return;
+        }
+        let last = self.commits.len() - 1;
+        let next = (self.selected as isize + delta).clamp(0, last as isize);
+        self.selected = next as usize;
+        self.ensure_visible(height);
+    }
+
+    pub fn select_edge(&mut self, end: bool, height: usize) {
+        if self.commits.is_empty() {
+            return;
+        }
+        self.selected = if end { self.commits.len() - 1 } else { 0 };
+        self.ensure_visible(height);
+    }
+
+    pub fn set_filter(&mut self, kind: FilterKind, value: &str, repo: &Repo) {
+        let value = value.trim();
+        let slot = match kind {
+            FilterKind::Message => &mut self.filter.grep,
+            FilterKind::Author => &mut self.filter.author,
+            FilterKind::Path => &mut self.filter.path,
+        };
+        *slot = if value.is_empty() {
+            None
+        } else {
+            Some(value.to_owned())
+        };
+        self.reload(repo);
+    }
+
+    pub fn clear_filters(&mut self, repo: &Repo) {
+        self.filter = LogFilter::default();
+        self.reload(repo);
+    }
+
+    pub fn open_inspector(&mut self, repo: &Repo) {
+        let Some(oid) = self.selected_commit().map(|commit| commit.oid.clone()) else {
+            return;
+        };
+        let mut inspector = Inspector {
+            oid: oid.clone(),
+            detail: None,
+            error: None,
+            selected: 0,
+            offset: 0,
+            patch: None,
+        };
+        match repo.commit_detail(&oid) {
+            Ok(detail) => inspector.detail = Some(detail),
+            Err(err) => inspector.error = Some(err.to_string()),
+        }
+        self.inspector = Some(inspector);
+        self.open_file(repo, false);
+    }
+
+    pub fn close_inspector(&mut self) {
+        self.inspector = None;
+    }
+
+    pub fn inspector_select(&mut self, delta: isize, height: usize) {
+        let Some(inspector) = self.inspector.as_mut() else {
+            return;
+        };
+        let count = inspector
+            .detail
+            .as_ref()
+            .map_or(0, |detail| detail.files.len());
+        if count == 0 {
+            return;
+        }
+        let last = count - 1;
+        inspector.selected = (inspector.selected as isize + delta).clamp(0, last as isize) as usize;
+        if height > 0 {
+            if inspector.selected < inspector.offset {
+                inspector.offset = inspector.selected;
+            } else if inspector.selected >= inspector.offset + height {
+                inspector.offset = inspector.selected + 1 - height;
+            }
+            inspector.offset = inspector.offset.min(count.saturating_sub(height));
+        }
+    }
+
+    /// Load the patch of the file under the inspector cursor. `worktree` asks
+    /// what applying this commit now would change instead of what it changed.
+    pub fn open_file(&mut self, repo: &Repo, worktree: bool) {
+        let layout = self
+            .inspector
+            .as_ref()
+            .and_then(|inspector| inspector.patch.as_ref().map(|patch| patch.model.layout))
+            .unwrap_or(DiffLayout::Stacked);
+        let Some(inspector) = self.inspector.as_mut() else {
+            return;
+        };
+        let Some(detail) = inspector.detail.as_ref() else {
+            return;
+        };
+        let Some(file) = detail.files.get(inspector.selected) else {
+            inspector.patch = None;
+            return;
+        };
+        let path = file.path.clone();
+        let oid = inspector.oid.clone();
+        let result = if worktree {
+            repo.diff_commit_worktree(&oid, Some(&path))
+        } else {
+            repo.diff_commit(&oid, Some(&path))
+        };
+        match result {
+            Ok(patch) => {
+                let mut state = DiffState::new(path.clone(), false, patch, layout);
+                let position = inspector.selected + 1;
+                let total = detail.files.len();
+                state.subtitle = Some(if worktree {
+                    format!(
+                        "{path}  {position}/{total}  ·  commit {} vs worktree",
+                        short(&oid)
+                    )
+                } else {
+                    format!(
+                        "{path}  {position}/{total}  ·  introduced by {}",
+                        short(&oid)
+                    )
+                });
+                inspector.patch = Some(state);
+            }
+            Err(err) => {
+                inspector.patch = None;
+                inspector.error = Some(err.to_string());
+            }
+        }
+    }
+
+    pub fn short(oid: &str) -> String {
+        short(oid)
+    }
+}
+
+/// First seven characters of an object id, for labels.
+pub fn short(oid: &str) -> String {
+    oid.chars().take(7).collect()
+}
+
+/// Human date for a commit timestamp: `2026-11-10 09:52`.
+///
+/// Deliberately UTC and locale-independent: a `chrono`-free, dependency-free
+/// conversion keeps the binary small, and git's own `%at` is already seconds.
+pub fn timestamp(seconds: i64) -> String {
+    let (year, month, day, hour, minute) = civil_from_unix(seconds);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}")
+}
+
+/// Relative age against `now`, in the same dependency-free spirit.
+pub fn relative(seconds: i64, now: i64) -> String {
+    let delta = now.saturating_sub(seconds).max(0);
+    match delta {
+        0..=59 => "just now".to_owned(),
+        60..=3599 => format!("{}m ago", delta / 60),
+        3600..=86_399 => format!("{}h ago", delta / 3600),
+        86_400..=2_591_999 => format!("{}d ago", delta / 86_400),
+        2_592_000..=31_535_999 => format!("{}mo ago", delta / 2_592_000),
+        _ => format!("{}y ago", delta / 31_536_000),
+    }
+}
+
+/// OSC 52 clipboard sequence: the terminal copies the text, so no clipboard
+/// library, X server or platform-specific dependency is needed.
+pub fn copy_sequence(text: &str) -> String {
+    format!("\u{1b}]52;c;{}\u{7}", base64(text.as_bytes()))
+}
+
+/// Standard base64 with padding; 20 bytes in, 28 characters out for a sha.
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let word = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[(word >> 18) as usize & 0x3f] as char);
+        out.push(ALPHABET[(word >> 12) as usize & 0x3f] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[(word >> 6) as usize & 0x3f] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[word as usize & 0x3f] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Seconds since the Unix epoch, for the relative label. Reading the clock is
+/// the one impure thing the frame renderer does, so it is passed in by callers
+/// that care about reproducibility.
+pub fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Convert a Unix timestamp to a civil date, without a calendar crate.
+///
+/// Howard Hinnant's `civil_from_days` algorithm; it is exact for every date the
+/// project can meet and needs no allocation.
+fn civil_from_unix(seconds: i64) -> (i64, u32, u32, u32, u32) {
+    let days = seconds.div_euclid(86_400);
+    let rem = seconds.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    let hour = (rem / 3600) as u32;
+    let minute = ((rem % 3600) / 60) as u32;
+    (year, m as u32, d as u32, hour, minute)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_a_known_timestamp() {
+        // 2021-01-01T00:00:00Z
+        assert_eq!(timestamp(1_609_459_200), "2021-01-01 00:00");
+        assert_eq!(timestamp(0), "1970-01-01 00:00");
+    }
+
+    #[test]
+    fn relative_labels_cover_each_unit() {
+        let now = 1_700_000_000;
+        assert_eq!(relative(now, now), "just now");
+        assert_eq!(relative(now - 90, now), "1m ago");
+        assert_eq!(relative(now - 2 * 3600, now), "2h ago");
+        assert_eq!(relative(now - 3 * 86_400, now), "3d ago");
+        assert_eq!(relative(now - 70 * 86_400, now), "2mo ago");
+        assert_eq!(relative(now - 800 * 86_400, now), "2y ago");
+    }
+
+    #[test]
+    fn osc52_sequence_carries_the_id_as_base64() {
+        assert_eq!(base64(b"abc"), "YWJj");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(copy_sequence("abc"), "\u{1b}]52;c;YWJj\u{7}");
+    }
+
+    #[test]
+    fn short_ids_are_seven_characters() {
+        assert_eq!(short("0123456789abcdef"), "0123456");
+        assert_eq!(short("abc"), "abc");
+    }
+}

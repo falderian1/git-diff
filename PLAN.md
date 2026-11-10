@@ -62,6 +62,8 @@ Dependency budget (approximate, release + LTO + strip): ratatui, crossterm, clap
 - Paged loading (`--max-count=200`), incremental on scroll; selection never loses the cursor across refresh.
 - `Enter` opens the commit inspector: metadata, full message, changed files with numstat, and the selected file's patch in the same diff view.
 - Actions: checkout branch at commit, create branch/tag here, cherry-pick, revert, reset (soft/mixed/hard menu, hard requires typing the SHA), copy SHA, diff commit against worktree, filter history by author/message/path (`git log --author/--grep/-- <path>`).
+- Dates are drawn from the commit timestamp, not from "now": `7 years ago` is computed against the wall clock at draw time, the absolute date beside it never changes. Author badges are initials in a colour derived from the email, so the same person keeps the same colour between runs.
+- A cherry-pick or revert that conflicts leaves the repository mid-operation; the header shows the operation and the footer says how to continue or abort. The pane never pretends the action failed cleanly.
 
 Reference frames for these surfaces live in `docs/design/` (`screenshot_20261110_0952*.png`). They are layout references — lanes, ref pills, badges, density — not pixel targets.
 
@@ -106,17 +108,24 @@ git-diff/
       write.rs               stage, unstage, discard, apply_cached/worktree, commit
       watch.rs               notify-backed worktree watcher, Access events filtered
       jobs.rs                FIFO write queue + worker thread, job log
-      log.rs  graph.rs  refs.rs  stash.rs  merge.rs  sync.rs     (M3+)
+      log.rs                parse_log(bytes) -> [Commit], Repo::log / commit_detail
+      stats.rs              per-page +x -y from one --shortstat call, aligned by oid
+      actions.rs            checkout, branch, tag, cherry-pick, revert, reset
+      refs.rs  stash.rs  merge.rs  sync.rs                       (M4+)
     diff/
       unified.rs             parse(&str) -> FilePatch
       view.rs                rows for stacked / split / aligned, emphasis pairing
       word.rs                character-level emphasis, token-snapped regions
       patch.rs               build(&FilePatch, &[HunkSelection]) -> String
     syntax.rs                lazy, resumable per-line highlighting with checkpoints
+    history/
+      mod.rs                History state: pages, filters, inspector, place wiring
+      graph.rs              lane layout from parent lists, one glyph per cell
     ui/
-      layout.rs  worktree.rs  diff.rs  commit.rs                 (M6 adds the rest)
-      graph_view.rs  merge_view.rs  panels/  overlay.rs  widgets/  text.rs
-  tests/{frames/, cli.rs, parsers.rs, diff.rs, writes.rs, partial_patch.rs, perf.rs}
+      layout.rs  worktree.rs  diff.rs  commit.rs  history.rs     (M6 adds the rest)
+      merge_view.rs  panels/  overlay.rs  widgets/  text.rs
+  tests/{frames/, cli.rs, parsers.rs, diff.rs, writes.rs, partial_patch.rs,
+         log.rs, history_actions.rs, perf.rs}
   packaging/arch/PKGBUILD        source build: makedepends rust, depends git
   packaging/aur/git-diff-bin/    prebuilt musl binary package, no toolchain for the user
   .github/workflows/ci.yml       cargo test --locked, clippy -D warnings, fmt --check
@@ -166,7 +175,10 @@ Threading: main thread owns rendering and input only; workers communicate via `R
 | Discard lines | the rebuilt patch with `--reverse` on the worktree, after `--check` |
 | Commit | `git commit --file=- --cleanup=strip` (+`--amend`, `--signoff`); message on stdin, never `-m` quoting |
 | Undo commit | `git reset --soft HEAD^`, or `git update-ref -d HEAD` for a root commit — both keep the index, so the work stays staged |
-| History | `git log --topo-order --parents --date-order --max-count=N --skip=M --format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D --numstat` |
+| History | `git log --topo-order --date-order -M --no-color --max-count=N+1 --skip=M --format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b%x1f%D` (+ `--author=`, `--grep=`, `-- <path>`) — one record per commit, `0x1e` before and `0x1f` between fields |
+| Commit stats | `git log --no-walk=unsorted --format=%x1e%H --shortstat <oids…>` — one call per page, aligned back to the commits by oid, so a page of 200 rows costs two git processes and not 200 |
+| Commit detail | `git show --numstat -M -z --format=… <oid>`, plus `git diff <oid>^ <oid> -- <path>` (or `git diff <oid> -- <path>` for "vs worktree") through the same patch parser as the worktree |
+| Commit actions | `git checkout --detach <rev>`, `git switch <branch>`, `git branch <name> <rev>`, `git tag [-a -F -] <name> <rev>`, `git cherry-pick <rev>`, `git revert --no-edit <rev>`, `git reset --soft\|--mixed\|--hard <rev>` |
 | Refs | `git for-each-ref --format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream)%00%(upstream:track) refs/heads refs/remotes refs/tags` |
 | Conflict sides | `git show :1:<path>` / `:2:` / `:3:` |
 | Merge markers | `git merge-file -p --diff3 <ours> <base> <theirs>` |
@@ -258,7 +270,7 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 | M0 | Scaffold: crate, terminal guard, event loop, config, repo discovery, status list, git fixtures | `cargo test` green on the host, `cargo clippy --all-targets -- -D warnings` clean, goldens committed, `--frame` shows a correct file list for any repo |
 | M1 | Diff viewer: parse, stacked, syntax, hunk nav, search, split + aligned, word emphasis | All three layouts on a 50k-line file within budget — measured on a 100k-line file in release (`tests/perf.rs`): first paint 80–111 ms, 0.5–0.8 ms per frame, 3.6 ms to colour the first screen, 2.2 ms to jump to the end |
 | M2 | Staging + commit: multi-select, hunk/line stage/unstage/discard, composer, watcher, job log (the tree view moved to M4) | Green suite including `tests/partial_patch.rs` (built patches re-applied with `git apply --cached --check` and compared to an independently computed index blob), `tests/writes.rs`, and frame tests that assert the repository state after a headless key replay; external edits refresh without losing the cursor |
-| M3 | History + graph: paging, lanes, refs, stats, inspector, commit actions | Graph matches parent topology on criss-cross fixtures |
+| M3 | History + graph: paging, lanes, refs, stats, inspector, commit actions | `src/history/graph.rs` draws linear, merge, octopus and criss-cross histories (unit tests assert the cells cell-by-cell), the log pages 200 at a time with the cursor kept across refresh (`tests/log.rs`), and every action is exercised against a real repository (`tests/history_actions.rs`); a frame replay shows the list, a filtered list, an inspector and the sha-typing reset gate |
 | M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle |
 | M5 | Conflict resolver: banner, 3-pane, block accept, fine merge, continue/abort | Merge and rebase conflict scenarios pass end-to-end |
 | M6 | Hardening: perf, error taxonomy, help, packaging, README, man page, release pipeline | Release binary < 9 MB, clippy clean, snapshot suite green on CI, bare-host `cargo build --release` and `PKGBUILD` build both succeed (packagers use their own toolchain, not ours), and `release.yml` publishes checksummed x86_64/aarch64 musl binaries whose `ldd` proves no dynamic deps |

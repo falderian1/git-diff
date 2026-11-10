@@ -1,5 +1,5 @@
 repo  main
-3 staged  1 changes  0 conflicts  1 untracked
+1 changes  2 history   3 staged  1 changes  0 conflicts  1 untracked
 Staged (3)                              │ Cargo.toml  unstaged  stacked  +1  -1
   M Cargo.toml                          │ @@ -1,6 +1,6 @@
   M README.md                           │  1   [package]

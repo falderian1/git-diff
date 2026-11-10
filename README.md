@@ -4,14 +4,16 @@ VS Code's Source Control view, in the terminal: staged/unstaged lists, per-file
 diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and a
 3-pane conflict resolver — one static binary that shells out to your `git`.
 
-**Status: M2.** The worktree list, staging and committing work: repo discovery,
+**Status: M3.** The worktree list, staging and committing work: repo discovery,
 branch/upstream header, staged/changes/conflicts/untracked sections, per-file
 diffs in three layouts, hunk navigation, in-diff search, syntax colouring,
 stage/unstage/discard per file, hunk or selected line, a commit composer with
 amend/signoff, a cancellable FIFO write queue with a job log, and a worktree
 watcher that refreshes on outside edits — plus a headless `--frame` renderer
-that the snapshot tests run against. History, the graph, branches and the
-conflict resolver are M3–M5 (see `PLAN.md`).
+that the snapshot tests run against. History and the graph are in: paged log,
+lanes, ref pills, `+x −y` per commit, a commit inspector with the patch in the
+same diff view, and checkout/branch/tag/cherry-pick/revert/reset. Branches,
+stash and the conflict resolver are M4–M5 (see `PLAN.md`).
 
 ## Build and run
 
@@ -32,6 +34,20 @@ until M4) · `Enter`/`l` open the diff · `Space` stage or unstage · `x` discar
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
 `Ctrl+Z` undo the last commit · `F2` job log · `Ctrl+K` cancel queued writes.
 
+Places: `1` changes · `2` history. `Esc` walks back one level at a time.
+
+Keys, history: `j`/`k` move (the next page loads before you reach the bottom) ·
+`g`/`G` oldest/newest · `Enter` open the inspector · `a` filter by author ·
+`/` filter by message · `p` filter by path · `Esc` clear the filters, then
+leave the place · `b` new branch here · `t` new tag here · `c` cherry-pick ·
+`v` revert · `x` reset (soft/mixed/hard) · `o` check out this commit (detached)
+· `y` copy the sha (OSC 52, so it lands in your real clipboard) · `w` open the
+inspector showing what applying the commit now would do.
+
+Keys, inspector: `j`/`k` move between changed files · `w` toggle between the
+commit's own patch and "commit vs worktree" · `|` cycle the three layouts ·
+`/` search inside the patch · `Esc` back to the list.
+
 Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page · `g`/`G` start/end
 · `n` next match or next hunk · `p` previous hunk · `|` cycle
 stacked → split → aligned · `+`/`-` pan sideways · `/` search · `r` reload ·
@@ -42,6 +58,10 @@ Discarding a tracked change asks for the same key twice; deleting an untracked
 file asks you to type its name, because that content exists nowhere else. A batch
 of untracked files asks for the word `discard` — one file's name is not proof
 that you mean the batch.
+
+Resetting is the one action that can throw work away, so it asks twice: once for
+the mode, once for the mode's key — and `--hard` makes you type the sha, because
+`git reset --hard` is the only thing here that no other copy holds.
 
 Every write goes through one queue: the header shows the running job, `F2` lists
 what ran and what git said, and `Ctrl+K` drops writes that have not started. `q`

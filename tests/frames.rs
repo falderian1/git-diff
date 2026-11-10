@@ -134,6 +134,71 @@ fn clean_repo() -> Fixture {
     Fixture { _temp: temp, root }
 }
 
+/// Like [`git`], but with a pinned author/committer date, so a history frame
+/// does not depend on what day the test runs.
+fn git_dated(cwd: &Path, date: &str, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "git-diff tests")
+        .env("GIT_AUTHOR_EMAIL", "tests@localhost")
+        .env("GIT_COMMITTER_NAME", "git-diff tests")
+        .env("GIT_COMMITTER_EMAIL", "tests@localhost")
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_DATE", date)
+        .output()
+        .unwrap_or_else(|err| panic!("could not spawn git: {err}"));
+    assert!(
+        output.status.success(),
+        "`git {}` failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Three commits on `main`, one branch and one tag behind `HEAD`, all at pinned
+/// dates. The relative label ("5y ago") ages by design — refresh the dates if a
+/// golden starts drifting, remembering the frame is a snapshot and not a clock.
+fn history_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+
+    write(&root, "README.md", "one\n");
+    git(&root, &["add", "README.md"]);
+    git_dated(
+        &root,
+        "2021-01-01T00:00:00+0000",
+        &["commit", "-m", "initial skeleton"],
+    );
+
+    write(&root, "src/lib.rs", "pub fn one() {}\n");
+    git(&root, &["add", "src/lib.rs"]);
+    git_dated(
+        &root,
+        "2021-02-01T00:00:00+0000",
+        &["commit", "-m", "add the parser"],
+    );
+    git(&root, &["branch", "feature"]);
+
+    write(&root, "src/lib.rs", "pub fn one() -> u8 { 1 }\n");
+    git(&root, &["add", "src/lib.rs"]);
+    git_dated(
+        &root,
+        "2021-03-01T00:00:00+0000",
+        &["commit", "-m", "fix off-by-one"],
+    );
+    git(&root, &["tag", "v0.1.0", "HEAD~2"]);
+
+    Fixture { _temp: temp, root }
+}
+
 fn render(root: &Path, keys: Option<&str>) -> String {
     let cli = Cli {
         path: root.to_path_buf(),
@@ -592,4 +657,103 @@ fn a_rejected_commit_gives_the_message_back() {
         frame.contains("ctrl+enter commit") && frame.contains("boo"),
         "the draft survives a rejected commit:\n{frame}"
     );
+}
+
+// ---- history ---------------------------------------------------------
+
+#[test]
+fn history_lists_commits_with_refs_and_stats() {
+    let fixture = history_repo();
+    let frame = render(&fixture.root, Some("2"));
+
+    assert!(frame.contains("2 history"), "place tab missing:\n{frame}");
+    // Newest first, and the pinned dates keep the column stable.
+    let newest = frame.find("fix off-by-one").expect("newest commit");
+    let middle = frame.find("add the parser").expect("middle commit");
+    let oldest = frame.find("initial skeleton").expect("oldest commit");
+    assert!(
+        newest < middle && middle < oldest,
+        "commits are not newest first:\n{frame}"
+    );
+    assert!(
+        frame.contains("2021-03-01"),
+        "absolute date missing:\n{frame}"
+    );
+    assert!(frame.contains("v0.1.0"), "tag pill missing:\n{frame}");
+    assert!(frame.contains("feature"), "branch missing:\n{frame}");
+    assert!(frame.contains("+1"), "per-commit stats missing:\n{frame}");
+    assert!(frame.contains("git-diff tests"), "author missing:\n{frame}");
+    assert_snapshot("history.txt", &frame);
+}
+
+#[test]
+fn the_commit_inspector_shows_the_patch() {
+    let fixture = history_repo();
+    let frame = render(&fixture.root, Some("2,enter"));
+
+    assert!(frame.contains("Author:"), "metadata missing:\n{frame}");
+    assert!(
+        frame.contains("Files 1"),
+        "numstat header missing:\n{frame}"
+    );
+    assert!(frame.contains("src/lib.rs"), "file list missing:\n{frame}");
+    assert!(
+        frame.contains("pub fn one() -> u8"),
+        "the patch is not drawn in the same pane as the worktree diff:\n{frame}"
+    );
+    assert_snapshot("history_inspector.txt", &frame);
+}
+
+#[test]
+fn filtering_history_by_message_narrows_the_list() {
+    let fixture = history_repo();
+    let frame = render(&fixture.root, Some("2,/,p,a,r,s,e,r,enter"));
+
+    assert!(
+        frame.contains("add the parser"),
+        "the matching commit is gone:\n{frame}"
+    );
+    assert!(
+        !frame.contains("fix off-by-one"),
+        "a non-matching commit is still listed:\n{frame}"
+    );
+    assert!(
+        frame.contains("filtered"),
+        "the header hides the filter:\n{frame}"
+    );
+}
+
+#[test]
+fn a_branch_is_created_at_the_selected_commit() {
+    let fixture = history_repo();
+    // Newest is selected, so one `j` moves to "add the parser".
+    let frame = render(&fixture.root, Some("2,j,b,n,e,w,enter"));
+
+    let branches = git_out(&fixture.root, &["branch", "--list"]);
+    assert!(
+        branches.contains("new"),
+        "branch not created: {branches}\n{frame}"
+    );
+    let at = git_out(&fixture.root, &["rev-parse", "--short", "new"]);
+    let middle = git_out(&fixture.root, &["rev-parse", "--short", "main~1"]);
+    assert_eq!(
+        at.trim(),
+        middle.trim(),
+        "branch points at the wrong commit"
+    );
+}
+
+#[test]
+fn reset_hard_asks_for_the_sha_before_it_runs() {
+    let fixture = history_repo();
+    let short = git_out(&fixture.root, &["rev-parse", "--short", "HEAD"]);
+    let short = short.trim();
+    let frame = render(&fixture.root, Some("2,x,h"));
+
+    assert!(
+        frame.contains(&format!("type {short}")),
+        "a hard reset must ask for the sha it is about to discard:\n{frame}"
+    );
+    let subject = git_out(&fixture.root, &["log", "-1", "--pretty=%s"]);
+    assert_eq!(subject.trim(), "fix off-by-one", "the reset ran too early");
 }

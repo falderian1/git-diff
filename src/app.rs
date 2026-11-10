@@ -12,10 +12,12 @@ use crate::diff::patch::HunkSelection;
 use crate::diff::unified::{FilePatch, LineKind};
 use crate::diff::view::{self, Layout as DiffLayout, Model, Row as DiffRow};
 use crate::git::Repo;
+use crate::git::actions::ResetMode;
 use crate::git::jobs::{Jobs, Op, Outcome};
 use crate::git::repo::{Operation, RepoError};
 use crate::git::status::{Counts, Entry, Kind, Snapshot};
 use crate::git::watch::Watcher;
+use crate::history::{FilterKind, History};
 use crate::syntax::{self, PatchStyles};
 use crate::term::theme::{self, Theme};
 use crate::ui::commit::Composer;
@@ -51,9 +53,22 @@ pub enum Pending {
     },
     /// Discard one hunk or line range: the patch is applied in reverse to the
     /// working tree, so it is built here and only *applied* on confirmation.
-    DiscardPatch { patch: String },
+    DiscardPatch {
+        patch: String,
+    },
     /// `git reset --soft HEAD~1` — keeps the changes staged.
     UndoCommit,
+    /// A reset to an older commit. `mode` decides how much is discarded, which
+    /// is why `Hard` is the one that asks for the sha to be typed.
+    Reset {
+        mode: ResetMode,
+        rev: String,
+    },
+    /// Leave the current branch and check out a commit.
+    CheckoutCommit(String),
+    CherryPick(String),
+    /// Revert a commit by creating its inverse on the current branch.
+    Revert(String),
 }
 
 impl Pending {
@@ -65,6 +80,21 @@ impl Pending {
             }
             Self::DiscardPatch { .. } => "discard this change".to_owned(),
             Self::UndoCommit => "undo the last commit (keeps it staged)".to_owned(),
+            Self::Reset { mode, rev } => {
+                format!(
+                    "reset --{} to {}",
+                    mode.as_str(),
+                    crate::history::short(rev)
+                )
+            }
+            Self::CheckoutCommit(oid) => {
+                format!(
+                    "leave this branch and check out {}",
+                    crate::history::short(oid)
+                )
+            }
+            Self::CherryPick(oid) => format!("cherry-pick {}", crate::history::short(oid)),
+            Self::Revert(oid) => format!("revert {}", crate::history::short(oid)),
         }
     }
 }
@@ -88,11 +118,40 @@ pub enum Confirm {
     },
 }
 
+/// A one-line text prompt: filters, branch names, tag names.
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub title: &'static str,
+    pub hint: &'static str,
+    pub value: String,
+}
+
+/// What a prompt will do with the text it collects.
+pub enum PromptKind {
+    Filter(FilterKind),
+    Branch { at: String },
+    Tag { at: String },
+}
+
+/// The reset menu: one key chooses how much of the worktree survives.
+pub struct ResetMenu {
+    pub oid: String,
+}
+
 /// Everything that takes over the screen or the key map.
 pub enum Overlay {
     Composer(Composer),
     Confirm(Confirm),
     Jobs,
+    Prompt(Prompt),
+    Reset(ResetMenu),
+}
+
+/// Which place the app is showing: the two keys out of five that exist so far.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    Changes,
+    History,
 }
 
 /// The four sections of the worktree view, in display order.
@@ -147,6 +206,9 @@ pub enum Row {
 pub struct DiffState {
     pub path: String,
     pub staged: bool,
+    /// Replaces the "staged / unstaged" label in the pane header; the history
+    /// inspector uses it to say which commit the patch came from.
+    pub subtitle: Option<String>,
     pub patch: FilePatch,
     pub model: Model,
     pub styles: PatchStyles,
@@ -197,6 +259,7 @@ impl DiffState {
         Self {
             path,
             staged,
+            subtitle: None,
             patch,
             model,
             styles,
@@ -271,6 +334,11 @@ pub struct App {
     pub selected: usize,
     pub list_state: ListState,
     pub focus: Focus,
+    pub place: Place,
+    pub history: History,
+    /// Rows the history list can show, written by the renderer and read by the
+    /// key handler: paging and cursor clamping both need it.
+    pub history_height: usize,
     /// Set by `--no-syntax`; also implied by a build without the feature.
     pub no_syntax: bool,
     pub diff: Option<DiffState>,
@@ -318,6 +386,9 @@ impl App {
             selected: 0,
             list_state: ListState::default(),
             focus: Focus::Worktree,
+            place: Place::Changes,
+            history: History::new(),
+            history_height: 1,
             no_syntax: cli.no_syntax,
             diff: None,
             diff_layout: DiffLayout::default(),
@@ -445,6 +516,10 @@ impl App {
         if let Err(err) = self.refresh_quiet() {
             self.notice = Some(format!("refresh failed: {err}"));
             return;
+        }
+        if self.place == Place::History {
+            // A commit, checkout or reset rewrites what the log shows.
+            self.history.reload(&self.repo);
         }
         if self.notice.is_none() {
             self.notice = message.filter(|text| !text.is_empty());
@@ -626,12 +701,34 @@ impl App {
                 Some(Overlay::Composer(_)) => self.handle_composer_key(key),
                 Some(Overlay::Confirm(_)) => self.handle_confirm_key(key),
                 Some(Overlay::Jobs) => self.handle_jobs_key(key, ctrl),
+                Some(Overlay::Prompt(_)) => self.handle_prompt_key(key, ctrl),
+                Some(Overlay::Reset(_)) => self.handle_reset_key(key),
                 None => false,
             };
         }
 
-        if self.diff.as_ref().is_some_and(|diff| diff.searching) {
+        // A search box swallows digits: `1` in a query is a character, not a
+        // request to change place.
+        if self.place == Place::Changes && self.diff.as_ref().is_some_and(|diff| diff.searching) {
             return self.handle_search_key(key);
+        }
+
+        // Places are switched from anywhere: they are navigation, not a mode
+        // inside a pane.
+        match key.code {
+            KeyCode::Char('1') => {
+                self.enter_place(Place::Changes);
+                return true;
+            }
+            KeyCode::Char('2') => {
+                self.enter_place(Place::History);
+                return true;
+            }
+            _ => {}
+        }
+
+        if self.place == Place::History {
+            return self.handle_history_key(key, ctrl);
         }
 
         match self.focus {
@@ -989,6 +1086,19 @@ impl App {
     /// everything else is recoverable from the index and only needs a second
     /// press.
     fn confirm_for(&self, pending: Pending, key: KeyCode) -> Confirm {
+        // `reset --hard` destroys worktree changes that no other copy holds, so
+        // it is the one action in the history pane that asks for the sha.
+        if let Pending::Reset {
+            mode: ResetMode::Hard,
+            rev,
+        } = &pending
+        {
+            return Confirm::Typed {
+                expected: crate::history::short(rev),
+                pending,
+                typed: String::new(),
+            };
+        }
         let untracked = match &pending {
             Pending::Discard { untracked, .. } => untracked.clone(),
             _ => Vec::new(),
@@ -1164,6 +1274,10 @@ impl App {
                 });
             }
             Pending::UndoCommit => self.submit(Op::UndoCommit),
+            Pending::Reset { mode, rev } => self.submit(Op::Reset { mode, rev }),
+            Pending::CheckoutCommit(oid) => self.submit(Op::CheckoutDetached(oid)),
+            Pending::CherryPick(oid) => self.submit(Op::CherryPick(oid)),
+            Pending::Revert(oid) => self.submit(Op::Revert(oid)),
         }
     }
 
@@ -1422,6 +1536,370 @@ impl App {
             self.selected = index;
             self.list_state.select(Some(index));
         }
+    }
+
+    // ---- places --------------------------------------------------------
+
+    /// Switch places. `Changes` refreshes the worktree on the way back, because
+    /// a checkout or reset done from the history pane rewrites it.
+    pub fn enter_place(&mut self, place: Place) {
+        self.place = place;
+        match place {
+            Place::History => {
+                self.overlay = None;
+                // Always re-read: a commit made in the worktree pane changes
+                // what the log should show, and `reload` keeps the cursor on
+                // the same commit when it is still in the list.
+                self.history.reload(&self.repo);
+            }
+            Place::Changes => {
+                self.history.close_inspector();
+                if let Err(err) = self.refresh_quiet() {
+                    self.notice = Some(format!("refresh failed: {err}"));
+                }
+            }
+        }
+    }
+
+    // ---- history -------------------------------------------------------
+
+    fn handle_history_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        if self.history.inspector.is_some() {
+            return self.handle_inspector_key(key, ctrl);
+        }
+        let height = self.history_height;
+        let half = (height / 2).max(1) as isize;
+        match key.code {
+            KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Esc => {
+                if self.history.filtered() {
+                    self.history.clear_filters(&self.repo);
+                } else {
+                    self.enter_place(Place::Changes);
+                }
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.history.move_selection(1, height);
+                self.maybe_load_more();
+            }
+            KeyCode::Char('k') | KeyCode::Up => self.history.move_selection(-1, height),
+            KeyCode::PageDown => {
+                self.history.move_selection(height.max(1) as isize, height);
+                self.maybe_load_more();
+            }
+            KeyCode::PageUp => self
+                .history
+                .move_selection(-(height.max(1) as isize), height),
+            KeyCode::Char('d') if ctrl => {
+                self.history.move_selection(half, height);
+                self.maybe_load_more();
+            }
+            KeyCode::Char('u') if ctrl => self.history.move_selection(-half, height),
+            KeyCode::Char('g') | KeyCode::Home => self.history.select_edge(false, height),
+            KeyCode::Char('G') | KeyCode::End => {
+                self.history.select_edge(true, height);
+                self.maybe_load_more();
+            }
+            KeyCode::Enter => {
+                let history = &mut self.history;
+                history.open_inspector(&self.repo);
+            }
+            KeyCode::Char('r') => self.history.reload(&self.repo),
+            KeyCode::Char('/') => self.start_prompt(PromptKind::Filter(FilterKind::Message)),
+            KeyCode::Char('a') => self.start_prompt(PromptKind::Filter(FilterKind::Author)),
+            KeyCode::Char('p') => self.start_prompt(PromptKind::Filter(FilterKind::Path)),
+            KeyCode::Char('b') => {
+                if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
+                    self.start_prompt(PromptKind::Branch { at: oid });
+                }
+            }
+            KeyCode::Char('t') => {
+                if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
+                    self.start_prompt(PromptKind::Tag { at: oid });
+                }
+            }
+            KeyCode::Char('y') => self.copy_sha(),
+            KeyCode::Char('w') => {
+                let history = &mut self.history;
+                history.open_inspector(&self.repo);
+                history.open_file(&self.repo, true);
+            }
+            KeyCode::Char('o') => {
+                if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
+                    let pending = Pending::CheckoutCommit(oid);
+                    self.overlay = Some(Overlay::Confirm(
+                        self.confirm_for(pending, KeyCode::Char('o')),
+                    ));
+                }
+            }
+            KeyCode::Char('c') => {
+                if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
+                    let pending = Pending::CherryPick(oid);
+                    self.overlay = Some(Overlay::Confirm(
+                        self.confirm_for(pending, KeyCode::Char('c')),
+                    ));
+                }
+            }
+            KeyCode::Char('v') => {
+                if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
+                    let pending = Pending::Revert(oid);
+                    self.overlay = Some(Overlay::Confirm(
+                        self.confirm_for(pending, KeyCode::Char('v')),
+                    ));
+                }
+            }
+            KeyCode::Char('x') => {
+                if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
+                    self.overlay = Some(Overlay::Reset(ResetMenu { oid }));
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn handle_inspector_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        // A patch search owns the keyboard while it is open.
+        if self
+            .history
+            .inspector
+            .as_ref()
+            .and_then(|inspector| inspector.patch.as_ref())
+            .is_some_and(|patch| patch.searching)
+        {
+            return self.handle_inspector_search_key(key);
+        }
+        let height = self.history_height;
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.history.close_inspector(),
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.history.inspector_select(1, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.history.inspector_select(-1, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.history.inspector_select(-(height as isize), height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.history.inspector_select(height as isize, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('w') => self.toggle_inspector_side(),
+            KeyCode::Char('|') => {
+                self.diff_layout = self.diff_layout.next();
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('/') => {
+                if let Some(inspector) = self.history.inspector.as_mut()
+                    && let Some(patch) = inspector.patch.as_mut()
+                {
+                    patch.searching = true;
+                    patch.query = Some(String::new());
+                }
+            }
+            KeyCode::Char('d') if ctrl => {
+                self.history.inspector_select(height as isize, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('u') if ctrl => {
+                self.history.inspector_select(-(height as isize), height);
+                self.open_inspector_file(false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn open_inspector_file(&mut self, worktree: bool) {
+        let history = &mut self.history;
+        history.open_file(&self.repo, worktree);
+    }
+
+    /// Flip between "what the commit changed" and "what applying it now would do".
+    fn toggle_inspector_side(&mut self) {
+        let worktree = self
+            .history
+            .inspector
+            .as_ref()
+            .and_then(|inspector| inspector.patch.as_ref())
+            .and_then(|patch| patch.subtitle.as_ref())
+            .is_some_and(|subtitle| subtitle.contains("vs worktree"));
+        self.open_inspector_file(!worktree);
+    }
+
+    fn handle_inspector_search_key(&mut self, key: KeyEvent) -> bool {
+        let Some(inspector) = self.history.inspector.as_mut() else {
+            return false;
+        };
+        let Some(patch) = inspector.patch.as_mut() else {
+            return false;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                patch.searching = false;
+                patch.query = None;
+            }
+            KeyCode::Enter => {
+                patch.searching = false;
+                if let Some(query) = patch.query.clone()
+                    && let Some(row) = patch.model.find(&query, patch.row + 1)
+                {
+                    patch.jump_to(row);
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(query) = patch.query.as_mut() {
+                    query.pop();
+                }
+            }
+            KeyCode::Char(ch) => {
+                if let Some(query) = patch.query.as_mut() {
+                    query.push(ch);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// Fetch the next page before the cursor reaches the last loaded commit.
+    fn maybe_load_more(&mut self) {
+        if self.history.exhausted || self.history.loading {
+            return;
+        }
+        if self.history.selected + 10 >= self.history.commits.len() {
+            self.history.load_more(&self.repo);
+        }
+    }
+
+    fn start_prompt(&mut self, kind: PromptKind) {
+        let (title, hint) = match &kind {
+            PromptKind::Filter(filter) => (filter.title(), filter.hint()),
+            PromptKind::Branch { .. } => ("new branch", " at the selected commit"),
+            PromptKind::Tag { .. } => ("new tag", " at the selected commit"),
+        };
+        self.notice = None;
+        self.overlay = Some(Overlay::Prompt(Prompt {
+            kind,
+            title,
+            hint,
+            value: String::new(),
+        }));
+    }
+
+    fn handle_prompt_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        let Some(Overlay::Prompt(mut prompt)) = self.overlay.take() else {
+            return false;
+        };
+        if ctrl && !matches!(key.code, KeyCode::Char('c')) {
+            self.overlay = Some(Overlay::Prompt(prompt));
+            return false;
+        }
+        match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Enter => self.apply_prompt(prompt),
+            KeyCode::Backspace => {
+                prompt.value.pop();
+                self.overlay = Some(Overlay::Prompt(prompt));
+            }
+            KeyCode::Char(ch) => {
+                prompt.value.push(ch);
+                self.overlay = Some(Overlay::Prompt(prompt));
+            }
+            _ => {
+                self.overlay = Some(Overlay::Prompt(prompt));
+                return false;
+            }
+        }
+        true
+    }
+
+    fn apply_prompt(&mut self, prompt: Prompt) {
+        let value = prompt.value.trim().to_owned();
+        match prompt.kind {
+            PromptKind::Filter(kind) => {
+                self.history.set_filter(kind, &value, &self.repo);
+            }
+            PromptKind::Branch { at } => {
+                if value.is_empty() {
+                    self.notice = Some("a branch needs a name".to_owned());
+                    return;
+                }
+                self.submit(Op::CreateBranch { name: value, at });
+            }
+            PromptKind::Tag { at } => {
+                if value.is_empty() {
+                    self.notice = Some("a tag needs a name".to_owned());
+                    return;
+                }
+                self.submit(Op::CreateTag {
+                    name: value,
+                    at,
+                    message: None,
+                });
+            }
+        }
+    }
+
+    fn handle_reset_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Overlay::Reset(menu)) = self.overlay.take() else {
+            return false;
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Char('s') => self.request_reset(ResetMode::Soft, menu.oid),
+            KeyCode::Char('m') => self.request_reset(ResetMode::Mixed, menu.oid),
+            KeyCode::Char('h') => self.request_reset(ResetMode::Hard, menu.oid),
+            _ => {
+                self.overlay = Some(Overlay::Reset(menu));
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Two steps: the menu chooses the mode, then the confirm repeats that
+    /// mode's key (or asks for the sha, for `--hard`).
+    fn request_reset(&mut self, mode: ResetMode, rev: String) {
+        let key = KeyCode::Char(match mode {
+            ResetMode::Soft => 's',
+            ResetMode::Mixed => 'm',
+            ResetMode::Hard => 'h',
+        });
+        let pending = Pending::Reset { mode, rev };
+        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending, key)));
+    }
+
+    /// Copy the selected sha with OSC 52, which every modern terminal turns into
+    /// a clipboard write without needing a clipboard library or an X server.
+    fn copy_sha(&mut self) {
+        let Some(commit) = self.history.selected_commit() else {
+            return;
+        };
+        let oid = commit.oid.clone();
+        if self.synchronous {
+            // A replayed frame writes nothing to the terminal but its own text.
+            self.notice = Some(format!("copied {oid}"));
+            return;
+        }
+        let sequence = crate::history::copy_sequence(&oid);
+        {
+            use std::io::Write as _;
+            let mut out = std::io::stdout();
+            if out
+                .write_all(sequence.as_bytes())
+                .and_then(|_| out.flush())
+                .is_err()
+            {
+                self.notice = Some(oid);
+                return;
+            }
+        }
+        self.notice = Some("copied the commit id".to_owned());
     }
 }
 
