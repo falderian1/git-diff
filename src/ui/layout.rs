@@ -1,15 +1,16 @@
 //! Screen frame: a two-line header, the sidebar and diff panes, a footer.
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 
-use crate::app::{App, Focus};
+use crate::app::{App, Confirm, Focus, Overlay};
 use crate::cli::Layout as SidebarLayout;
+use crate::git::jobs::JobState;
 use crate::git::status::{Counts, Head};
-use crate::ui::{diff, worktree};
+use crate::ui::{commit, diff, worktree};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal.
@@ -19,6 +20,44 @@ fn sidebar_width(width: u16) -> u16 {
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
+
+    // Overlays own the whole screen: a modal that shares space with the list it
+    // is about to change invites mis-readings.
+    match &app.overlay {
+        Some(Overlay::Composer(composer)) => {
+            // A refusal ("a commit needs a subject") must be visible without
+            // closing the composer and losing what was typed, so the notice
+            // takes the last line instead of the composer's footer.
+            let (composer_area, notice_area) = match &app.notice {
+                Some(_) if area.height > 4 => (
+                    Rect {
+                        height: area.height - 1,
+                        ..area
+                    },
+                    Some(Rect {
+                        y: area.y + area.height - 1,
+                        height: 1,
+                        ..area
+                    }),
+                ),
+                _ => (area, None),
+            };
+            commit::draw(frame, composer, &app.theme, composer_area, app.jobs.busy());
+            if let (Some(notice), Some(notice_area)) = (&app.notice, notice_area) {
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(notice.clone(), app.theme.modified))),
+                    notice_area,
+                );
+            }
+            return;
+        }
+        Some(Overlay::Jobs) => {
+            draw_jobs(frame, app, area);
+            return;
+        }
+        Some(Overlay::Confirm(_)) | None => {}
+    }
+
     let chunks = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
@@ -47,6 +86,50 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     diff::draw(frame, app, panes[2]);
 
     frame.render_widget(Paragraph::new(footer_line(app)), chunks[2]);
+}
+
+/// The write log, newest last: the same order a terminal history reads.
+fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = &app.theme;
+    let mut lines = vec![Line::from(Span::styled(
+        "Job log — esc close  ctrl-k cancel queued",
+        theme.dim,
+    ))];
+    let log = app.jobs.log();
+    if log.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "  Nothing has been written yet.",
+            theme.dim,
+        )));
+    }
+    for job in log {
+        let (label, style) = match job.state {
+            JobState::Queued => ("queued", theme.dim),
+            JobState::Running => ("running", theme.modified),
+            JobState::Done { ok: true } => ("done", theme.added),
+            JobState::Done { ok: false } => ("failed", theme.deleted),
+            JobState::Cancelled => ("cancelled", theme.dim),
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{label:>9}  "), style),
+            Span::styled(job.label.clone(), Style::default()),
+            Span::styled(
+                if job.detail.is_empty() {
+                    String::new()
+                } else {
+                    format!("  {}", job.detail)
+                },
+                theme.dim,
+            ),
+        ]));
+    }
+    // The newest entries are the ones worth reading (the failure you pressed
+    // F2 for), and there is no scrolling, so the oldest scroll off the top.
+    let room = area.height.saturating_sub(1) as usize;
+    let overflow = lines.len().saturating_sub(room + 1);
+    let lines: Vec<Line<'static>> = lines.into_iter().skip(overflow).collect();
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn header_lines(app: &App) -> Vec<Line<'static>> {
@@ -83,6 +166,10 @@ fn header_lines(app: &App) -> Vec<Line<'static>> {
         }
     }
 
+    if let Some(running) = app.jobs.running() {
+        first.push(Span::styled(format!("  … {running}"), theme.modified));
+    }
+
     if let Some(operation) = app.operation {
         first.push(Span::raw("  "));
         first.push(Span::styled(
@@ -115,6 +202,13 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
         ));
     }
 
+    if !app.marked.is_empty() {
+        spans.push(Span::styled(
+            format!("  {} marked", app.marked.len()),
+            theme.selected,
+        ));
+    }
+
     if app.layout == SidebarLayout::Tree {
         spans.push(Span::styled("  [tree: M4]", theme.dim));
     }
@@ -124,14 +218,47 @@ fn second_header(app: &App) -> Vec<Span<'static>> {
 
 fn footer_line(app: &App) -> Line<'static> {
     let theme = &app.theme;
+
+    // A confirmation is a prompt, not a notice: it must never be overwritten by
+    // the message describing the job that is about to run.
+    if let Some(Some(prompt)) = app.overlay.as_ref().map(|overlay| match overlay {
+        Overlay::Confirm(confirm) => Some(match confirm {
+            Confirm::Again { hint, .. } => hint.clone(),
+            Confirm::Typed {
+                pending,
+                expected,
+                typed,
+            } => format!(
+                "{} · type {expected} then enter · typed: {typed}",
+                pending.describe()
+            ),
+        }),
+        _ => None,
+    }) {
+        // A notice raised while the prompt is up explains a rejected attempt
+        // ("that is not the name"), so it rides along rather than being hidden.
+        let text = match &app.notice {
+            Some(notice) => format!("{prompt}  ·  {notice}"),
+            None => prompt,
+        };
+        return Line::from(Span::styled(
+            text,
+            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+        ));
+    }
+
     if let Some(notice) = &app.notice {
         return Line::from(Span::styled(notice.clone(), theme.modified));
     }
 
     let keys = match app.focus {
-        Focus::Diff => "q quit  esc back  j/k move  n/p hunk  | layout  / find  r reload",
-        Focus::Worktree if app.rows.is_empty() => "q quit  r refresh",
-        Focus::Worktree => "q quit  enter diff  j/k move  r refresh  t tree",
+        Focus::Diff => {
+            "q quit  esc back  space stage hunk  v lines  n/p hunk  | layout  / find  r reload"
+        }
+        Focus::Worktree if app.rows.is_empty() => "q quit  r refresh  c commit (nothing staged)",
+        Focus::Worktree => {
+            "q quit  space stage  enter diff  m mark  x discard  c commit  a amend  f2 log"
+        }
     };
 
     if app.focus == Focus::Diff {

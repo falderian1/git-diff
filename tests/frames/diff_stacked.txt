@@ -37,4 +37,4 @@ Untracked (1)                           │  6   description = "demo crate"
                                         │
                                         │
                                         │
-Cargo.toml   q quit  esc back  j/k move  n/p hunk  | layout  / find  r reload
+Cargo.toml   q quit  esc back  space stage hunk  v lines  n/p hunk  | layout  / find  r reload

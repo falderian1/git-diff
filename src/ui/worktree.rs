@@ -32,7 +32,7 @@ fn list_items(app: &App) -> Vec<ListItem<'static>> {
     let theme = &app.theme;
     let mut items = Vec::with_capacity(app.rows.len());
 
-    for row in &app.rows {
+    for (position, row) in app.rows.iter().enumerate() {
         match row {
             Row::Header { group, count } => {
                 // A blank line between sections, never before the first one:
@@ -48,8 +48,18 @@ fn list_items(app: &App) -> Vec<ListItem<'static>> {
             Row::Entry { index, .. } => {
                 let entry = &app.snapshot.entries[*index];
                 let indicator = entry.indicator();
+                // A one-character mark column: the list highlight is invisible
+                // in the depth-independent `--frame` snapshots, and a mark has
+                // to be testable there.
+                // The row index decides the group, not the path: an `MM` file is
+                // listed twice and only one of those rows can be marked.
+                let group = app.group_at(position);
+                let marked = app
+                    .marked
+                    .iter()
+                    .any(|mark| mark.path == entry.path && Some(mark.group) == group);
                 let mut spans = vec![
-                    Span::raw("  "),
+                    Span::styled(if marked { "* " } else { "  " }, theme.selected),
                     Span::styled(indicator.to_string(), theme.for_status(indicator)),
                     Span::raw(" "),
                     Span::styled(entry.path.clone(), theme.path),

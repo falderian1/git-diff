@@ -37,4 +37,4 @@ Untracked (1)                           │
                                         │
                                         │
                                         │
-Cargo.toml   q quit  enter diff  j/k move  r refresh  t tree
+Cargo.toml   q quit  space stage  enter diff  m mark  x discard  c commit  a amend  f2 log

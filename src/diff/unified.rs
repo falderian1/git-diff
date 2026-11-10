@@ -73,6 +73,10 @@ pub struct FilePatch {
     pub old_path: Option<String>,
     pub new_path: Option<String>,
     pub change: Option<Change>,
+    /// The mode a brand-new file is created with (`new file mode 100755`), so a
+    /// replayed patch creates an executable or a symlink with the mode git
+    /// chose rather than guessing 100644.
+    pub mode: Option<String>,
     pub binary: bool,
     pub hunks: Vec<Hunk>,
 }
@@ -119,8 +123,62 @@ fn bad(line: &str, reason: &'static str) -> PatchError {
 }
 
 fn strip_path_prefix(raw: &str, prefix: &str) -> String {
-    let unquoted = raw.trim_start_matches('"').trim_end_matches('"');
-    unquoted.strip_prefix(prefix).unwrap_or(unquoted).to_owned()
+    let path = unquote(raw);
+    path.strip_prefix(prefix).unwrap_or(&path).to_owned()
+}
+
+/// Undo the quoting git applies to paths that contain a tab, a quote or a byte
+/// that is not printable ASCII: `"a\tb"` becomes a tab, `"a\\b"` one backslash.
+/// Unquoted input is returned untouched, because a path may legally contain
+/// spaces or quotes that git chose not to escape.
+fn unquote(raw: &str) -> String {
+    let Some(inner) = raw
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+    else {
+        return raw.to_owned();
+    };
+
+    let mut out = Vec::with_capacity(inner.len());
+    let mut chars = inner.bytes();
+    while let Some(byte) = chars.next() {
+        if byte != b'\\' {
+            out.push(byte);
+            continue;
+        }
+        match chars.next() {
+            Some(b'a') => out.push(0x07),
+            Some(b'b') => out.push(0x08),
+            Some(b'f') => out.push(0x0c),
+            Some(b'n') => out.push(b'\n'),
+            Some(b'r') => out.push(b'\r'),
+            Some(b't') => out.push(b'\t'),
+            Some(b'v') => out.push(0x0b),
+            Some(b'\\') => out.push(b'\\'),
+            Some(b'"') => out.push(b'"'),
+            // Octal escape, one to three digits, as git writes non-ASCII bytes.
+            Some(digit @ b'0'..=b'7') => {
+                let mut value = u32::from(digit - b'0');
+                for _ in 0..2 {
+                    match chars.clone().next() {
+                        Some(next @ b'0'..=b'7') => {
+                            value = value * 8 + u32::from(next - b'0');
+                            chars.next();
+                        }
+                        _ => break,
+                    }
+                }
+                out.push(value as u8);
+            }
+            Some(other) => {
+                out.push(b'\\');
+                out.push(other);
+            }
+            None => out.push(b'\\'),
+        }
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Parse a whole patch into file sections.
@@ -226,13 +284,39 @@ pub fn parse(patch: &str) -> Result<Vec<FilePatch>, PatchError> {
 /// `a/src/x.rs b/src/x.rs` — both sides may contain spaces, so split on the
 /// ` b/` boundary that separates them.
 fn split_diff_git_paths(rest: &str) -> Result<(String, String), PatchError> {
-    let marker = " b/";
-    let Some(index) = rest.find(marker) else {
-        return Err(bad(rest, "`diff --git` header without a ` b/` separator"));
+    // Either path can be quoted on its own — git quotes only the name that
+    // needs it, and a rename can therefore have one quoted and one plain.
+    let (old, new) = if rest.starts_with('"') {
+        let end = closing_quote(rest)
+            .ok_or_else(|| bad(rest, "unterminated quoted path in `diff --git` header"))?;
+        let (old, tail) = rest.split_at(end + 1);
+        let new = tail.trim_start();
+        if new.is_empty() {
+            return Err(bad(rest, "`diff --git` header with only one path"));
+        }
+        (old, new)
+    } else if let Some(index) = rest.find(" b/") {
+        (&rest[..index], &rest[index + 1..])
+    } else if let Some(index) = rest.find(" \"b/") {
+        (&rest[..index], &rest[index + 1..])
+    } else {
+        return Err(bad(rest, "`diff --git` header without a second path"));
     };
-    let old = strip_path_prefix(&rest[..index], "a/");
-    let new = strip_path_prefix(&rest[index + 1..], "b/");
-    Ok((old, new))
+
+    Ok((strip_path_prefix(old, "a/"), strip_path_prefix(new, "b/")))
+}
+
+/// Byte index of the quote that closes a quoted path, honouring `\\"` escapes.
+fn closing_quote(raw: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (index, character) in raw.char_indices().skip(1) {
+        match character {
+            '"' if !escaped => return Some(index),
+            '\\' if !escaped => escaped = true,
+            _ => escaped = false,
+        }
+    }
+    None
 }
 
 fn parse_file_header(raw: &str, file: &mut FilePatch) {
@@ -249,14 +333,15 @@ fn parse_file_header(raw: &str, file: &mut FilePatch) {
         } else {
             file.change = Some(Change::Deleted);
         }
-    } else if trimmed.starts_with("new file mode") {
+    } else if let Some(mode) = trimmed.strip_prefix("new file mode ") {
         file.change = Some(Change::Added);
+        file.mode = Some(mode.trim().to_owned());
     } else if trimmed.starts_with("deleted file mode") {
         file.change = Some(Change::Deleted);
     } else if let Some(path) = trimmed.strip_prefix("rename from ") {
-        file.old_path = Some(path.to_owned());
+        file.old_path = Some(unquote(path));
     } else if let Some(path) = trimmed.strip_prefix("rename to ") {
-        file.new_path = Some(path.to_owned());
+        file.new_path = Some(unquote(path));
     } else if trimmed.starts_with("Binary files ") || trimmed == "GIT binary patch" {
         file.binary = true;
     }
@@ -391,6 +476,42 @@ Binary files a/logo.png and b/logo.png differ
         assert_eq!(files[0].new_path.as_deref(), Some("new.rs"));
         assert!(files[1].binary);
         assert!(files[1].hunks.is_empty());
+    }
+
+    #[test]
+    fn unquotes_escaped_paths() {
+        // git quotes a path containing a tab as "a/tab\there.txt" and a byte
+        // that is not printable ASCII as an octal escape.
+        let patch = "\
+diff --git \"a/tab\\there.txt\" \"b/tab\\there.txt\"
+--- \"a/tab\\there.txt\"
++++ \"b/tab\\there.txt\"
+@@ -1 +1 @@
+-old
++new
+diff --git \"a/caf\\303\\251.txt\" \"b/caf\\303\\251.txt\"
+rename from \"caf\\303\\251.txt\"
+rename to \"caf\\303\\251.txt\"
+";
+        let files = parse(patch).expect("should parse");
+        assert_eq!(files[0].new_path.as_deref(), Some("tab\there.txt"));
+        assert_eq!(files[1].new_path.as_deref(), Some("caf\u{e9}.txt"));
+    }
+
+    #[test]
+    fn keeps_the_mode_of_a_new_file() {
+        let patch = "\
+diff --git a/run.sh b/run.sh
+new file mode 100755
+index 0000000..1111111
+--- /dev/null
++++ b/run.sh
+@@ -0,0 +1 @@
++#!/bin/sh
+";
+        let files = parse(patch).expect("should parse");
+        assert_eq!(files[0].change, Some(Change::Added));
+        assert_eq!(files[0].mode.as_deref(), Some("100755"));
     }
 
     #[test]

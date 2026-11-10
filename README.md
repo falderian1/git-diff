@@ -4,12 +4,14 @@ VS Code's Source Control view, in the terminal: staged/unstaged lists, per-file
 diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and a
 3-pane conflict resolver — one static binary that shells out to your `git`.
 
-**Status: M1.** The worktree list and the diff pane work: repo discovery,
+**Status: M2.** The worktree list, staging and committing work: repo discovery,
 branch/upstream header, staged/changes/conflicts/untracked sections, per-file
-diffs in three layouts, hunk navigation, in-diff search, syntax colouring —
-plus a headless `--frame` renderer that the snapshot tests run against. Staging,
-history, the graph, branches and the conflict resolver are M2–M5 (see
-`PLAN.md`).
+diffs in three layouts, hunk navigation, in-diff search, syntax colouring,
+stage/unstage/discard per file, hunk or selected line, a commit composer with
+amend/signoff, a cancellable FIFO write queue with a job log, and a worktree
+watcher that refreshes on outside edits — plus a headless `--frame` renderer
+that the snapshot tests run against. History, the graph, branches and the
+conflict resolver are M3–M5 (see `PLAN.md`).
 
 ## Build and run
 
@@ -20,18 +22,37 @@ floor) and `git` ≥ 2.30 on `PATH`.
 cargo build --release
 ./target/release/git-diff          # the current directory
 ./target/release/git-diff ~/src/thing
-./target/release/git-diff --no-syntax      # plain text: no syntax colours
-cargo build --release --no-default-features  # 1.3 MB binary, no syntect at all
+./target/release/git-diff --no-syntax      # skip syntax colouring
+cargo build --release --no-default-features  # ~1.3 MB binary (3.3 MB with syntect)
 ```
 
 Keys, worktree list: `q`/`Esc` quit · `j`/`k` or arrows move · `g`/`G`
 first/last · `PageUp`/`PageDown` · `r` refresh · `t` toggle tree (flat only
-until M4) · `Enter`/`l` open the diff.
+until M4) · `Enter`/`l` open the diff · `Space` stage or unstage · `x` discard
+· `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
+`Ctrl+Z` undo the last commit · `F2` job log · `Ctrl+K` cancel queued writes.
 
 Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page · `g`/`G` start/end
 · `n` next match or next hunk · `p` previous hunk · `|` cycle
 stacked → split → aligned · `+`/`-` pan sideways · `/` search · `r` reload ·
-`Esc`/`h` back to the list.
+`Space` stage or unstage the hunk under the cursor · `v` start a line selection
+(`Space` stages it, `d` discards it) · `Esc`/`h` back to the list.
+
+Discarding a tracked change asks for the same key twice; deleting an untracked
+file asks you to type its name, because that content exists nowhere else. A batch
+of untracked files asks for the word `discard` — one file's name is not proof
+that you mean the batch.
+
+Every write goes through one queue: the header shows the running job, `F2` lists
+what ran and what git said, and `Ctrl+K` drops writes that have not started. `q`
+waits for a running write instead of killing git mid-`apply`; `Ctrl+C` is the
+escape hatch. A commit that git rejects keeps the message on screen, ready to
+retry. Unmerged files are refused by stage and discard rather than being "resolved"
+with their conflict markers still inside.
+
+The repository is watched, so edits made in your editor refresh the list, and an
+open diff keeps its cursor, search and line selection. If the watch cannot be set
+up (inotify limits on a huge worktree), the header says so and `r` refreshes.
 
 The three layouts are the same model drawn differently: **stacked** is the
 familiar unified diff with three lines of context, **split** puts old and new
@@ -44,7 +65,7 @@ patch keeps a parser state with checkpoints every 200 lines, so scrolling costs
 one line of parsing. A jump further than 2 000 lines restarts the parser at the
 target — `G` on a 100 000-line file takes 2 ms instead of re-parsing for 4.5 s,
 at the price of possibly mis-scoping the first lines after such a jump. Measured
-on a 100 000-line file: first paint 104 ms, 0.6 ms per frame, 3.6 ms to colour
+on a 100 000-line file: first paint 80–110 ms, 0.5–0.8 ms per frame, 3.6 ms to colour
 the first screen (`cargo test --release --test perf -- --ignored --nocapture`).
 
 Headless, for bug reports and snapshots:
@@ -52,6 +73,9 @@ Headless, for bug reports and snapshots:
 ```sh
 git-diff --frame --keys "j,j,space" /path/to/repo
 ```
+
+`--keys` replays real keys, side effects included — `space` stages. Replay it
+against a scratch clone, not a checkout you care about.
 
 ## Development
 

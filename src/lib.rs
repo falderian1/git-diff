@@ -93,19 +93,34 @@ fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
-    loop {
-        terminal.draw(|frame| ui::draw(frame, &mut app))?;
-        if app.should_quit {
-            break;
-        }
-        match term::input::poll(Duration::from_millis(250))? {
+    // Draw once, then only when something changed: an idle SCM must not burn a
+    // core repainting identical frames.
+    terminal.draw(|frame| ui::draw(frame, &mut app))?;
+
+    while !app.should_quit {
+        let mut dirty = false;
+        match term::input::poll(Duration::from_millis(150))? {
             Some(term::input::Input::Key(key)) => {
                 app.handle_key(key);
+                dirty = true;
             }
             Some(term::input::Input::Resize(_, _)) => {
                 terminal.clear()?;
+                dirty = true;
             }
             None => {}
+        }
+
+        if app.should_quit {
+            break;
+        }
+
+        // Writes finish on the worker thread and the repository changes under
+        // us; both arrive here, never in the middle of a draw.
+        dirty |= app.tick();
+
+        if dirty {
+            terminal.draw(|frame| ui::draw(frame, &mut app))?;
         }
     }
 

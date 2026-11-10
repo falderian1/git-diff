@@ -48,6 +48,26 @@ fn git(cwd: &Path, args: &[&str]) {
     );
 }
 
+/// What git says about the fixture after the frame was rendered. Read-only:
+/// the assertions below check the real repository, not just the drawing.
+fn git_out(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .output()
+        .unwrap_or_else(|err| panic!("could not spawn git: {err}"));
+    assert!(
+        output.status.success(),
+        "`git {}` failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
 fn write(root: &Path, relative: &str, contents: &str) {
     let path = root.join(relative);
     if let Some(parent) = path.parent() {
@@ -66,6 +86,10 @@ fn busy_repo() -> Fixture {
     fs::create_dir_all(&root).expect("could not create repo dir");
 
     git(&root, &["init", "-b", "main"]);
+    // The app commits with a clean environment, so the fixture must carry the
+    // identity itself — a developer's global config is never read.
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
     write(&root, "README.md", "one\n");
     // Long enough that the aligned view (whole file) and stacked view (three
     // context lines) cannot possibly look the same.
@@ -100,6 +124,10 @@ fn clean_repo() -> Fixture {
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).expect("could not create repo dir");
     git(&root, &["init", "-b", "main"]);
+    // The app commits with a clean environment, so the fixture must carry the
+    // identity itself — a developer's global config is never read.
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
     write(&root, "README.md", "one\n");
     git(&root, &["add", "README.md"]);
     git(&root, &["commit", "-m", "initial"]);
@@ -322,5 +350,246 @@ fn search_reports_when_nothing_matches() {
     assert!(
         frame.contains("no match"),
         "a failed search must say so:\n{frame}"
+    );
+}
+
+#[test]
+fn staging_an_untracked_file_moves_it_into_the_staged_section() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("G,space"));
+    assert!(
+        frame.contains("4 staged"),
+        "the staged count must include the new file:\n{frame}"
+    );
+    assert!(
+        git_out(&fixture.root, &["status", "--porcelain"]).contains("A  notes.txt"),
+        "the file must really be in the index"
+    );
+}
+
+#[test]
+fn marking_several_files_stages_all_of_them() {
+    let fixture = busy_repo();
+    // `G` selects the untracked file, `m` marks it, `K` extends the range up to
+    // the working-tree copy of Cargo.toml, `space` stages both.
+    let frame = render(&fixture.root, Some("G,m,K,K,space"));
+    let status = git_out(&fixture.root, &["status", "--porcelain"]);
+    assert!(status.contains("A  notes.txt"), "notes.txt: {status}");
+    assert!(
+        !status.contains(" M Cargo.toml"),
+        "Cargo.toml must have no worktree-only change left: {status}"
+    );
+    assert!(
+        !frame.contains("marked"),
+        "staging clears the marks:\n{frame}"
+    );
+}
+
+#[test]
+fn space_in_the_diff_stages_the_hunk_under_the_cursor() {
+    let fixture = busy_repo();
+    // Down to the working-tree copy of Cargo.toml, open it, stage the hunk.
+    let frame = render(&fixture.root, Some("j,j,j,l,space"));
+    let status = git_out(
+        &fixture.root,
+        &["status", "--porcelain", "--", "Cargo.toml"],
+    );
+    assert_eq!(
+        status.trim(),
+        "M  Cargo.toml",
+        "the only change must now be staged:\n{frame}"
+    );
+    assert!(
+        git_out(&fixture.root, &["diff", "--cached", "--", "Cargo.toml"]).contains("0.2.0"),
+        "the worktree content must be what got staged"
+    );
+}
+
+#[test]
+fn discarding_an_untracked_file_requires_its_name() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("G,x"));
+    assert!(
+        frame.contains("type notes.txt"),
+        "an untracked file needs its name typed:\n{frame}"
+    );
+    assert!(
+        fixture.root.join("notes.txt").exists(),
+        "nothing may be deleted before the name is typed"
+    );
+}
+
+#[test]
+fn typing_the_name_deletes_an_untracked_file() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("G,x,n,o,t,e,s,.,t,x,t,enter"));
+    assert!(
+        !fixture.root.join("notes.txt").exists(),
+        "the confirmed file must be gone:\n{frame}"
+    );
+}
+
+#[test]
+fn committing_from_the_composer_creates_a_commit() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("c,h,e,l,l,o,ctrl-enter"));
+    assert_eq!(
+        git_out(&fixture.root, &["log", "--pretty=%s", "-1"]).trim(),
+        "hello",
+        "the typed subject must be the commit subject:\n{frame}"
+    );
+}
+
+#[test]
+fn the_composer_refuses_an_empty_message() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("c,ctrl-enter"));
+    assert!(
+        frame.contains("needs a subject"),
+        "an empty commit must be refused:\n{frame}"
+    );
+    assert_eq!(
+        git_out(&fixture.root, &["log", "--oneline"])
+            .lines()
+            .count(),
+        1,
+        "no commit may be created"
+    );
+}
+
+#[test]
+fn the_job_log_lists_what_ran() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("G,space,f2"));
+    assert!(frame.contains("Job log"), "f2 opens the log:\n{frame}");
+    assert!(
+        frame.contains("staged 1 file"),
+        "the log must name the operation:\n{frame}"
+    );
+}
+
+#[test]
+fn amending_prefills_the_last_message() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("a"));
+    assert_snapshot("commit_amend.txt", &frame);
+    assert!(
+        frame.contains("initial"),
+        "the previous subject must be prefilled:\n{frame}"
+    );
+}
+
+#[test]
+fn discarding_a_tracked_change_asks_for_the_same_key_again() {
+    let fixture = busy_repo();
+    // The working-tree copy of Cargo.toml, one `x`: the question, not the act.
+    let frame = render(&fixture.root, Some("j,j,j,x"));
+    assert!(
+        frame.contains("press the same key again"),
+        "a tracked discard needs a second press:\n{frame}"
+    );
+    let status = git_out(
+        &fixture.root,
+        &["status", "--porcelain", "--", "Cargo.toml"],
+    );
+    assert!(
+        status.starts_with("MM"),
+        "nothing may be reverted before the confirmation, status was {status:?}"
+    );
+}
+
+#[test]
+fn confirming_discards_the_tracked_change() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("j,j,j,x,x"));
+    assert_eq!(
+        git_out(
+            &fixture.root,
+            &["status", "--porcelain", "--", "Cargo.toml"]
+        )
+        .trim(),
+        "M  Cargo.toml",
+        "the worktree change must be gone, the staged one kept:\n{frame}"
+    );
+}
+
+#[test]
+fn a_mark_lands_on_one_row_of_a_file_listed_twice() {
+    let fixture = busy_repo();
+    // The worktree `Cargo.toml` row, fourth entry in the list.
+    let frame = render(&fixture.root, Some("j,j,j,m"));
+    let marked: Vec<&str> = frame
+        .lines()
+        .filter(|line| line.starts_with("* "))
+        .collect();
+    assert_eq!(
+        marked.len(),
+        1,
+        "an `MM` file has two rows and only one of them is marked:\n{frame}"
+    );
+    assert!(marked[0].contains("Cargo.toml"));
+}
+
+#[test]
+fn discarding_several_untracked_files_asks_for_the_verb() {
+    let fixture = busy_repo();
+    write(&fixture.root, "second.txt", "more\n");
+
+    // Marks both untracked files, then asks to discard them. One file's name is
+    // not proof that the user means the batch, so the word itself is required.
+    let frame = render(&fixture.root, Some("G,m,K,x"));
+    assert!(
+        frame.contains("discard 2 files") && frame.contains("type discard"),
+        "the prompt must name the action and ask for the verb:\n{frame}"
+    );
+    assert!(fixture.root.join("notes.txt").exists());
+    assert!(fixture.root.join("second.txt").exists());
+}
+
+#[test]
+fn a_refresh_keeps_the_diff_open_and_the_cursor_in_it() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("l,r,j"));
+    assert!(
+        frame.contains("space stage hunk"),
+        "`r` is a refresh, not a navigation: the diff stays focused:\n{frame}"
+    );
+}
+
+#[test]
+fn ctrl_c_in_the_composer_drops_the_message_not_the_app() {
+    let fixture = busy_repo();
+    let before = git_out(&fixture.root, &["rev-list", "--count", "HEAD"]);
+    let frame = render(&fixture.root, Some("c,h,i,ctrl-c"));
+    assert!(
+        !frame.contains("ctrl+enter commit"),
+        "the composer is gone:\n{frame}"
+    );
+    assert_eq!(
+        git_out(&fixture.root, &["rev-list", "--count", "HEAD"]),
+        before
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_rejected_commit_gives_the_message_back() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let fixture = busy_repo();
+    let hook = fixture.root.join(".git/hooks/pre-commit");
+    fs::write(&hook, "#!/bin/sh\nexit 1\n").expect("write the hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod the hook");
+
+    let before = git_out(&fixture.root, &["rev-list", "--count", "HEAD"]);
+    let frame = render(&fixture.root, Some("c,b,o,o,ctrl-enter"));
+    assert_eq!(
+        git_out(&fixture.root, &["rev-list", "--count", "HEAD"]),
+        before,
+        "the hook must have rejected the commit"
+    );
+    assert!(
+        frame.contains("ctrl+enter commit") && frame.contains("boo"),
+        "the draft survives a rejected commit:\n{frame}"
     );
 }

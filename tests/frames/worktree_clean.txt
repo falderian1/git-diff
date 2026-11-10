@@ -37,4 +37,4 @@ Working tree clean.                     │
                                         │
                                         │
                                         │
-q quit  r refresh
+q quit  r refresh  c commit (nothing staged)

@@ -37,10 +37,31 @@ pub fn poll(timeout: Duration) -> io::Result<Option<Input>> {
 /// the caller reports and skips — a typo in a screenshot script should not
 /// abort the render.
 pub fn key_from_token(token: &str) -> Option<KeyEvent> {
-    let (modifiers, name) = match token.strip_prefix("ctrl-") {
-        Some(rest) => (KeyModifiers::CONTROL, rest),
-        None => (KeyModifiers::NONE, token),
-    };
+    // Prefixes combine (`ctrl-shift-k`), so they are stripped in a loop rather
+    // than matched once.
+    let mut modifiers = KeyModifiers::NONE;
+    let mut name = token;
+    loop {
+        if let Some(rest) = name.strip_prefix("ctrl-") {
+            modifiers |= KeyModifiers::CONTROL;
+            name = rest;
+        } else if let Some(rest) = name.strip_prefix("shift-") {
+            modifiers |= KeyModifiers::SHIFT;
+            name = rest;
+        } else if let Some(rest) = name.strip_prefix("alt-") {
+            modifiers |= KeyModifiers::ALT;
+            name = rest;
+        } else {
+            break;
+        }
+    }
+
+    if let Some(number) = name.strip_prefix('f')
+        && let Ok(number) = number.parse::<u8>()
+        && (1..=12).contains(&number)
+    {
+        return Some(KeyEvent::new(KeyCode::F(number), modifiers));
+    }
 
     let code = match name {
         "space" => KeyCode::Char(' '),
@@ -58,6 +79,12 @@ pub fn key_from_token(token: &str) -> Option<KeyEvent> {
         other => {
             let mut chars = other.chars();
             match (chars.next(), chars.next()) {
+                // `shift-j` and `J` are the same key on a terminal, so the
+                // modifier is folded into the character. Only when it is set:
+                // `ctrl-z` must stay `z`.
+                (Some(c), None) if modifiers.contains(KeyModifiers::SHIFT) => {
+                    KeyCode::Char(c.to_ascii_uppercase())
+                }
                 (Some(c), None) => KeyCode::Char(c),
                 _ => return None,
             }

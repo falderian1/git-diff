@@ -7,7 +7,10 @@
 //! from the user in M0.
 
 pub mod exec;
+pub mod jobs;
 pub mod repo;
 pub mod status;
+pub mod watch;
+pub mod write;
 
 pub use repo::Repo;

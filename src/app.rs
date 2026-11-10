@@ -8,13 +8,17 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 
 use crate::cli::{Cli, Layout};
+use crate::diff::patch::HunkSelection;
 use crate::diff::unified::{FilePatch, LineKind};
 use crate::diff::view::{self, Layout as DiffLayout, Model, Row as DiffRow};
 use crate::git::Repo;
+use crate::git::jobs::{Jobs, Op, Outcome};
 use crate::git::repo::{Operation, RepoError};
 use crate::git::status::{Counts, Entry, Kind, Snapshot};
+use crate::git::watch::Watcher;
 use crate::syntax::{self, PatchStyles};
 use crate::term::theme::{self, Theme};
+use crate::ui::commit::Composer;
 
 /// Context lines around a hunk. The aligned view asks git for the whole file
 /// instead of reading the file itself: one source of truth for content,
@@ -27,6 +31,68 @@ const ALIGNED_CONTEXT: u32 = 100_000;
 pub enum Focus {
     Worktree,
     Diff,
+}
+
+/// One path in one section. The same file can appear twice (staged and
+/// unstaged changes), and "stage" and "unstage" mean different things for the
+/// two rows, so a mark is a (path, group) pair rather than a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mark {
+    pub path: String,
+    pub group: Group,
+}
+
+/// A destructive action waiting for its confirmation.
+#[derive(Debug, Clone)]
+pub enum Pending {
+    Discard {
+        tracked: Vec<String>,
+        untracked: Vec<String>,
+    },
+    /// Discard one hunk or line range: the patch is applied in reverse to the
+    /// working tree, so it is built here and only *applied* on confirmation.
+    DiscardPatch { patch: String },
+    /// `git reset --soft HEAD~1` — keeps the changes staged.
+    UndoCommit,
+}
+
+impl Pending {
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Discard { tracked, untracked } => {
+                let count = tracked.len() + untracked.len();
+                format!("discard {count} file{}", plural(count))
+            }
+            Self::DiscardPatch { .. } => "discard this change".to_owned(),
+            Self::UndoCommit => "undo the last commit (keeps it staged)".to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Confirm {
+    /// Second press of the same key. Cheaper than typing a path, and enough for
+    /// a tracked file whose content is recoverable from the index.
+    Again {
+        pending: Pending,
+        key: KeyCode,
+        ctrl: bool,
+        hint: String,
+    },
+    /// Untracked files have no copy anywhere: deleting them is the one action
+    /// that cannot be undone, so the name must be typed.
+    Typed {
+        pending: Pending,
+        expected: String,
+        typed: String,
+    },
+}
+
+/// Everything that takes over the screen or the key map.
+pub enum Overlay {
+    Composer(Composer),
+    Confirm(Confirm),
+    Jobs,
 }
 
 /// The four sections of the worktree view, in display order.
@@ -93,6 +159,8 @@ pub struct DiffState {
     pub pan: usize,
     pub query: Option<String>,
     pub searching: bool,
+    /// Row the line selection was anchored at (`v`), while it is active.
+    pub visual: Option<usize>,
     pub added: usize,
     pub deleted: usize,
 }
@@ -137,6 +205,7 @@ impl DiffState {
             pan: 0,
             query: None,
             searching: false,
+            visual: None,
             added,
             deleted,
         }
@@ -206,6 +275,23 @@ pub struct App {
     pub no_syntax: bool,
     pub diff: Option<DiffState>,
     pub diff_layout: DiffLayout,
+    /// Marked rows for a bulk action. A mark carries its group because the same
+    /// path can appear twice with opposite meanings.
+    pub marked: Vec<Mark>,
+    /// Row the mark range extends from, set by the first `m`.
+    pub mark_anchor: Option<usize>,
+    /// Writes run one at a time, off the UI thread, and are logged.
+    pub jobs: Jobs,
+    /// `None` when the platform refuses to watch (or the tree is too big):
+    /// auto-refresh then simply does not happen and `r` still works.
+    pub watch: Option<Watcher>,
+    pub overlay: Option<Overlay>,
+    /// The draft of a commit that has not landed yet, so a rejected commit can
+    /// put the user's text back instead of dropping it.
+    retry_composer: Option<Composer>,
+    /// Headless replay (`--frame`) has no event loop, so jobs run inline and the
+    /// frame shows the real result instead of a spinners.
+    pub synchronous: bool,
     pub should_quit: bool,
     pub notice: Option<String>,
 }
@@ -214,6 +300,11 @@ impl App {
     pub fn new(repo: Repo, cli: &Cli) -> Result<Self, RepoError> {
         let snapshot = repo.status()?;
         let depth = theme::detect(cli.color);
+        let (watch, watch_failed) = match Watcher::new(repo.workdir()) {
+            Ok(watch) => (Some(watch), false),
+            Err(_) => (None, true),
+        };
+        let jobs = Jobs::new(repo.clone());
         let mut app = Self {
             repo_name: repo.name(),
             operation: repo.operation(),
@@ -230,10 +321,22 @@ impl App {
             no_syntax: cli.no_syntax,
             diff: None,
             diff_layout: DiffLayout::default(),
+            marked: Vec::new(),
+            mark_anchor: None,
+            jobs,
+            watch,
+            overlay: None,
+            retry_composer: None,
+            synchronous: cli.frame,
             should_quit: false,
             notice: None,
         };
         app.rebuild();
+        if watch_failed {
+            app.notice = Some(
+                "no filesystem watch — the list refreshes on r instead of by itself".to_owned(),
+            );
+        }
         Ok(app)
     }
 
@@ -254,15 +357,109 @@ impl App {
                 self.list_state.select(Some(index));
             }
         }
-        // An open diff may be stale now; keep it on screen but re-read it.
-        if let Some(open) = self
-            .diff
-            .as_ref()
-            .map(|diff| (diff.path.clone(), diff.staged))
-        {
-            self.load_diff(open.0, open.1);
+        // An open diff may be stale now; re-read it without moving the cursor
+        // or the focus, because `r` is a refresh, not a navigation.
+        if self.diff.is_some() {
+            self.reload_diff();
+        }
+        self.prune_marks();
+        Ok(())
+    }
+
+    /// Refresh without the side effects of a user-initiated one: no diff is
+    /// opened or re-focused, and the cursor stays on a row that still exists.
+    pub fn refresh_quiet(&mut self) -> Result<(), RepoError> {
+        self.snapshot = self.repo.status()?;
+        self.operation = self.repo.operation();
+        self.rebuild();
+        self.prune_marks();
+        if self.diff.is_some() {
+            self.reload_diff();
+            if let Some(note) = self.clean_note()
+                && let Some(diff) = self.diff.as_mut()
+            {
+                diff.set_note(&note);
+            }
         }
         Ok(())
+    }
+
+    /// A file whose changes have all been staged no longer has a diff; say so
+    /// instead of leaving a stale "no textual changes" line.
+    fn clean_note(&self) -> Option<String> {
+        let diff = self.diff.as_ref()?;
+        let staged = diff.staged;
+        let has_side = self.snapshot.entries.iter().any(|entry| {
+            entry.path == diff.path
+                && if staged {
+                    entry.staged()
+                } else {
+                    entry.unstaged()
+                }
+        });
+        (!has_side).then(|| {
+            if staged {
+                "nothing staged for this file any more".to_owned()
+            } else {
+                "no unstaged changes left in this file".to_owned()
+            }
+        })
+    }
+
+    /// Run the queue and the watcher once. Returns `true` when the screen
+    /// changed and needs a redraw.
+    pub fn tick(&mut self) -> bool {
+        let outcomes = self.jobs.pump();
+        let finished = !outcomes.is_empty();
+        self.after_jobs(outcomes);
+        let busy = self.jobs.busy();
+        let watched = self.watch.as_ref().is_some_and(|watch| watch.changed())
+            && self.refresh_quiet().is_ok();
+        // `finished` matters on its own: a write that failed changes no file, so
+        // without it the error would sit unpainted until the next keypress.
+        finished || busy || watched
+    }
+
+    fn after_jobs(&mut self, outcomes: Vec<Outcome>) {
+        if outcomes.is_empty() {
+            return;
+        }
+        let mut message = None;
+        for outcome in outcomes {
+            if outcome.label.starts_with("commit") {
+                // The commit outcome decides whether the draft is still needed.
+                if outcome.result.is_ok() {
+                    self.retry_composer = None;
+                } else if let Some(draft) = self.retry_composer.take() {
+                    self.overlay = Some(Overlay::Composer(draft));
+                }
+            }
+            match outcome.result {
+                Ok(detail) => message = Some(detail),
+                Err(err) => {
+                    self.notice = Some(err);
+                    message = None;
+                }
+            }
+        }
+        if let Err(err) = self.refresh_quiet() {
+            self.notice = Some(format!("refresh failed: {err}"));
+            return;
+        }
+        if self.notice.is_none() {
+            self.notice = message.filter(|text| !text.is_empty());
+        }
+    }
+
+    /// Queue a write. Headless replay has no event loop to run the worker, so
+    /// there it executes inline and the printed frame is the real result.
+    fn submit(&mut self, op: Op) {
+        if self.synchronous {
+            let outcomes = self.jobs.run_blocking(op);
+            self.after_jobs(outcomes);
+        } else {
+            self.jobs.submit(op);
+        }
     }
 
     fn rebuild(&mut self) {
@@ -360,10 +557,19 @@ impl App {
 
     /// Re-read the open diff with the current layout, keeping the cursor row.
     fn reload_diff(&mut self) {
-        let Some((path, staged, row)) = self
-            .diff
-            .as_ref()
-            .map(|diff| (diff.path.clone(), diff.staged, diff.row))
+        let Some((path, staged, row, offset, pan, query, searching, visual)) =
+            self.diff.as_ref().map(|diff| {
+                (
+                    diff.path.clone(),
+                    diff.staged,
+                    diff.row,
+                    diff.offset,
+                    diff.pan,
+                    diff.query.clone(),
+                    diff.searching,
+                    diff.visual,
+                )
+            })
         else {
             return;
         };
@@ -376,9 +582,27 @@ impl App {
             if self.no_syntax {
                 state.styles = syntax::PatchStyles::default();
             }
-            state.row = row.min(state.model.len().saturating_sub(1));
+            let last = state.model.len().saturating_sub(1);
+            state.row = row.min(last);
+            state.offset = offset.min(state.row);
+            state.pan = pan;
+            state.query = query;
+            state.searching = searching;
+            state.visual = visual.map(|anchor| anchor.min(last));
             self.diff = Some(state);
         }
+    }
+
+    /// Refuse to leave while a write is in flight: the process exiting under a
+    /// `git apply` is how an index ends up half-written. `ctrl-c` still forces
+    /// it, because a stuck child must never trap the terminal.
+    fn request_quit(&mut self) {
+        if self.jobs.busy() {
+            self.notice =
+                Some("a write is running — wait for it, or ctrl-k cancels what is queued".into());
+            return;
+        }
+        self.should_quit = true;
     }
 
     /// Handle one key press. Returns `true` if the screen needs a redraw.
@@ -387,8 +611,23 @@ impl App {
         self.notice = None;
 
         if ctrl && matches!(key.code, KeyCode::Char('c')) {
-            self.should_quit = true;
+            // Inside the composer, ctrl-c throws away the draft, not the app:
+            // a half-typed commit message is not worth an accidental exit.
+            if matches!(self.overlay, Some(Overlay::Composer(_))) {
+                self.overlay = None;
+                return true;
+            }
+            self.request_quit();
             return true;
+        }
+
+        if self.overlay.is_some() {
+            return match self.overlay {
+                Some(Overlay::Composer(_)) => self.handle_composer_key(key),
+                Some(Overlay::Confirm(_)) => self.handle_confirm_key(key),
+                Some(Overlay::Jobs) => self.handle_jobs_key(key, ctrl),
+                None => false,
+            };
         }
 
         if self.diff.as_ref().is_some_and(|diff| diff.searching) {
@@ -401,9 +640,14 @@ impl App {
         }
     }
 
-    fn handle_worktree_key(&mut self, key: KeyEvent, _ctrl: bool) -> bool {
+    fn handle_worktree_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
+            // Control combinations first: `ctrl-k` must not fall through to the
+            // plain `k` arm below.
+            KeyCode::Char('k') if ctrl => self.cancel_jobs(),
+            KeyCode::Char('z') if ctrl => self.request_undo_commit(),
+            KeyCode::F(2) => self.overlay = Some(Overlay::Jobs),
+            KeyCode::Char('q') | KeyCode::Esc => self.request_quit(),
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
             KeyCode::Char('g') | KeyCode::Home => self.select_edge(false),
@@ -427,9 +671,14 @@ impl App {
                     self.notice = Some("tree view arrives in M4 — flat for now".to_owned());
                 }
             }
-            KeyCode::Char(' ') => {
-                self.notice = Some("staging arrives in M2".to_owned());
-            }
+            KeyCode::Char(' ') => self.stage_selection(),
+            KeyCode::Char('m') => self.toggle_mark(),
+            // Shift-J/K extends the mark range; plain j/k only moves.
+            KeyCode::Char('J') => self.extend_marks(1),
+            KeyCode::Char('K') => self.extend_marks(-1),
+            KeyCode::Char('x') => self.discard_selection(),
+            KeyCode::Char('c') => self.open_composer(false),
+            KeyCode::Char('a') => self.open_composer(true),
             KeyCode::Char('/') => {
                 self.notice = Some("worktree search arrives in M3".to_owned());
             }
@@ -444,9 +693,17 @@ impl App {
             return true;
         }
         match key.code {
-            KeyCode::Char('q') => self.should_quit = true,
+            KeyCode::Char('q') => self.request_quit(),
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
-                self.focus = Focus::Worktree;
+                // Esc leaves line-selection mode before it leaves the pane: one
+                // key, one level back.
+                if self.diff.as_ref().is_some_and(|diff| diff.visual.is_some()) {
+                    if let Some(diff) = self.diff.as_mut() {
+                        diff.visual = None;
+                    }
+                } else {
+                    self.focus = Focus::Worktree;
+                }
             }
             KeyCode::Char('j') | KeyCode::Down => self.diff_move(1),
             KeyCode::Char('k') | KeyCode::Up => self.diff_move(-1),
@@ -478,11 +735,14 @@ impl App {
             }
             KeyCode::Char('r') => self.reload_diff(),
             KeyCode::Char(' ') => {
-                self.notice = Some("hunk staging arrives in M2".to_owned());
+                if self.diff.as_ref().is_some_and(|diff| diff.visual.is_some()) {
+                    self.stage_visual();
+                } else {
+                    self.stage_hunk();
+                }
             }
-            KeyCode::Char('v') => {
-                self.notice = Some("visual line selection arrives in M2".to_owned());
-            }
+            KeyCode::Char('v') => self.toggle_visual(),
+            KeyCode::Char('d') => self.discard_visual(),
             _ => return false,
         }
         true
@@ -565,6 +825,557 @@ impl App {
         true
     }
 
+    // ---- selection and bulk actions -----------------------------------
+
+    /// The rows a bulk action applies to: the marks when there are any,
+    /// otherwise the row under the cursor.
+    pub fn selection(&self) -> Vec<Mark> {
+        if !self.marked.is_empty() {
+            return self.marked.clone();
+        }
+        self.cursor_mark().into_iter().collect()
+    }
+
+    /// Which section a row belongs to: the nearest header above it.
+    pub fn group_at(&self, row: usize) -> Option<Group> {
+        if self.rows.is_empty() {
+            return None;
+        }
+        let row = row.min(self.rows.len() - 1);
+        self.rows[..=row].iter().rev().find_map(|row| match row {
+            Row::Header { group, .. } => Some(*group),
+            Row::Entry { .. } => None,
+        })
+    }
+
+    pub fn toggle_mark(&mut self) {
+        let Some(mark) = self.cursor_mark() else {
+            return;
+        };
+        match self.marked.iter().position(|existing| *existing == mark) {
+            Some(index) => {
+                self.marked.remove(index);
+                if self.marked.is_empty() {
+                    self.mark_anchor = None;
+                }
+            }
+            None => {
+                self.marked.push(mark);
+                self.mark_anchor = Some(self.selected);
+            }
+        }
+    }
+
+    /// The (path, group) of the row under the cursor.
+    fn cursor_mark(&self) -> Option<Mark> {
+        let Some(Row::Entry { index }) = self.rows.get(self.selected) else {
+            return None;
+        };
+        let group = self.group_at(self.selected)?;
+        Some(Mark {
+            path: self.snapshot.entries.get(*index)?.path.clone(),
+            group,
+        })
+    }
+
+    fn clear_marks(&mut self) {
+        self.marked.clear();
+        self.mark_anchor = None;
+    }
+
+    /// Drop marks whose row disappeared (it was staged, committed or reverted).
+    fn prune_marks(&mut self) {
+        let marks = std::mem::take(&mut self.marked);
+        self.marked = marks
+            .into_iter()
+            .filter(|mark| {
+                self.snapshot
+                    .entries
+                    .iter()
+                    .any(|entry| entry.path == mark.path && belongs(entry, mark.group))
+            })
+            .collect();
+        if self.marked.is_empty() {
+            self.mark_anchor = None;
+        }
+    }
+
+    pub fn stage_selection(&mut self) {
+        let mut stage = Vec::new();
+        let mut unstage = Vec::new();
+        let mut unmerged = None;
+        for mark in self.selection() {
+            // `git add` on an unmerged path drops the conflict entries and
+            // stages the file with its `<<<<<<<` markers in place — a bogus
+            // "resolution". Resolving is M5's job.
+            if self
+                .snapshot
+                .entries
+                .iter()
+                .any(|entry| entry.path == mark.path && entry.kind == Kind::Unmerged)
+            {
+                unmerged = Some(mark.path.clone());
+                continue;
+            }
+            let target = if mark.group == Group::Staged {
+                &mut unstage
+            } else {
+                &mut stage
+            };
+            if !target.contains(&mark.path) {
+                target.push(mark.path);
+            }
+        }
+        if let Some(path) = unmerged {
+            self.notice = Some(format!("{path} is unmerged — resolve it first"));
+        }
+        if stage.is_empty() && unstage.is_empty() {
+            self.notice
+                .get_or_insert_with(|| "nothing selected".to_owned());
+            return;
+        }
+        self.clear_marks();
+        if !stage.is_empty() {
+            self.submit(Op::Stage(stage));
+        }
+        if !unstage.is_empty() {
+            self.submit(Op::Unstage(unstage));
+        }
+    }
+
+    pub fn discard_selection(&mut self) {
+        let mut tracked: Vec<String> = Vec::new();
+        let mut untracked: Vec<String> = Vec::new();
+        let mut unmerged = None;
+        for mark in self.selection() {
+            let entry = self
+                .snapshot
+                .entries
+                .iter()
+                .find(|entry| entry.path == mark.path);
+            if entry.is_some_and(|entry| entry.kind == Kind::Unmerged) {
+                unmerged = Some(mark.path.clone());
+                continue;
+            }
+            // A staged new file has no worktree copy to restore, and a `??`
+            // entry is not in the index at all: both are decided by the group
+            // the row lives in, not by the porcelain letter alone.
+            let is_untracked = mark.group == Group::Untracked
+                || entry.is_some_and(|entry| entry.kind == Kind::Untracked);
+            let target = if is_untracked {
+                &mut untracked
+            } else {
+                &mut tracked
+            };
+            if !target.contains(&mark.path) {
+                target.push(mark.path);
+            }
+        }
+        if let Some(path) = unmerged {
+            self.notice = Some(format!("{path} is unmerged — resolve it first"));
+        }
+        if tracked.is_empty() && untracked.is_empty() {
+            self.notice
+                .get_or_insert_with(|| "nothing selected".to_owned());
+            return;
+        }
+        let pending = Pending::Discard { tracked, untracked };
+        self.overlay = Some(Overlay::Confirm(
+            self.confirm_for(pending, KeyCode::Char('x')),
+        ));
+    }
+
+    /// Untracked content exists nowhere else, so it needs the name typed;
+    /// everything else is recoverable from the index and only needs a second
+    /// press.
+    fn confirm_for(&self, pending: Pending, key: KeyCode) -> Confirm {
+        let untracked = match &pending {
+            Pending::Discard { untracked, .. } => untracked.clone(),
+            _ => Vec::new(),
+        };
+        if let Some(first) = untracked.first() {
+            // Deleting several untracked files is not made safe by typing one of
+            // their names, so a batch asks for the verb instead.
+            let expected = if untracked.len() > 1 {
+                "discard".to_owned()
+            } else {
+                std::path::Path::new(first)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| first.clone())
+            };
+            return Confirm::Typed {
+                pending,
+                expected,
+                typed: String::new(),
+            };
+        }
+        Confirm::Again {
+            hint: format!("press the same key again to {}", pending.describe()),
+            pending,
+            key,
+            ctrl: false,
+        }
+    }
+
+    /// Extend the mark range from the anchor to the cursor.
+    pub fn extend_marks(&mut self, delta: isize) {
+        let anchor = match self.mark_anchor {
+            Some(anchor) => anchor,
+            None => {
+                self.mark_anchor = Some(self.selected);
+                self.selected
+            }
+        };
+        self.move_selection(delta);
+        let (start, end) = if anchor <= self.selected {
+            (anchor, self.selected)
+        } else {
+            (self.selected, anchor)
+        };
+        for row in start..=end {
+            let Some(Row::Entry { index }) = self.rows.get(row) else {
+                continue;
+            };
+            let Some(group) = self.group_at(row) else {
+                continue;
+            };
+            let mark = Mark {
+                path: self.snapshot.entries[*index].path.clone(),
+                group,
+            };
+            if !self.marked.contains(&mark) {
+                self.marked.push(mark);
+            }
+        }
+    }
+
+    // ---- overlay key handling -----------------------------------------
+
+    fn handle_composer_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Overlay::Composer(composer)) = self.overlay.as_mut() else {
+            return false;
+        };
+        match composer.handle_key(key) {
+            crate::ui::commit::Action::None => {}
+            crate::ui::commit::Action::Cancel => self.overlay = None,
+            crate::ui::commit::Action::Submit => self.submit_composer(),
+        }
+        true
+    }
+
+    fn handle_confirm_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Overlay::Confirm(confirm)) = self.overlay.take() else {
+            return false;
+        };
+        match confirm {
+            Confirm::Again {
+                pending,
+                key: expected,
+                ctrl,
+                hint,
+            } => {
+                let same_key =
+                    key.code == expected && key.modifiers.contains(KeyModifiers::CONTROL) == ctrl;
+                if same_key {
+                    self.run_pending(pending);
+                } else if key.code == KeyCode::Esc || key.code == KeyCode::Char('q') {
+                    self.notice = Some("cancelled".to_owned());
+                } else {
+                    self.overlay = Some(Overlay::Confirm(Confirm::Again {
+                        pending,
+                        key: expected,
+                        ctrl,
+                        hint,
+                    }));
+                }
+            }
+            Confirm::Typed {
+                pending,
+                expected,
+                mut typed,
+            } => match key.code {
+                KeyCode::Esc => self.notice = Some("cancelled".to_owned()),
+                KeyCode::Backspace => {
+                    typed.pop();
+                    self.overlay = Some(Overlay::Confirm(Confirm::Typed {
+                        pending,
+                        expected,
+                        typed,
+                    }));
+                }
+                KeyCode::Enter if typed == expected => self.run_pending(pending),
+                KeyCode::Enter => {
+                    self.notice = Some(format!("type {expected} exactly, then Enter"));
+                    self.overlay = Some(Overlay::Confirm(Confirm::Typed {
+                        pending,
+                        expected,
+                        typed: String::new(),
+                    }));
+                }
+                KeyCode::Char(ch) => {
+                    typed.push(ch);
+                    self.overlay = Some(Overlay::Confirm(Confirm::Typed {
+                        pending,
+                        expected,
+                        typed,
+                    }));
+                }
+                _ => {
+                    self.overlay = Some(Overlay::Confirm(Confirm::Typed {
+                        pending,
+                        expected,
+                        typed,
+                    }));
+                }
+            },
+        }
+        true
+    }
+
+    fn handle_jobs_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(2) => self.overlay = None,
+            KeyCode::Char('k') if ctrl => self.cancel_jobs(),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn cancel_jobs(&mut self) {
+        let cancelled = self.jobs.cancel_pending();
+        self.notice = Some(if cancelled == 0 {
+            "no queued writes to cancel".to_owned()
+        } else {
+            format!("cancelled {cancelled} queued write{}", plural(cancelled))
+        });
+    }
+
+    fn run_pending(&mut self, pending: Pending) {
+        match pending {
+            Pending::Discard { tracked, untracked } => {
+                self.clear_marks();
+                self.submit(Op::Discard { tracked, untracked });
+            }
+            Pending::DiscardPatch { patch } => {
+                self.submit(Op::ApplyWorktree {
+                    patch,
+                    reverse: true,
+                });
+            }
+            Pending::UndoCommit => self.submit(Op::UndoCommit),
+        }
+    }
+
+    // ---- commit -------------------------------------------------------
+
+    pub fn open_composer(&mut self, amend: bool) {
+        self.notice = None;
+        if amend {
+            match self.repo.last_commit_message() {
+                Ok(message) => {
+                    let composer = Composer::from_message(&message, true);
+                    self.overlay = Some(Overlay::Composer(composer));
+                }
+                Err(err) => self.notice = Some(format!("could not read the last message: {err}")),
+            }
+            return;
+        }
+        if self.counts.staged == 0 {
+            self.notice = Some("nothing staged — stage a change first".to_owned());
+            return;
+        }
+        self.overlay = Some(Overlay::Composer(Composer::new()));
+    }
+
+    fn submit_composer(&mut self) {
+        let Some(Overlay::Composer(composer)) = self.overlay.as_ref() else {
+            return;
+        };
+        if composer.is_empty() {
+            self.notice = Some("a commit needs a subject".to_owned());
+            return;
+        }
+        let op = Op::Commit {
+            message: composer.message(),
+            amend: composer.amend,
+            signoff: composer.signoff,
+        };
+        // Keep the draft until the commit actually lands: a pre-commit hook or a
+        // rejected message must not cost the user their typing.
+        self.retry_composer = match self.overlay.take() {
+            Some(Overlay::Composer(composer)) => Some(composer),
+            other => {
+                self.overlay = other;
+                None
+            }
+        };
+        self.submit(op);
+    }
+
+    pub fn request_undo_commit(&mut self) {
+        match self.repo.head_exists() {
+            Ok(true) => {}
+            Ok(false) => {
+                self.notice = Some("there is no commit to undo".to_owned());
+                return;
+            }
+            Err(err) => {
+                self.notice = Some(format!("could not read HEAD: {err}"));
+                return;
+            }
+        }
+        let pending = Pending::UndoCommit;
+        self.overlay = Some(Overlay::Confirm(Confirm::Again {
+            hint: "press ctrl-z again to undo the last commit".to_owned(),
+            pending,
+            key: KeyCode::Char('z'),
+            ctrl: true,
+        }));
+    }
+
+    // ---- hunk and line staging ----------------------------------------
+
+    /// The hunk under the cursor. A header counts, so `space` on the band works.
+    fn hunk_at_cursor(&self) -> Option<usize> {
+        let diff = self.diff.as_ref()?;
+        match diff.model.rows.get(diff.row)? {
+            DiffRow::Header { index, .. } => Some(*index),
+            DiffRow::Line { left, right } => {
+                left.as_ref().or(right.as_ref()).map(|side| side.source.0)
+            }
+            DiffRow::Note(_) => None,
+        }
+    }
+
+    /// Row range → one inclusive line range per hunk it touches.
+    fn selections_between(diff: &DiffState, from: usize, to: usize) -> Vec<HunkSelection> {
+        let (start, end) = if from <= to { (from, to) } else { (to, from) };
+        let mut hunks: Vec<(usize, usize, usize)> = Vec::new();
+        for row in diff.model.rows.iter().take(end + 1).skip(start) {
+            let DiffRow::Line { left, right } = row else {
+                continue;
+            };
+            for side in [left, right].into_iter().flatten() {
+                if side.kind == LineKind::NoNewline {
+                    continue;
+                }
+                let (hunk, line) = side.source;
+                match hunks.iter_mut().find(|(index, ..)| *index == hunk) {
+                    Some(entry) => {
+                        entry.1 = entry.1.min(line);
+                        entry.2 = entry.2.max(line);
+                    }
+                    None => hunks.push((hunk, line, line)),
+                }
+            }
+        }
+        hunks
+            .into_iter()
+            .map(|(hunk, first, last)| HunkSelection {
+                hunk,
+                lines: Some(first..=last),
+            })
+            .collect()
+    }
+
+    /// Stage (or unstage) the hunk under the cursor.
+    pub fn stage_hunk(&mut self) {
+        let Some(hunk) = self.hunk_at_cursor() else {
+            self.notice = Some("the cursor is not on a hunk".to_owned());
+            return;
+        };
+        self.apply_selections(&[HunkSelection { hunk, lines: None }]);
+    }
+
+    pub fn toggle_visual(&mut self) {
+        let Some(diff) = self.diff.as_mut() else {
+            return;
+        };
+        diff.visual = if diff.visual.is_some() {
+            None
+        } else {
+            Some(diff.row)
+        };
+    }
+
+    /// Stage/unstage exactly the lines of the active line selection.
+    pub fn stage_visual(&mut self) {
+        let Some(diff) = self.diff.as_ref() else {
+            return;
+        };
+        let Some(anchor) = diff.visual else {
+            self.notice = Some("press v first to select lines".to_owned());
+            return;
+        };
+        let selections = Self::selections_between(diff, anchor, diff.row);
+        if selections.is_empty() {
+            self.notice = Some("no lines selected".to_owned());
+            return;
+        }
+        self.apply_selections(&selections);
+    }
+
+    fn apply_selections(&mut self, selections: &[HunkSelection]) {
+        let Some(diff) = self.diff.as_ref() else {
+            return;
+        };
+        let (patch_text, reverse, label) = match crate::diff::patch::build(&diff.patch, selections)
+        {
+            Ok(text) => (
+                text,
+                diff.staged,
+                if diff.staged { "unstage" } else { "stage" },
+            ),
+            Err(err) => {
+                self.notice = Some(err.to_string());
+                return;
+            }
+        };
+        if let Some(diff) = self.diff.as_mut() {
+            diff.visual = None;
+        }
+        // Set before submitting: in headless mode the write already ran and
+        // reported its own result by the time `submit` returns.
+        self.notice = Some(format!("{label}d the selection"));
+        self.submit(Op::ApplyCached {
+            patch: patch_text,
+            reverse,
+        });
+    }
+
+    /// Discard the selected lines from the working tree. Two presses, because
+    /// the edit is gone for good.
+    pub fn discard_visual(&mut self) {
+        let Some(diff) = self.diff.as_ref() else {
+            return;
+        };
+        if diff.staged {
+            self.notice = Some("open the working-tree side to discard changes".to_owned());
+            return;
+        }
+        let Some(anchor) = diff.visual else {
+            self.notice = Some("press v first to select lines".to_owned());
+            return;
+        };
+        let selections = Self::selections_between(diff, anchor, diff.row);
+        if selections.is_empty() {
+            self.notice = Some("no lines selected".to_owned());
+            return;
+        }
+        let patch_text = match crate::diff::patch::build(&diff.patch, &selections) {
+            Ok(text) => text,
+            Err(err) => {
+                self.notice = Some(err.to_string());
+                return;
+            }
+        };
+        let pending = Pending::DiscardPatch { patch: patch_text };
+        self.overlay = Some(Overlay::Confirm(
+            self.confirm_for(pending, KeyCode::Char('d')),
+        ));
+    }
+
     fn move_selection(&mut self, delta: isize) {
         if self.rows.is_empty() {
             return;
@@ -573,6 +1384,20 @@ impl App {
         loop {
             index += delta;
             if index < 0 || index as usize >= self.rows.len() {
+                // Walking off the end lands on the nearest entry instead of
+                // pretending the key did nothing.
+                let edge = if delta < 0 { 0 } else { self.rows.len() - 1 };
+                let found = if delta < 0 {
+                    (0..=edge)
+                        .rev()
+                        .find(|row| matches!(self.rows[*row], Row::Entry { .. }))
+                } else {
+                    (edge..self.rows.len()).find(|row| matches!(self.rows[*row], Row::Entry { .. }))
+                };
+                if let Some(row) = found {
+                    self.selected = row;
+                    self.list_state.select(Some(row));
+                }
                 return;
             }
             if matches!(self.rows[index as usize], Row::Entry { .. }) {
@@ -607,4 +1432,9 @@ fn belongs(entry: &Entry, group: Group) -> bool {
         Group::Conflicts => entry.kind == Kind::Unmerged,
         Group::Untracked => entry.kind == Kind::Untracked,
     }
+}
+
+/// `plural(1) == ""`, `plural(2) == "s"`.
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
 }

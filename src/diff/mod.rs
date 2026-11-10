@@ -1,5 +1,6 @@
 //! Diff acquisition, parsing and layout.
 
+pub mod patch;
 pub mod unified;
 pub mod view;
 pub mod word;

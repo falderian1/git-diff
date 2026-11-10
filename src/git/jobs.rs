@@ -1,0 +1,428 @@
+//! A single-threaded write queue.
+//!
+//! Writes run on one worker thread, in submission order, so two operations can
+//! never race for `.git/index` (and a slow commit cannot be overtaken by a
+//! stage that started later). The UI owns the pending queue: a queued job can
+//! therefore be cancelled for real — it has not been handed to the worker yet.
+//!
+//! The running job is *not* interruptible. Killing it would mean killing git
+//! mid-write, which is how index files get corrupted; the honest behaviour is
+//! to let it finish and only drop what is still queued. `cancel_pending` says
+//! so in its name.
+//!
+//! Results come back through a channel and are collected by `pump`, which the
+//! render loop calls every tick. Nothing here touches the terminal or blocks on
+//! a lock, so the UI keeps drawing while git works.
+
+use std::collections::VecDeque;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use super::repo::{Repo, RepoError};
+
+/// Lifecycle of one job, as shown in the job log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobState {
+    Queued,
+    Running,
+    Done { ok: bool },
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Job {
+    pub id: usize,
+    pub label: String,
+    pub state: JobState,
+    /// Success sentence once done, the error's `Display` when it failed.
+    pub detail: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum Op {
+    Stage(Vec<String>),
+    Unstage(Vec<String>),
+    Discard {
+        tracked: Vec<String>,
+        untracked: Vec<String>,
+    },
+    ApplyCached {
+        patch: String,
+        reverse: bool,
+    },
+    ApplyWorktree {
+        patch: String,
+        reverse: bool,
+    },
+    Commit {
+        message: String,
+        amend: bool,
+        signoff: bool,
+    },
+    /// Drop the last commit but keep its content staged (`git reset --soft`).
+    UndoCommit,
+}
+
+impl Op {
+    /// "stage 2 files", "unstage Cargo.toml", "commit: add the parser" — shown
+    /// in the job log.
+    ///
+    /// A commit's label comes from its subject line, because the op carries the
+    /// message and not a path list; that is what a human recognises in a log of
+    /// several commits anyway.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Stage(paths) => verb_for(paths, "stage"),
+            Self::Unstage(paths) => verb_for(paths, "unstage"),
+            Self::Discard { tracked, untracked } => {
+                match (tracked.as_slice(), untracked.as_slice()) {
+                    ([only], []) => format!("discard {only}"),
+                    _ => format!("discard {}", files(tracked.len() + untracked.len())),
+                }
+            }
+            Self::ApplyCached { reverse: false, .. } => "stage hunk".to_owned(),
+            Self::ApplyCached { reverse: true, .. } => "unstage hunk".to_owned(),
+            Self::ApplyWorktree { reverse: false, .. } => "apply hunk".to_owned(),
+            Self::ApplyWorktree { reverse: true, .. } => "discard hunk".to_owned(),
+            Self::Commit { message, amend, .. } => {
+                let subject = message.lines().next().unwrap_or("").trim();
+                let subject = truncate(subject, 40);
+                if *amend {
+                    format!("amend: {subject}")
+                } else {
+                    format!("commit: {subject}")
+                }
+            }
+            Self::UndoCommit => "undo last commit".to_owned(),
+        }
+    }
+
+    /// Run the operation and return the sentence the log shows on success.
+    pub fn run(&self, repo: &Repo) -> Result<String, String> {
+        match self {
+            Self::Stage(paths) => {
+                repo.stage(paths).map_err(display)?;
+                Ok(format!("staged {}", files(paths.len())))
+            }
+            Self::Unstage(paths) => {
+                repo.unstage(paths).map_err(display)?;
+                Ok(format!("unstaged {}", files(paths.len())))
+            }
+            Self::Discard { tracked, untracked } => {
+                repo.discard(tracked, untracked).map_err(display)?;
+                Ok(format!(
+                    "discarded {}",
+                    files(tracked.len() + untracked.len())
+                ))
+            }
+            Self::ApplyCached { patch, reverse } => {
+                repo.apply_cached(patch, *reverse).map_err(display)?;
+                Ok(if *reverse {
+                    "unstaged hunk".to_owned()
+                } else {
+                    "staged hunk".to_owned()
+                })
+            }
+            Self::ApplyWorktree { patch, reverse } => {
+                repo.apply_worktree(patch, *reverse).map_err(display)?;
+                Ok(if *reverse {
+                    "discarded hunk".to_owned()
+                } else {
+                    "applied hunk".to_owned()
+                })
+            }
+            Self::Commit {
+                message,
+                amend,
+                signoff,
+            } => {
+                let oid = repo.commit(message, *amend, *signoff).map_err(display)?;
+                Ok(format!("committed {oid}"))
+            }
+            Self::UndoCommit => {
+                let oid = repo.undo_commit().map_err(display)?;
+                Ok(format!("undid commit {oid}, changes are staged"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Outcome {
+    pub id: usize,
+    pub label: String,
+    pub result: Result<String, String>,
+}
+
+/// The queue plus its worker thread.
+pub struct Jobs {
+    tx: Sender<(usize, Op)>,
+    rx: Receiver<Outcome>,
+    /// The same repository the worker owns, kept so `run_blocking` can run an
+    /// operation on the caller's thread (headless replay has no event loop).
+    repo: Repo,
+    /// Jobs that have not been handed to the worker, with their operations:
+    /// the UI keeps the op so it can cancel it before it starts.
+    pending: VecDeque<(Job, Op)>,
+    /// Id of the job the worker is running, if any.
+    running: Option<usize>,
+    /// Oldest-first history, capped (see [`Jobs::log`]).
+    log: Vec<Job>,
+    next_id: usize,
+}
+
+impl Jobs {
+    /// Spawns the worker thread; it owns a clone of `repo`.
+    pub fn new(repo: Repo) -> Self {
+        let (tx, work_rx) = mpsc::channel::<(usize, Op)>();
+        let (done_tx, done_rx) = mpsc::channel::<Outcome>();
+        let worker_repo = repo.clone();
+
+        // A thread that cannot be spawned (resource exhaustion) is not fatal:
+        // every `send` then fails and `pump` reports the queued job as failed,
+        // so the UI shows an error instead of spinning forever.
+        let _worker = std::thread::Builder::new()
+            .name("git-diff-writes".to_owned())
+            .spawn(move || {
+                // Ends when the queue is dropped; `recv` then returns `Err`.
+                while let Ok((id, op)) = work_rx.recv() {
+                    let label = op.label();
+                    // A panicking operation would kill this thread *after* the
+                    // UI marked it running, and no outcome would ever arrive:
+                    // the queue would wedge and the spinner never stop.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        op.run(&worker_repo)
+                    }))
+                    .unwrap_or_else(|_| Err(format!("{label} panicked")));
+                    // The UI may have quit while git was still working; a
+                    // failed send is not this thread's problem.
+                    if done_tx.send(Outcome { id, label, result }).is_err() {
+                        break;
+                    }
+                }
+            });
+
+        Self {
+            tx,
+            rx: done_rx,
+            repo,
+            pending: VecDeque::new(),
+            running: None,
+            log: Vec::new(),
+            next_id: 0,
+        }
+    }
+
+    /// Queue an operation, returning its id (the log entry appears immediately
+    /// as `Queued`).
+    pub fn submit(&mut self, op: Op) -> usize {
+        let id = self.next_id;
+        self.next_id += 1;
+
+        let job = Job {
+            id,
+            label: op.label(),
+            state: JobState::Queued,
+            detail: String::new(),
+        };
+        self.pending.push_back((job.clone(), op));
+        self.push_log(job);
+        id
+    }
+
+    /// Run `op` to completion on the calling thread and return its outcome.
+    ///
+    /// Only for headless replay (`--frame --keys`), where there is no event
+    /// loop to call [`Self::pump`]: waiting for an asynchronous outcome would
+    /// print the frame before the write happened. The entry still goes through
+    /// the log, so the rendered job log looks the same as in the TUI.
+    pub fn run_blocking(&mut self, op: Op) -> Vec<Outcome> {
+        let id = self.next_id;
+        self.next_id += 1;
+
+        let label = op.label();
+        self.push_log(Job {
+            id,
+            label: label.clone(),
+            state: JobState::Running,
+            detail: String::new(),
+        });
+
+        let result = op.run(&self.repo);
+        let outcome = Outcome { id, label, result };
+        self.apply_outcome(&outcome);
+        vec![outcome]
+    }
+
+    /// Start the next job if the worker is idle and collect finished ones.
+    /// Returns the outcomes finished since the last call (usually empty).
+    pub fn pump(&mut self) -> Vec<Outcome> {
+        let mut finished = Vec::new();
+        while let Ok(outcome) = self.rx.try_recv() {
+            self.apply_outcome(&outcome);
+            finished.push(outcome);
+        }
+
+        if self.running.is_none() {
+            self.start_next();
+        }
+
+        finished
+    }
+
+    /// Drop everything not yet started; returns how many were cancelled.
+    pub fn cancel_pending(&mut self) -> usize {
+        let cancelled = self.pending.len();
+        while let Some((job, _)) = self.pending.pop_front() {
+            self.set_state(
+                job.id,
+                JobState::Cancelled,
+                "cancelled before it started".to_owned(),
+            );
+        }
+        cancelled
+    }
+
+    /// True while something is queued or running (drives the spinner).
+    pub fn busy(&self) -> bool {
+        self.running.is_some() || !self.pending.is_empty()
+    }
+
+    /// Oldest-first log, capped at 100 entries (the log is a debugging aid, not
+    /// a database).
+    pub fn log(&self) -> &[Job] {
+        &self.log
+    }
+
+    /// Label of the op currently running, for the spinner line.
+    pub fn running(&self) -> Option<&str> {
+        let id = self.running?;
+        self.log
+            .iter()
+            .find(|job| job.id == id)
+            .map(|job| job.label.as_str())
+    }
+
+    fn start_next(&mut self) {
+        let Some((job, op)) = self.pending.pop_front() else {
+            return;
+        };
+        let id = job.id;
+
+        self.running = Some(id);
+        self.set_state(id, JobState::Running, String::new());
+
+        if self.tx.send((id, op)).is_err() {
+            // No worker: report the failure now so the UI does not wait for an
+            // outcome that can never arrive.
+            self.running = None;
+            self.set_state(
+                id,
+                JobState::Done { ok: false },
+                "the write worker is not running".to_owned(),
+            );
+        }
+    }
+
+    fn apply_outcome(&mut self, outcome: &Outcome) {
+        if self.running == Some(outcome.id) {
+            self.running = None;
+        }
+        let (state, detail) = match &outcome.result {
+            Ok(message) => (JobState::Done { ok: true }, message.clone()),
+            Err(message) => (JobState::Done { ok: false }, message.clone()),
+        };
+        self.set_state(outcome.id, state, detail);
+    }
+
+    fn set_state(&mut self, id: usize, state: JobState, detail: String) {
+        if let Some(job) = self.log.iter_mut().find(|job| job.id == id) {
+            job.state = state;
+            job.detail = detail;
+        }
+    }
+
+    fn push_log(&mut self, job: Job) {
+        self.log.push(job);
+        // Keep the tail: the newest entries are the ones that explain the
+        // current state. Ids keep older references resolvable.
+        if self.log.len() > LOG_CAP {
+            self.log.remove(0);
+        }
+    }
+}
+
+const LOG_CAP: usize = 100;
+
+fn display(err: RepoError) -> String {
+    err.to_string()
+}
+
+fn files(count: usize) -> String {
+    if count == 1 {
+        "1 file".to_owned()
+    } else {
+        format!("{count} files")
+    }
+}
+
+fn verb_for(paths: &[String], verb: &str) -> String {
+    match paths {
+        [only] => format!("{verb} {only}"),
+        _ => format!("{verb} {}", files(paths.len())),
+    }
+}
+
+fn truncate(text: &str, max: usize) -> String {
+    let mut out: String = text.chars().take(max).collect();
+    if text.chars().count() > max {
+        out.push('…');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_read_like_commands() {
+        assert_eq!(
+            Op::Stage(vec!["a".into(), "b".into()]).label(),
+            "stage 2 files"
+        );
+        assert_eq!(
+            Op::Unstage(vec!["Cargo.toml".into()]).label(),
+            "unstage Cargo.toml"
+        );
+        assert_eq!(
+            Op::Discard {
+                tracked: vec!["a".into()],
+                untracked: Vec::new(),
+            }
+            .label(),
+            "discard a"
+        );
+        assert_eq!(
+            Op::Commit {
+                message: "add the parser\n\nbody\n".into(),
+                amend: false,
+                signoff: false,
+            }
+            .label(),
+            "commit: add the parser"
+        );
+    }
+
+    #[test]
+    fn long_subject_is_truncated_with_an_ellipsis() {
+        let long = "x".repeat(60);
+        let label = Op::Commit {
+            message: long,
+            amend: true,
+            signoff: false,
+        }
+        .label();
+        assert!(label.starts_with("amend: xxxx"));
+        assert!(label.ends_with('…'));
+    }
+}

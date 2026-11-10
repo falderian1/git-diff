@@ -16,6 +16,9 @@ Locked by the answers so far: **full SCM surface**, **standalone repo browser** 
 | Intra-line emphasis | Character-level `similar::TextDiff::from_chars` on paired ± lines, then each region snapped outward to token boundaries | Implemented as measured rather than as first planned: `from_words` first then a char refine is two passes for the same result on the lines people actually edit, while snapping char regions to `[A-Za-z0-9_]`/`-`/`.` boundaries keeps the underline readable. Bounded by 4096 chars per side, 16 regions per line, and 2 000 changed pairs per file (below that, emphasis is skipped and the header says so) — a whole-file rewrite would otherwise pay a character diff per line for nothing. |
 | 3-way merge | `git merge-file -p --diff3` produces canonical markers; we parse regions | No merge-algorithm crate, and the output matches what `git` itself will accept. |
 | Graph lanes | Compute lanes from `git log --parents --topo-order` metadata | `git log --graph` ASCII art is not a contract; lane data must drive selection, refs, and scrolling. |
+| Partial staging | Rebuild the selected lines into a patch and let `git apply --cached` decide, with `--check` first | `git add -p` is interactive by design and cannot be driven from a TUI; owning the line-diff would mean re-implementing rename detection and CRLF handling that git already does correctly. The risk is concentrated in one pure function (`diff/patch.rs`) and covered by property tests instead of scattered through the UI. The rebuilt patch echoes what the diff said about the file rather than assuming it: `new file mode 100755` for an executable, C-quoted paths kept quoted, and the trailing context `git apply` insists on. |
+| Destructive actions | Tracked changes: press the key twice. Untracked files: type the name. | A tracked file is recoverable from the index, so a second press is enough friction; an untracked file exists nowhere else, so the only honest confirmation is proving you know which file it is. |
+| Writes | One FIFO worker thread, cancellable while queued, then a refresh | Concurrent `git add`/`git commit` on one index is how indexes get corrupted; serialising them means the log is also a truthful history. The queue is cancellable only before the worker starts, because a half-applied patch cannot be un-issued. |
 | Syntax highlighting | `syntect` + `two-face`, behind a default `syntax` feature, computed **lazily for the rows on screen**, with a per-side `ParseState` snapshotted every 200 lines | Broad language coverage from one dependency; `--no-default-features` gives a ~1.7 MB lighter build that still works. Both alternatives were tried and measured: a whole-file pass costs ~45 µs per line (2.3 s for 50 000 lines, so it was capped at 2 000 and big diffs lost their colours), while a per-line stateless pass gets multi-line constructs wrong. Lazy + resumable keeps colour everywhere and costs one line of parsing per newly visible row. A jump further than 2 000 lines restarts the parser at the target (2 ms instead of 4.5 s on a 100 000-line file); the trade is that the first few lines after such a jump can be scoped as if the file started there. Old and new side are two separate passes because a hunk's `-old +new` interleaving is not a valid single file. |
 | CLI parsing | `clap` derive | ~200 KB of binary for correct `--`/`=`/repeated-flag handling; hand-rolled parsing is a bug farm. |
 | Storage | git itself owns all repo state; only config/state files are ours, written atomically | Nothing we invent on disk can corrupt a repository. |
@@ -33,12 +36,14 @@ Dependency budget (approximate, release + LTO + strip): ratatui, crossterm, clap
 ### 2. Changes (Source Control)
 
 - Groups in VS Code's order: **Staged Changes**, **Changes**, **Untracked**, **Conflicts**, with counts and per-group stage/unstage/discard.
-- Tree or flat list (`o` toggles, persisted). Directories collapse; selecting a directory applies the action to every file beneath it.
-- Per file: `+/-` churn from numstat, status letter, rename source, conflict code, LFS flag.
-- Actions: stage, unstage, discard (double-press for tracked, typed filename for untracked), open in `$EDITOR`, copy path, add to `.gitignore`, assume-unchanged/no-assume, rename, delete, mark resolved.
+- Tree or flat list (`o` toggles). Flat in M2; the tree, with collapsible directories that apply an action to everything beneath, lands in M4 and the header says `[tree: M4]` until then.
+- Per file: status letter, rename source, conflict marker. Churn counts, the LFS flag, `$EDITOR` hand-off, copy path, `.gitignore` append, assume-unchanged and rename/delete actions arrive with their milestones.
+- Actions: stage, unstage, discard (double-press for tracked, typed filename for untracked, the word `discard` for a batch of untracked files), mark resolved (M5). An unmerged row is refused by stage and discard rather than silently staged with its conflict markers still in place.
 - Multi-select with `m`, range select with `Shift+j/k`; bulk stage/unstage/discard.
-- Commit composer: subject + body, `Ctrl+Enter` commits, `a` amend (prefilled with the last message), `Ctrl+Z` soft-undo last commit (`git reset --soft HEAD~1`, confirmed), signoff toggle.
-- Every write is queued FIFO, cancellable with `Ctrl+K`, and followed by a debounced refresh; the sidebar never goes blank while git runs — it keeps the last snapshot and shows a job spinner.
+- Commit composer: subject + body, `Ctrl+Enter` commits, `a` amend (prefilled with the last message), `Ctrl+Z` soft-undo last commit (`git reset --soft HEAD~1`, confirmed), signoff toggle. A commit that git rejects (hook, identity, locked index) keeps the draft on screen instead of throwing it away.
+- Every write is queued FIFO on one worker thread, cancellable with `Ctrl+K` while still queued (a half-applied patch cannot be un-issued), and followed by a refresh; the sidebar never goes blank while git runs — it keeps the last snapshot and shows a running job in the header. `F2` opens the log: what ran, what failed, and git's own error text.
+- The repository is watched, so a change made outside the TUI refreshes the list and an open diff keeps its cursor, search query and line selection. If the watch cannot be established (inotify limits on a huge worktree) the header says so and `r` refreshes by hand — auto-refresh is never silently absent.
+- `q` waits for a running write (a child git killed mid-`apply` is how an index ends up half-written) and `Ctrl+C` is the deliberate escape hatch; inside the composer `Ctrl+C` only drops the draft.
 
 ### 3. Diff viewer
 
@@ -95,20 +100,23 @@ git-diff/
     app.rs                   App state machine, focus/overlay stack, key routing
     term/{mod,input,theme}.rs alt-screen+raw guard, suspend/resume, key decode, palettes
     git/
-      exec.rs                run(argv: &[OsStr], RunOpts) -> Result<Output, GitError>
-      repo.rs                discovery, operation state, branch/upstream
-      status.rs              parse_status_v2(bytes) -> StatusSnapshot
-      diff.rs                parse_unified(bytes) -> Vec<FileDiff>
-      patch.rs               build_partial_patch(file, selection, mode) -> Vec<u8>
-      log.rs                 parse_log_page(bytes) -> (Vec<CommitMeta>, Vec<CommitStat>)
-      graph.rs               layout(&[CommitMeta]) -> GraphLayout
-      refs.rs  stash.rs  merge.rs  sync.rs  watch.rs
-    model/{repo,session,jobs}.rs  snapshots, per-surface cursors, job registry
+      exec.rs                run(argv, stdin) -> Result<Output, GitError>, LC_ALL=C, no shell
+      repo.rs                discovery, operation state, branch/upstream, diff
+      status.rs              parse_status_v2(bytes) -> Snapshot
+      write.rs               stage, unstage, discard, apply_cached/worktree, commit
+      watch.rs               notify-backed worktree watcher, Access events filtered
+      jobs.rs                FIFO write queue + worker thread, job log
+      log.rs  graph.rs  refs.rs  stash.rs  merge.rs  sync.rs     (M3+)
+    diff/
+      unified.rs             parse(&str) -> FilePatch
+      view.rs                rows for stacked / split / aligned, emphasis pairing
+      word.rs                character-level emphasis, token-snapped regions
+      patch.rs               build(&FilePatch, &[HunkSelection]) -> String
+    syntax.rs                lazy, resumable per-line highlighting with checkpoints
     ui/
-      layout.rs  worktree.rs  diff_view.rs  graph_view.rs  commit_view.rs
-      merge_view.rs  panels/  overlay.rs  widgets/  text.rs
-    diff/{word.rs, align.rs}  intra-line emphasis, row pairing
-  tests/{frames/, cli.rs, git_integration.rs, parsers.rs}
+      layout.rs  worktree.rs  diff.rs  commit.rs                 (M6 adds the rest)
+      graph_view.rs  merge_view.rs  panels/  overlay.rs  widgets/  text.rs
+  tests/{frames/, cli.rs, parsers.rs, diff.rs, writes.rs, partial_patch.rs, perf.rs}
   packaging/arch/PKGBUILD        source build: makedepends rust, depends git
   packaging/aur/git-diff-bin/    prebuilt musl binary package, no toolchain for the user
   .github/workflows/ci.yml       cargo test --locked, clippy -D warnings, fmt --check
@@ -149,10 +157,15 @@ Threading: main thread owns rendering and input only; workers communicate via `R
 | Status | `git -c core.fsmonitor=false status --porcelain=v2 --branch -z --untracked-files=all` |
 | Unstaged diff | `git diff --no-color --no-ext-diff -M -U3 -- <path>` |
 | Staged diff | `git diff --cached --no-color --no-ext-diff -M -U3 -- <path>` |
-| Stage lines/hunk | `git apply --cached --recount --whitespace=nowarn -` (after `--check`) |
-| Unstage lines | same patch from `--cached` diff, applied with `-R --cached` |
-| Discard lines | unstaged patch applied to worktree with `-R` |
-| Commit | `git commit -F -` (message on stdin; never `-m` quoting) |
+| Stage paths | `git add -A -- <paths>` (one call per batch) |
+| Unstage paths | `git restore --staged -- <paths>`, or `git rm --cached -r --ignore-unmatch --` on an unborn branch |
+| Discard tracked | `git restore --worktree -- <paths>` |
+| Discard untracked | `std::fs::remove_file` per path — never `remove_dir_all`, so a directory reached through a crafted status entry cannot wipe a subtree |
+| Stage lines/hunk | rebuilt patch on stdin to `git apply --cached --whitespace=nowarn`, after the same command with `--check` |
+| Unstage lines | the same rebuilt patch with `--cached --reverse` (built from the `--cached` diff) |
+| Discard lines | the rebuilt patch with `--reverse` on the worktree, after `--check` |
+| Commit | `git commit --file=- --cleanup=strip` (+`--amend`, `--signoff`); message on stdin, never `-m` quoting |
+| Undo commit | `git reset --soft HEAD^`, or `git update-ref -d HEAD` for a root commit — both keep the index, so the work stays staged |
 | History | `git log --topo-order --parents --date-order --max-count=N --skip=M --format=%x1e%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%D --numstat` |
 | Refs | `git for-each-ref --format=%(refname)%00%(objectname)%00%(HEAD)%00%(upstream)%00%(upstream:track) refs/heads refs/remotes refs/tags` |
 | Conflict sides | `git show :1:<path>` / `:2:` / `:3:` |
@@ -169,7 +182,9 @@ Invariants: no shell interpolation anywhere (argv only); every path passed after
 - **Patch builder** (property test): generate a file, a random line selection, apply the produced patch with `git apply --check`, assert the index equals the expected subset. This is the highest-risk code and gets the most coverage.
 - **Graph** (unit): DAG fixtures (linear, merge, octopus, criss-cross) assert lane counts, parent edges, and that no lane is assigned twice per row.
 - **Conflict model** (unit + integration): parse diff3 markers, accept ours/theirs/both/base, write result, assert `git diff --check` clean and `git add` succeeds.
-- **Integration** (`tempfile::TempDir` + real `git`): stage/unstage/discard/commit/amend, merge → resolve → continue, rebase → abort, stash pop, branch delete, fetch/push against a local bare remote (`file://`) so no network is needed.
+- **Integration** (`tempfile::TempDir` + real `git`): stage/unstage/discard/commit/amend/undo, and — until M5 — merge → resolve → continue, rebase → abort, stash pop, branch delete, fetch/push against a local bare remote (`file://`) so no network is needed.
+- **Writes and the queue** (`tests/writes.rs`): each operation against a real repository, plus the queue's ordering, cancellation-before-start, and a cancelled job that provably never ran.
+- **Frames that assert the repository**: a key replay is not just snapshotted, the fixture is queried afterwards (`git status --porcelain`, `git diff --cached`, `git log`) so a frame that *looks* staged but is not fails the test.
 - **UI snapshots**: ratatui `TestBackend` frames at 40×12, 80×24, 120×40, 200×50, committed under `tests/frames/`, regenerated with `UPDATE_FRAMES=1`. `git-diff --frame --keys "…"` renders one deterministic frame without a pty, so the same scenarios run in CI.
 - **Reproducible snapshots**: the frames carry no styles and no absolute paths, and the fixtures ignore the host's git config, so `tests/frames/*.txt` are byte-identical on any machine — contributor, CI runner, or a reviewer's laptop. Goldens are regenerated only by an explicit `UPDATE_FRAMES=1 cargo test`, and the diff is reviewed like code.
 - **Budgets** (asserted in a bench test, not a wall-clock gate in CI): 100k-line file first paint < 250 ms and < 16 ms/frame while scrolling; 5k-file status < 200 ms; 200-commit page < 300 ms.
@@ -241,8 +256,8 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 | # | Deliverable | Done when |
 |---|---|---|
 | M0 | Scaffold: crate, terminal guard, event loop, config, repo discovery, status list, git fixtures | `cargo test` green on the host, `cargo clippy --all-targets -- -D warnings` clean, goldens committed, `--frame` shows a correct file list for any repo |
-| M1 | Diff viewer: parse, stacked, syntax, hunk nav, search, split + aligned, word emphasis | All three layouts on a 50k-line file within budget — measured on a 100k-line file in release (`tests/perf.rs`): first paint 104 ms, 0.6 ms per frame, 3.6 ms to colour the first screen, 2.4 ms to jump to the end |
-| M2 | Staging + commit: tree, multi-select, hunk/line stage/unstage/discard, composer, watcher, job log | Property tests pass; external edits refresh without losing the cursor |
+| M1 | Diff viewer: parse, stacked, syntax, hunk nav, search, split + aligned, word emphasis | All three layouts on a 50k-line file within budget — measured on a 100k-line file in release (`tests/perf.rs`): first paint 80–111 ms, 0.5–0.8 ms per frame, 3.6 ms to colour the first screen, 2.2 ms to jump to the end |
+| M2 | Staging + commit: multi-select, hunk/line stage/unstage/discard, composer, watcher, job log (the tree view moved to M4) | Green suite including `tests/partial_patch.rs` (built patches re-applied with `git apply --cached --check` and compared to an independently computed index blob), `tests/writes.rs`, and frame tests that assert the repository state after a headless key replay; external edits refresh without losing the cursor |
 | M3 | History + graph: paging, lanes, refs, stats, inspector, commit actions | Graph matches parent topology on criss-cross fixtures |
 | M4 | Branches/remotes/tags/stash + sync jobs + TTY passthrough | Full local-bare-remote push/pull cycle |
 | M5 | Conflict resolver: banner, 3-pane, block accept, fine merge, continue/abort | Merge and rebase conflict scenarios pass end-to-end |
@@ -252,7 +267,7 @@ Three separate questions, routinely conflated: **where code is compiled**, **wha
 
 | Risk | Mitigation |
 |---|---|
-| Partial-staging patch is subtly wrong | `git apply --check` before every apply; on rejection fall back to whole-hunk with an explicit message and the raw error in `F2` |
+| Partial-staging patch is subtly wrong | The patch is rebuilt from the parsed diff rather than sliced out of the source hunk, and `git apply --check` runs before every apply, so a bad header is rejected instead of rewriting unselected lines; the rejection surfaces as the job's error in the footer and in `F2`. Property tests re-apply thousands of generated selections and compare the resulting index blob |
 | Credential prompt hangs the TUI | `GIT_TERMINAL_PROMPT=0` + suspend-and-passthrough on demand |
 | Watcher storm in huge repos | Watch worktree non-recursively, `.git` selectively, debounce 200 ms, ignore `objects/`, poll fallback |
 | Lane explosion on octopus merges | Cap at 16 lanes with a `»N` overflow marker; selection still works |
