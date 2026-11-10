@@ -257,14 +257,52 @@ fn a_removed_row_is_washed_red_and_an_unchanged_row_is_not_washed() {
 }
 
 #[test]
+fn the_cursor_bar_follows_the_keys() {
+    let temp = fixture();
+    let root = temp.path().join("repo");
+    let bars = |keys: Option<&str>| -> Vec<usize> {
+        let cells = Cells::render_with(&root, DiffLayout::Inline, keys);
+        // The margin is one column right of the sidebar divider; find it on the
+        // first patch row and then scan the whole column.
+        let row = cells.find("let total =");
+        let margin = cells.pane_start(row);
+        (0..cells.rows.len())
+            .filter(|y| cells.rows[*y][margin].0 == '▌')
+            .collect()
+    };
+
+    let first = bars(Some("l"));
+    assert_eq!(first.len(), 1, "one bar: {first:?}");
+    let next = bars(Some("l,j"));
+    assert_eq!(next.len(), 1, "still one bar: {next:?}");
+    assert_eq!(
+        next[0],
+        first[0] + 1,
+        "`j` moves the bar down one row: {first:?} → {next:?}"
+    );
+}
+
+#[test]
 fn the_gutter_is_numbers_and_signs_like_the_editor() {
     let temp = fixture();
     let cells = Cells::render(temp.path().join("repo").as_path(), DiffLayout::Inline);
     let theme = Theme::new(ColorDepth::TrueColor);
 
     let row = cells.find("let total = 2;");
-    let pane = cells.pane_start(row);
-    // `2+ ` — the number, the sign, one space, then the text. No strip column.
+    // `▌2+ ` — the cursor margin, the number, the sign, one space, then the
+    // text. No strip column in the gutter itself.
+    let margin = cells.pane_start(row);
+    assert!(
+        matches!(cells.rows[row][margin].0, ' ' | '▌'),
+        "the margin holds only the cursor bar: {}",
+        cells.text(row)
+    );
+    // Exactly one row carries the bar, and it is the cursor's row.
+    let bars: Vec<usize> = (0..cells.rows.len())
+        .filter(|y| cells.rows[*y][margin].0 == '▌')
+        .collect();
+    assert_eq!(bars.len(), 1, "one cursor bar: {:?}", bars);
+    let pane = margin + 1;
     assert_eq!(cells.rows[row][pane].0, '2', "{}", cells.text(row));
     assert_eq!(cells.rows[row][pane + 1].0, '+');
     assert_eq!(cells.rows[row][pane + 2].0, ' ');
@@ -272,7 +310,7 @@ fn the_gutter_is_numbers_and_signs_like_the_editor() {
     assert_eq!(cells.background(row, pane), Color::Reset);
 
     let removed = cells.find("let total = 1;");
-    let pane = cells.pane_start(removed);
+    let pane = cells.pane_start(removed) + 1;
     assert_eq!(cells.rows[removed][pane].0, '2');
     assert_eq!(cells.rows[removed][pane + 1].0, '-');
 
@@ -290,11 +328,11 @@ fn split_view_shows_the_same_gutter_on_both_sides() {
 
     let row = cells.find("let total = 2;");
     // Two panes, each with its own gutter and sign.
-    let left = cells.pane_start(row);
+    let left = cells.pane_start(row) + 1;
     let divider = cells
         .find_from(row, left, "│")
         .expect("divider between the panes");
-    let right = divider + 1;
+    let right = divider + 2;
 
     assert_eq!(
         cells.find_from(row, left, "2-"),

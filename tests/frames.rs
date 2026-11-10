@@ -1016,9 +1016,14 @@ fn a_mark_lands_on_one_row_of_a_file_listed_twice() {
     let fixture = busy_repo();
     // The worktree `Cargo.toml` row, fourth entry in the list.
     let frame = render(&fixture.root, Some("j,j,j,m"));
+    // The mark column sits right after the cursor margin, so a marked row is
+    // `▌* M Cargo.toml` or `  * M Cargo.toml` rather than `* ...` at column zero.
     let marked: Vec<&str> = frame
         .lines()
-        .filter(|line| line.starts_with("* "))
+        .filter(|line| {
+            let rest = line.trim_start_matches(['▌', ' ']);
+            rest.starts_with("* ") && rest.contains("Cargo.toml")
+        })
         .collect();
     assert_eq!(
         marked.len(),

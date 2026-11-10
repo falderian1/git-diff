@@ -1,14 +1,14 @@
 repo  main
 1 changes  2 history  3 branches  4 stash  5 merge   3 staged  1 changes  0 conflicts  1 untracked
-Staged (3)              ┃   README.md (Index)                                                                  +1 split
-  M Cargo.toml          ┃ 1  one                                       │1  one
-  M README.md           ┃                                               │2+ two                                       ▌
+ ▎ Staged (3)           ┃   README.md (Index)                                                                  +1 split
+  M Cargo.toml          ┃ ▌1  one                                      │▌1  one
+▌  M README.md          ┃                                               │ 2+ two                                      ▌
   R src/core.rs  <- src/┃
                         ┃
-Changes (1)             ┃
+ ▎ Changes (1)          ┃
   M Cargo.toml          ┃
                         ┃
-Untracked (1)           ┃
+ ▎ Untracked (1)        ┃
   ? notes.txt           ┃
                         ┃
                         ┃

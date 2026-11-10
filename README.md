@@ -214,6 +214,11 @@ reading column while a diff is open so both panes get the editor's share of the
 width. `▸` in the patch header says the patch has the keys; a heavy rule on the
 divider says the list does.
 
+The row the cursor is on is marked the same way everywhere — a blue bar in the
+margin (`▌`), the line numbers brightened, and a faint wash on patch rows that
+carry no red or green of their own, so it stays findable on top of the diff
+colours. In the lists the selected row is also washed to the pane edge.
+
 `z` zooms the pane you are in: the patch (or the commit inspector, or a stash
 peek) takes the whole body and the pane beside it folds away. `z` again brings
 the layout back — the split never changes size on its own, so moving the cursor

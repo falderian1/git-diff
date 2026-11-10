@@ -131,7 +131,11 @@ fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'sta
     let row = history.graph.rows.get(index);
     let graph_width = history.graph.width.max(1);
 
-    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut spans: Vec<Span<'static>> = vec![if selected {
+        Span::styled("▌", theme.cursor_bar)
+    } else {
+        Span::raw(" ")
+    }];
     if let Some(row) = row {
         let cells = row.cells.iter().collect::<String>();
         // The node gets the branch colour; the rest of the lane plumbing stays
@@ -462,6 +466,11 @@ fn draw_inspector_side(frame: &mut Frame, inspector: &Inspector, theme: &Theme, 
             style = style.add_modifier(Modifier::REVERSED);
         }
         lines.push(Line::from(vec![
+            if selected {
+                Span::styled("▌", theme.cursor_bar)
+            } else {
+                Span::raw(" ")
+            },
             Span::styled(format!(" {flag} "), style),
             Span::styled(truncate(&file.path, wrap.saturating_sub(16)), style),
             Span::styled(format!("  {counts}"), theme.dim),

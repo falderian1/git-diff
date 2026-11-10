@@ -86,6 +86,11 @@ pub struct Theme {
     pub bar_add: Style,
     pub bar_del: Style,
     pub gutter: Style,
+    /// The line the cursor sits on: a bar in the margin, bright numbers, and a
+    /// faint wash on rows that carry no diff tint of their own.
+    pub cursor_bar: Style,
+    pub cursor: Style,
+    pub cursor_row: Style,
     /// An opaque panel background, so a popup hides what is behind it instead
     /// of letting the list below show through the gaps.
     pub panel: Style,
@@ -248,6 +253,27 @@ impl Theme {
                 Color::Indexed(246),
                 Color::Gray,
             )),
+            // The accent bar is the one thing that must survive every wash, so
+            // it gets the editor's blue rather than another shade of red.
+            cursor_bar: Style::default()
+                .fg(pick(
+                    Color::Rgb(0x37, 0x94, 0xff),
+                    Color::Indexed(75),
+                    Color::Gray,
+                ))
+                .add_modifier(Modifier::BOLD),
+            cursor: Style::default()
+                .fg(pick(
+                    Color::Rgb(0xf0, 0xf0, 0xf0),
+                    Color::Indexed(255),
+                    Color::White,
+                ))
+                .add_modifier(Modifier::BOLD),
+            cursor_row: match depth {
+                ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0x2a, 0x2d, 0x2e)),
+                ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(237)),
+                ColorDepth::Ansi16 | ColorDepth::Mono => Style::default(),
+            },
         }
     }
 

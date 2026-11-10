@@ -33,6 +33,10 @@ A patch that only adds or only removes lines (a new file, a deleted file) is
 shown as one full-width column, the way VS Code shows a file that did not exist
 before as a single editor rather than a diff against nothing.
 .PP
+The row under the cursor is marked with a bar in the margin, bright line
+numbers and, on patch rows that carry no diff tint, a faint wash, so it can be
+found on top of the red and green.
+.PP
 Syntax colours come from syntect's parsers mapped onto VS Code's Dark+ palette;
 \fB--no-syntax\fP turns them off.
 .PP

@@ -92,10 +92,14 @@ fn draw_header(frame: &mut Frame, stash: &Stash, theme: &Theme, area: Rect) {
 fn row_line(app: &App, index: usize, selected: bool, width: u16) -> Line<'static> {
     let theme = &app.theme;
     let entry = &app.stash.entries[index];
-    let mut spans = vec![Span::styled(
-        format!("  {}", entry.reference),
-        theme.modified,
-    )];
+    let mut spans = vec![
+        if selected {
+            Span::styled("▌ ", theme.cursor_bar)
+        } else {
+            Span::raw("  ")
+        },
+        Span::styled(entry.reference.clone(), theme.modified),
+    ];
     if let Some(branch) = &entry.branch {
         spans.push(Span::styled(format!(" on {branch}"), theme.dim));
     }
@@ -135,6 +139,9 @@ fn row_line(app: &App, index: usize, selected: bool, width: u16) -> Line<'static
 
     if selected {
         for span in &mut spans {
+            if span.style == theme.cursor_bar {
+                continue;
+            }
             let style = span.style.patch(theme.selected);
             *span = Span::styled(span.content.clone(), style);
         }

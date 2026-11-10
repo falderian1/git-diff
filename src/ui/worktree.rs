@@ -3,10 +3,12 @@
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{List, ListItem, Paragraph};
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthChar;
 
 use crate::app::{App, Row};
 use crate::git::status::Kind;
+use crate::term::theme::Theme;
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     if app.rows.is_empty() {
@@ -22,28 +24,89 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         return;
     }
 
-    let items = list_items(app);
-    let highlight = app.theme.selected;
-    let list = List::new(items).highlight_style(highlight);
-    frame.render_stateful_widget(list, area, &mut app.list_state);
+    // The list is drawn by hand rather than through `List`: the cursor needs the
+    // same bar the patch uses, and a `List` highlight cannot add one.
+    app.list_height = area.height as usize;
+    app.keep_cursor_visible();
+    let (lines, row_lines) = list_lines(app, area.width);
+    // Section gaps cost a row that belongs to no row index, so the window is
+    // chosen in line space and the cursor is what decides where it starts.
+    let height = area.height as usize;
+    let mut offset = app.list_offset.min(row_lines.len().saturating_sub(1));
+    let mut start = row_lines.get(offset).copied().unwrap_or(0);
+    let cursor = row_lines.get(app.selected).copied().unwrap_or(0);
+    while cursor >= start + height && offset + 1 < row_lines.len() {
+        offset += 1;
+        start = row_lines[offset];
+    }
+    while cursor < start && offset > 0 {
+        offset -= 1;
+        start = row_lines[offset];
+    }
+    let visible = lines
+        .into_iter()
+        .skip(start)
+        .take(height)
+        .collect::<Vec<_>>();
+    frame.render_widget(Paragraph::new(visible), area);
 }
 
-fn list_items(app: &App) -> Vec<ListItem<'static>> {
+/// A row the way every list in the app draws one: a margin column that holds
+/// the cursor bar, the row's own spans, then the selected wash to the edge.
+fn with_cursor(
+    spans: Vec<Span<'static>>,
+    selected: bool,
+    theme: &Theme,
+    width: u16,
+) -> Line<'static> {
+    let mut line = Vec::with_capacity(spans.len() + 2);
+    if selected {
+        line.push(Span::styled("▌", theme.cursor_bar));
+    }
+    let used: usize = 1 + spans
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .map(|ch| ch.width().unwrap_or(0))
+        .sum::<usize>();
+    if selected {
+        for span in spans {
+            let style = span.style.patch(theme.selected);
+            line.push(Span::styled(span.content, style));
+        }
+    } else {
+        line.extend(spans);
+    }
+    let room = (width as usize).saturating_sub(used);
+    if selected && room > 0 {
+        line.push(Span::styled(" ".repeat(room), theme.selected));
+    }
+    Line::from(line)
+}
+
+fn list_lines(app: &App, width: u16) -> (Vec<Line<'static>>, Vec<usize>) {
     let theme = &app.theme;
-    let mut items = Vec::with_capacity(app.rows.len());
+    let mut lines = Vec::with_capacity(app.rows.len() + 4);
+    // Row index → line index: a section gap is a line no row owns.
+    let mut row_lines = Vec::with_capacity(app.rows.len());
 
     for (position, row) in app.rows.iter().enumerate() {
+        let selected = position == app.selected;
         match row {
             Row::Header { group, count } => {
-                // A blank line between sections, never before the first one:
-                // four headings stacked flush are hard to scan.
-                if !items.is_empty() {
-                    items.push(ListItem::new(Line::default()));
+                // One line per row, always: the cursor is a row index, and a
+                // spacer row would put the bar on the wrong file. The section
+                // mark does the separating instead.
+                if !lines.is_empty() {
+                    lines.push(Line::default());
                 }
-                items.push(ListItem::new(Line::from(vec![
+                let spans = vec![
+                    Span::styled(" ", theme.dim),
+                    Span::styled("▎ ", theme.group),
                     Span::styled(group.title().to_owned(), theme.group),
                     Span::styled(format!(" ({count})"), theme.dim),
-                ])));
+                ];
+                row_lines.push(lines.len());
+                lines.push(Line::from(spans));
             }
             Row::Dir {
                 group,
@@ -69,7 +132,8 @@ fn list_items(app: &App) -> Vec<ListItem<'static>> {
                 if !marked && app.marked.iter().any(|mark| mark.group == *group) {
                     spans.push(Span::styled(" ", theme.dim));
                 }
-                items.push(ListItem::new(Line::from(spans)));
+                row_lines.push(lines.len());
+                lines.push(with_cursor(spans, selected, theme, width));
             }
             Row::Entry { index, depth } => {
                 let entry = &app.snapshot.entries[*index];
@@ -112,10 +176,11 @@ fn list_items(app: &App) -> Vec<ListItem<'static>> {
                     spans.push(Span::styled("  conflict", theme.conflict));
                 }
 
-                items.push(ListItem::new(Line::from(spans)));
+                row_lines.push(lines.len());
+                lines.push(with_cursor(spans, selected, theme, width));
             }
         }
     }
 
-    items
+    (lines, row_lines)
 }

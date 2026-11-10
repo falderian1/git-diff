@@ -211,6 +211,9 @@ fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>
     };
     let numbers = diff.gutter_width();
 
+    // The margin column is always there: it holds the cursor bar (and the `v`
+    // markers). Older note kept for context: a permanent column would cost
+    // every line a character, which is why the bar doubles as the only mark.
     // Line-selection markers are only drawn while `v` is active: a permanent
     // column would cost every line a character of text width for a mode most
     // people never enter.
@@ -337,19 +340,26 @@ fn pane(
         LineKind::Del => (theme.del_bg, '-'),
         _ => (Style::default(), ' '),
     };
-    let numbers_style = if selected {
-        theme.gutter.add_modifier(Modifier::BOLD)
+    let numbers_style = if selected { theme.cursor } else { theme.gutter };
+    // A row that carries no diff wash gets a faint one of its own so the line
+    // reads as a block; a washed row keeps its red or green and is picked out by
+    // the bar and the bright numbers instead.
+    let base = if selected && matches!(side.kind, LineKind::Context) {
+        base.patch(theme.cursor_row)
     } else {
-        theme.gutter
+        base
     };
 
     let mut spans = Vec::with_capacity(8);
-    // VS Code has no strip column: the gutter is numbers and the sign, and the
-    // wash behind the text is what marks the line. Only line selection needs a
-    // column of its own, so it only exists while `v` is active.
-    if let Some(mark) = mark {
-        spans.push(Span::styled(mark.to_string(), theme.selected));
-    }
+    // One column in the margin: `▸`/`▪` while `v` selects lines, a bar on the
+    // row the cursor is on, blank otherwise. VS Code has no strip column in the
+    // gutter, so the cursor needs a mark of its own somewhere.
+    let marker = match (mark, selected) {
+        (Some(mark), _) => Span::styled(mark.to_string(), theme.selected),
+        (None, true) => Span::styled("▌", theme.cursor_bar),
+        (None, false) => Span::raw(" "),
+    };
+    spans.push(marker);
     let number = match side.no {
         Some(no) => format!("{no:>numbers$}"),
         None => " ".repeat(numbers),
@@ -360,7 +370,7 @@ fn pane(
     // ever asked for, which is what keeps a 50k-line file interactive.
     let source = if old_side { Source::Old } else { Source::New };
     let segments = diff.styles.line(source, side.source.0, side.source.1);
-    let used = gutter_used(numbers, mark.is_some());
+    let used = gutter_used(numbers, true);
     let room = (width as usize).saturating_sub(used);
     let text = text_spans(
         &side.text,

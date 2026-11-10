@@ -5,7 +5,6 @@
 //! exactly the same code.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::widgets::ListState;
 
 use crate::branches::{Branches, Section};
 use crate::cli::{Cli, Layout};
@@ -661,7 +660,11 @@ pub struct App {
     pub counts: Counts,
     pub rows: Vec<Row>,
     pub selected: usize,
-    pub list_state: ListState,
+    /// First worktree row on screen, and how many fit: the list is drawn by
+    /// hand so it can carry the same cursor bar the patch does, which means the
+    /// scroll offset is ours to keep.
+    pub list_offset: usize,
+    pub list_height: usize,
     pub focus: Focus,
     pub place: Place,
     pub history: History,
@@ -770,7 +773,8 @@ impl App {
             counts: Counts::default(),
             rows: Vec::new(),
             selected: 0,
-            list_state: ListState::default(),
+            list_offset: 0,
+            list_height: 1,
             focus: Focus::Worktree,
             place: Place::Changes,
             history: History::new(),
@@ -837,7 +841,7 @@ impl App {
             });
             if let Some(index) = found {
                 self.selected = index;
-                self.list_state.select(Some(index));
+                self.keep_cursor_visible();
             }
         }
         // An open diff may be stale now; re-read it without moving the cursor
@@ -1226,7 +1230,6 @@ impl App {
 
         if self.rows.is_empty() {
             self.selected = 0;
-            self.list_state.select(None);
             return;
         }
         let first_entry = self
@@ -1244,7 +1247,18 @@ impl App {
         if !on_entry {
             self.selected = first_entry;
         }
-        self.list_state.select(Some(self.selected));
+        self.keep_cursor_visible();
+    }
+
+    /// Scroll the list the least it can while keeping the cursor on screen.
+    pub fn keep_cursor_visible(&mut self) {
+        let height = self.list_height.max(1);
+        if self.selected < self.list_offset {
+            self.list_offset = self.selected;
+        } else if self.selected >= self.list_offset + height {
+            self.list_offset = self.selected + 1 - height;
+        }
+        self.list_offset = self.list_offset.min(self.rows.len().saturating_sub(height));
     }
 
     /// The collapsed directories of one group, as plain paths: the tree builder
@@ -1277,7 +1291,7 @@ impl App {
             .position(|row| matches!(row, Row::Dir { path: dir, .. } if *dir == path))
         {
             self.selected = index;
-            self.list_state.select(Some(index));
+            self.keep_cursor_visible();
         }
     }
 
@@ -2537,14 +2551,14 @@ impl App {
                 };
                 if let Some(row) = found {
                     self.selected = row;
-                    self.list_state.select(Some(row));
+                    self.keep_cursor_visible();
                     self.queue_preview();
                 }
                 return;
             }
             if !matches!(self.rows[index as usize], Row::Header { .. }) {
                 self.selected = index as usize;
-                self.list_state.select(Some(self.selected));
+                self.keep_cursor_visible();
                 self.queue_preview();
                 return;
             }
@@ -2563,7 +2577,7 @@ impl App {
         };
         if let Some(index) = position {
             self.selected = index;
-            self.list_state.select(Some(index));
+            self.keep_cursor_visible();
             self.queue_preview();
         }
     }

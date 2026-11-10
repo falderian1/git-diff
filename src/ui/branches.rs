@@ -198,15 +198,27 @@ fn row_line(
 }
 
 /// Right-pad and highlight. The style is applied to padding too, so a selected
-/// row reads as one block instead of a strobe.
+/// row reads as one block instead of a strobe, and the cursor bar goes in the
+/// margin so the row is findable at a glance.
 fn pad(
     mut spans: Vec<Span<'static>>,
     width: usize,
     selected: bool,
     theme: &Theme,
 ) -> Line<'static> {
+    spans.insert(
+        0,
+        if selected {
+            Span::styled("▌", theme.cursor_bar)
+        } else {
+            Span::raw(" ")
+        },
+    );
     if selected {
         for span in &mut spans {
+            if span.style == theme.cursor_bar {
+                continue;
+            }
             let style = span.style.patch(theme.selected);
             *span = Span::styled(span.content.clone(), style);
         }
