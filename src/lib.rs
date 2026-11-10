@@ -1,0 +1,117 @@
+//! `git-diff`: a VS Code-style Git SCM in the terminal.
+//!
+//! The binary is a thin shell around this library so the same code path can be
+//! driven headlessly (`--frame`) and interactively.
+
+pub mod app;
+pub mod cli;
+pub mod git;
+pub mod term;
+pub mod ui;
+
+use std::error::Error;
+use std::io::{self, Write};
+use std::time::Duration;
+
+use ratatui::Terminal;
+use ratatui::backend::{CrosstermBackend, TestBackend};
+use ratatui::buffer::Buffer;
+
+use crate::app::App;
+use crate::cli::Cli;
+use crate::git::Repo;
+use crate::term::TerminalGuard;
+
+/// Fixed frame geometry for `--frame`. Wide enough for a full SCM sidebar,
+/// tall enough to see every section of a busy worktree; identical on every
+/// machine so snapshot frames are stable.
+pub const FRAME_WIDTH: u16 = 120;
+pub const FRAME_HEIGHT: u16 = 40;
+
+pub fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
+    let repo = Repo::discover(&cli.path)?;
+    if cli.frame {
+        let rendered = render_frame(&cli, repo)?;
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{rendered}")?;
+        stdout.flush()?;
+        Ok(())
+    } else {
+        run_tui(&cli, repo)
+    }
+}
+
+/// Build the app, replay `--keys`, render one frame, and return it as text.
+///
+/// No pty, no raw mode: this is what the snapshot tests and the `--frame`
+/// smoke check use. Keys that would quit stop the replay — the frame still
+/// renders, so `--keys "ctrl-c"` documents the quit path instead of producing
+/// empty output.
+pub fn render_frame(cli: &Cli, repo: Repo) -> Result<String, Box<dyn Error>> {
+    let mut app = App::new(repo, cli)?;
+    for token in cli.key_tokens() {
+        match term::input::key_from_token(&token) {
+            Some(key) => {
+                app.handle_key(key);
+                if app.should_quit {
+                    break;
+                }
+            }
+            None => eprintln!("git-diff: ignoring unknown --keys token {token:?}"),
+        }
+    }
+
+    let mut terminal = Terminal::new(TestBackend::new(FRAME_WIDTH, FRAME_HEIGHT))?;
+    terminal.draw(|frame| ui::draw(frame, &mut app))?;
+    Ok(buffer_text(terminal.backend().buffer()))
+}
+
+fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
+    let mut app = App::new(repo, cli)?;
+    let _guard = TerminalGuard::enter()?;
+
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = Terminal::new(backend)?;
+    terminal.clear()?;
+
+    loop {
+        terminal.draw(|frame| ui::draw(frame, &mut app))?;
+        if app.should_quit {
+            break;
+        }
+        match term::input::poll(Duration::from_millis(250))? {
+            Some(term::input::Input::Key(key)) => {
+                app.handle_key(key);
+            }
+            Some(term::input::Input::Resize(_, _)) => {
+                terminal.clear()?;
+            }
+            None => {}
+        }
+    }
+
+    Ok(())
+}
+
+/// Flatten a rendered buffer into text, one line per row, trailing blanks
+/// trimmed. Style is dropped on purpose: snapshots must not depend on the
+/// colour depth of the machine that generated them.
+fn buffer_text(buffer: &Buffer) -> String {
+    let area = buffer.area;
+    let mut text = String::with_capacity((area.width as usize + 1) * area.height as usize);
+
+    for y in 0..area.height {
+        let mut line = String::with_capacity(area.width as usize);
+        for x in 0..area.width {
+            if let Some(cell) = buffer.cell((x, y)) {
+                line.push_str(cell.symbol());
+            }
+        }
+        text.push_str(line.trim_end());
+        if y + 1 < area.height {
+            text.push('\n');
+        }
+    }
+
+    text
+}

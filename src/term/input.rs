@@ -1,0 +1,99 @@
+//! Input plumbing: crossterm events in, [`Input`] out.
+//!
+//! Key handling lives in `app.rs`; this module only normalises the event stream
+//! and provides the token parser used by `--frame --keys`.
+
+use std::io;
+use std::time::Duration;
+
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+#[derive(Debug, Clone)]
+pub enum Input {
+    Key(KeyEvent),
+    Resize(u16, u16),
+}
+
+/// Wait at most `timeout` for one input event.
+///
+/// `Ok(None)` means "timeout, nothing happened" — the caller then redraws. Key
+/// *release* and *repeat* events are dropped: we act on press only, otherwise
+/// terminals with `kitty` keyboard protocol deliver one action twice.
+pub fn poll(timeout: Duration) -> io::Result<Option<Input>> {
+    if !event::poll(timeout)? {
+        return Ok(None);
+    }
+    match event::read()? {
+        Event::Key(key) if key.kind == KeyEventKind::Press => Ok(Some(Input::Key(key))),
+        Event::Resize(width, height) => Ok(Some(Input::Resize(width, height))),
+        _ => Ok(None),
+    }
+}
+
+/// Parse one `--keys` token into a key press.
+///
+/// Grammatically: `ctrl-<token>` or `<token>` where `<token>` is a single
+/// character or one of the named keys. Returns `None` for anything else, which
+/// the caller reports and skips — a typo in a screenshot script should not
+/// abort the render.
+pub fn key_from_token(token: &str) -> Option<KeyEvent> {
+    let (modifiers, name) = match token.strip_prefix("ctrl-") {
+        Some(rest) => (KeyModifiers::CONTROL, rest),
+        None => (KeyModifiers::NONE, token),
+    };
+
+    let code = match name {
+        "space" => KeyCode::Char(' '),
+        "enter" | "return" => KeyCode::Enter,
+        "esc" | "escape" => KeyCode::Esc,
+        "tab" => KeyCode::Tab,
+        "up" => KeyCode::Up,
+        "down" => KeyCode::Down,
+        "left" => KeyCode::Left,
+        "right" => KeyCode::Right,
+        "home" => KeyCode::Home,
+        "end" => KeyCode::End,
+        "pageup" => KeyCode::PageUp,
+        "pagedown" => KeyCode::PageDown,
+        other => {
+            let mut chars = other.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => KeyCode::Char(c),
+                _ => return None,
+            }
+        }
+    };
+
+    Some(KeyEvent::new(code, modifiers))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_single_characters() {
+        assert_eq!(
+            key_from_token("j").map(|k| k.code),
+            Some(KeyCode::Char('j'))
+        );
+        assert_eq!(
+            key_from_token("space").map(|k| k.code),
+            Some(KeyCode::Char(' '))
+        );
+    }
+
+    #[test]
+    fn parses_ctrl_prefix() {
+        let key = key_from_token("ctrl-c").expect("ctrl-c should parse");
+        assert_eq!(key.code, KeyCode::Char('c'));
+        assert_eq!(key.modifiers, KeyModifiers::CONTROL);
+    }
+
+    #[test]
+    fn rejects_unknown_tokens() {
+        assert!(key_from_token("").is_none());
+        assert!(key_from_token("jj").is_none());
+        assert!(key_from_token("nope").is_none());
+    }
+}

@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: never
+  # Deliberately no RUSTFLAGS: it would apply to dependencies too, turning an
+  # upstream warning into a red build we cannot fix.
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      # The binary shells out to git, and the tests build real repositories
+      # with it; the runner's git is therefore part of the test contract.
+      - name: git version
+        run: git --version
+
+      - name: Formatting
+        run: cargo fmt --check
+
+      - name: Lints
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      # --locked: Cargo.lock is committed, so a dependency bump is a reviewable
+      # diff rather than a surprise resolved at test time.
+      - name: Tests
+        run: cargo test --locked
+
+      # `release.yml` (M6) adds the musl builds, the `ldd` gate and the
+      # checksummed assets; this job only keeps the tree honest.

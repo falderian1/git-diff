@@ -7,7 +7,7 @@ description = "A VS Code-style Git SCM as a single-binary terminal app"
 license = "MIT"
 keywords = ["git", "tui", "diff", "terminal", "scm"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = ["docs/", "tests/frames/"]
+exclude = ["docs/"]
 
 [dependencies]
 # Rendering + input
@@ -26,8 +26,8 @@ serde = { version = "1", features = ["derive"] }
 toml = "1.2"
 # Syntax highlighting (default feature `syntax`, see PLAN.md)
 # Features left at defaults on purpose: syntect's default engine and two-face's
-# matching feature set are settled in M1 once highlighting actually runs in the
-# container build. Do not hand-tune these before then.
+# matching feature set are settled in M1 once highlighting actually runs.
+# Do not hand-tune these before then.
 syntect = { version = "5.3", optional = true }
 two-face = { version = "0.5", optional = true }
 

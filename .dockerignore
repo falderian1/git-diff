@@ -1,8 +1,0 @@
-# Build context exclusions. tests/ is NOT excluded: the `test` stage runs the suite.
-target
-.git
-.gitignore
-docs
-*.png
-/dist
-/PLAN.md
