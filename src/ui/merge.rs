@@ -73,14 +73,17 @@ pub fn draw(frame: &mut Frame, resolver: &Resolver, theme: &Theme, area: Rect) {
         height: footer,
         ..inner
     };
-    let columns = Layout::horizontal([
-        Constraint::Ratio(1, 3),
-        Constraint::Ratio(1, 3),
-        Constraint::Ratio(1, 3),
-    ])
-    .split(body);
-
-    for (index, side) in [Side::Ours, Side::Base, Side::Theirs].iter().enumerate() {
+    // Below this width three columns of code are not columns, they are
+    // confetti: the base pane folds away and the two sides share the screen.
+    // The conflict itself is still readable, and the resolution keys are the
+    // same ones.
+    let sides: &[Side] = if body.width < 100 {
+        &[Side::Ours, Side::Theirs]
+    } else {
+        &[Side::Ours, Side::Base, Side::Theirs]
+    };
+    let columns = Layout::horizontal(sides.iter().map(|_| Constraint::Fill(1))).split(body);
+    for (index, side) in sides.iter().enumerate() {
         draw_side(frame, columns[index], *side, resolver, theme);
     }
 

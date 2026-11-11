@@ -428,6 +428,190 @@ fn diff_pane_shows_the_patch_for_the_selected_file() {
     assert_snapshot("diff_inline.txt", &frame);
 }
 
+/// Sixty changed files: a list longer than one screen, so a page really pages.
+fn many_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    for n in 0..60 {
+        write(&root, &format!("f{n:02}.txt"), "one\n");
+    }
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "initial"]);
+    for n in 0..60 {
+        write(&root, &format!("f{n:02}.txt"), "one\ntwo\n");
+    }
+    Fixture { _temp: temp, root }
+}
+
+/// One file, two hundred lines, one of them changed: a patch tall enough for
+/// a half page to be visible.
+fn tall_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    let body: String = (1..200).map(|n| format!("line {n}\n")).collect();
+    write(&root, "tall.txt", &body);
+    git(&root, &["add", "tall.txt"]);
+    git(&root, &["commit", "-m", "initial"]);
+    write(
+        &root,
+        "tall.txt",
+        &body.replacen("line 5\n", "line 5 changed\n", 1),
+    );
+    Fixture { _temp: temp, root }
+}
+
+/// One file with a line far wider than any pane, so sideways scrolling has
+/// somewhere to go and an edge to stop at.
+fn wide_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(&root, "wide.txt", "short\n");
+    git(&root, &["add", "wide.txt"]);
+    git(&root, &["commit", "-m", "initial"]);
+    write(&root, "wide.txt", &format!("{}\n", "abcdefghij".repeat(16)));
+    Fixture { _temp: temp, root }
+}
+
+#[test]
+fn horizontal_scroll_shifts_the_patch_and_stops_at_the_end_of_the_line() {
+    let fixture = wide_repo();
+    // `l` opens the patch and gives it the keys, `>` scrolls eight columns.
+    let start = render(&fixture.root, Some("l"));
+    assert!(
+        start.contains("abcdefghij"),
+        "the line starts on screen:\n{start}"
+    );
+    assert!(
+        !start.contains("col "),
+        "the first column needs no marker:\n{start}"
+    );
+
+    let panned = render(&fixture.root, Some("l,>,>"));
+    assert!(
+        panned.contains("col 16"),
+        "the header says where the left edge is:\n{panned}"
+    );
+    assert_snapshot("diff_pan.txt", &panned);
+
+    // Back and forth adds up to nothing, and `0` is the same as starting over.
+    assert_eq!(
+        render(&fixture.root, Some("l,>,<")),
+        start,
+        "< should undo one >"
+    );
+    assert_eq!(
+        render(&fixture.root, Some("l,>,>,>,0")),
+        start,
+        "0 should go back to the first column"
+    );
+
+    // The line is 160 columns: past its end there is nothing, and the view
+    // must not scroll into the empty field.
+    let keys = |steps: usize| format!("l{}", ",>".repeat(steps));
+    assert_eq!(
+        render(&fixture.root, Some(&keys(80))),
+        render(&fixture.root, Some(&keys(81))),
+        "scrolling past the end of the text must not move anything"
+    );
+}
+
+#[test]
+fn shift_j_and_k_are_the_control_key_half_page() {
+    // Shift is the pane's "big step": J/K half a page, H/L half a screen
+    // sideways. The control keys stay, so both spellings must agree exactly.
+    let tall = tall_repo();
+    let top = render(&tall.root, Some("l"));
+    assert!(
+        top.contains("line 1"),
+        "the patch starts at the top:\n{top}"
+    );
+
+    // Half a screen means the text moves, not only the cursor: after one `J`
+    // the pane opens on line 10, and `K` puts it back.
+    let down = render(&tall.root, Some("l,J"));
+    assert_ne!(down, top, "Shift+J must scroll the patch");
+    assert!(
+        down.contains("line 10") && !down.contains("line 1 "),
+        "half a screen down:\n{down}"
+    );
+    assert_eq!(
+        render(&tall.root, Some("l,J,K")),
+        top,
+        "Shift+K must undo Shift+J"
+    );
+    assert_eq!(
+        down,
+        render(&tall.root, Some("l,ctrl-d")),
+        "Shift+J should be Ctrl+D in the patch"
+    );
+
+    // The lists move the same way — two locals here, so half a page is one row.
+    let fixture = refs_repo();
+    assert_eq!(
+        render(&fixture.root, Some("3,J")),
+        render(&fixture.root, Some("3,j"))
+    );
+    assert_eq!(
+        render(&fixture.root, Some("4,J")),
+        render(&fixture.root, Some("4,j"))
+    );
+    assert_eq!(
+        render(&fixture.root, Some("2,J")),
+        render(&fixture.root, Some("2,ctrl-d"))
+    );
+}
+
+#[test]
+fn ctrl_f_pages_the_list_and_ctrl_b_pages_back() {
+    // Helix and vim both page with Ctrl+F/B; a page that only walks the cursor
+    // inside a tall viewport looks like the key did nothing.
+    let fixture = many_repo();
+    let top = render(&fixture.root, Some(""));
+    assert!(top.contains("f00.txt"), "{top}");
+    let paged = render(&fixture.root, Some("ctrl-f"));
+    assert!(
+        !paged.contains("f00.txt"),
+        "the list did not page:\n{paged}"
+    );
+    assert_ne!(paged, top);
+    // Back to the top: `f00` is on screen again (the pane may have loaded a
+    // preview in the meantime, so the frames are not compared whole).
+    let back = render(&fixture.root, Some("ctrl-f,ctrl-b"));
+    assert!(back.contains("M f00.txt"), "{back}");
+}
+
+#[test]
+fn a_scroll_with_nowhere_to_go_says_so() {
+    // A key that does nothing because there is nothing to do reads as a broken
+    // key, so every dead-end scroll answers with a notice.
+    let busy = busy_repo();
+    assert!(render(&busy.root, Some("l,<")).contains("already at the first column"));
+    assert!(render(&busy.root, Some("l,0")).contains("already at the first column"));
+    assert!(render(&busy.root, Some("l,J")).contains("already at the end of the patch"));
+    assert!(render(&busy.root, Some("l,J,K")).contains("already at the top of the patch"));
+    // Nothing open at all: the list still takes the scroll keys.
+    assert!(render(&busy.root, Some(">")).contains("no patch in the pane"));
+    assert!(render(&busy.root, Some("J")).contains("no patch in the pane"));
+
+    // ...and the keys that do have somewhere to go move the pane, with no notice.
+    let wide = wide_repo();
+    let panned = render(&wide.root, Some("l,>"));
+    assert!(panned.contains("col 8"), "{panned}");
+    assert!(!panned.contains("nothing further right"), "{panned}");
+}
+
 #[test]
 fn the_two_layouts_are_the_two_vs_code_modes() {
     let fixture = busy_repo();
@@ -1065,26 +1249,36 @@ fn space_in_the_diff_stages_the_hunk_under_the_cursor() {
 }
 
 #[test]
-fn discarding_an_untracked_file_requires_its_name() {
+fn discarding_an_untracked_file_asks_for_a_yes_or_no() {
     let fixture = busy_repo();
     let frame = render(&fixture.root, Some("G,x"));
     assert!(
-        frame.contains("type notes.txt"),
-        "an untracked file needs its name typed:\n{frame}"
+        frame.contains("discard notes.txt") && frame.contains("y yes"),
+        "a single untracked file needs a plain confirmation:\n{frame}"
     );
     assert!(
         fixture.root.join("notes.txt").exists(),
-        "nothing may be deleted before the name is typed"
+        "nothing may be deleted before the answer"
     );
 }
 
 #[test]
-fn typing_the_name_deletes_an_untracked_file() {
+fn answering_yes_deletes_an_untracked_file() {
     let fixture = busy_repo();
-    let frame = render(&fixture.root, Some("G,x,n,o,t,e,s,.,t,x,t,enter"));
+    let frame = render(&fixture.root, Some("G,x,y"));
     assert!(
         !fixture.root.join("notes.txt").exists(),
         "the confirmed file must be gone:\n{frame}"
+    );
+}
+
+#[test]
+fn answering_no_keeps_an_untracked_file() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("G,x,n"));
+    assert!(
+        fixture.root.join("notes.txt").exists(),
+        "a `no` must leave the file alone:\n{frame}"
     );
 }
 
@@ -1139,13 +1333,13 @@ fn amending_prefills_the_last_message() {
 }
 
 #[test]
-fn discarding_a_tracked_change_asks_for_the_same_key_again() {
+fn discarding_a_tracked_change_asks_for_a_yes_or_no() {
     let fixture = busy_repo();
     // The working-tree copy of Cargo.toml, one `x`: the question, not the act.
     let frame = render(&fixture.root, Some("j,j,j,x"));
     assert!(
-        frame.contains("press the same key again"),
-        "a tracked discard needs a second press:\n{frame}"
+        frame.contains("discard Cargo.toml") && frame.contains("y yes"),
+        "a tracked discard needs a plain confirmation:\n{frame}"
     );
     let status = git_out(
         &fixture.root,
@@ -1160,7 +1354,7 @@ fn discarding_a_tracked_change_asks_for_the_same_key_again() {
 #[test]
 fn confirming_discards_the_tracked_change() {
     let fixture = busy_repo();
-    let frame = render(&fixture.root, Some("j,j,j,x,x"));
+    let frame = render(&fixture.root, Some("j,j,j,x,y"));
     assert_eq!(
         git_out(
             &fixture.root,
@@ -1169,6 +1363,201 @@ fn confirming_discards_the_tracked_change() {
         .trim(),
         "M  Cargo.toml",
         "the worktree change must be gone, the staged one kept:\n{frame}"
+    );
+}
+
+#[test]
+fn u_puts_back_the_discarded_worktree_change() {
+    let fixture = busy_repo();
+    let before = fs::read_to_string(fixture.root.join("Cargo.toml")).expect("Cargo.toml");
+    let frame = render(&fixture.root, Some("j,j,j,x,y,u"));
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("Cargo.toml")).expect("Cargo.toml"),
+        before,
+        "undo must restore the worktree copy the discard removed:\n{frame}"
+    );
+    assert!(
+        frame.contains("restoring the tracked changes"),
+        "the frame must say what is coming back:\n{frame}"
+    );
+}
+
+#[test]
+fn u_puts_back_a_discarded_untracked_file() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("G,x,y,u"));
+    assert!(
+        fixture.root.join("notes.txt").exists(),
+        "an undone discard must write the file back:\n{frame}"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("notes.txt")).expect("notes.txt"),
+        "scratch\n"
+    );
+}
+
+#[test]
+fn d_deletes_the_file_after_a_yes() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("j,j,j,D"));
+    assert!(
+        frame.contains("delete Cargo.toml") && frame.contains("y yes"),
+        "deleting a tracked file asks first:\n{frame}"
+    );
+    assert!(fixture.root.join("Cargo.toml").exists());
+
+    let frame = render(&fixture.root, Some("j,j,j,D,y"));
+    assert!(
+        !fixture.root.join("Cargo.toml").exists(),
+        "the file must be gone after the yes:\n{frame}"
+    );
+}
+
+#[test]
+fn r_renames_the_file_under_the_cursor() {
+    let fixture = busy_repo();
+    let frame = render(
+        &fixture.root,
+        Some("j,j,j,R,ctrl-u,c,a,r,g,o,2,.,t,o,m,l,enter"),
+    );
+    assert!(
+        !fixture.root.join("Cargo.toml").exists(),
+        "the old path must be gone:\n{frame}"
+    );
+    assert!(
+        fixture.root.join("cargo2.toml").exists(),
+        "the new path must hold the file:\n{frame}"
+    );
+    assert!(
+        git_out(&fixture.root, &["status", "--porcelain"]).contains("cargo2.toml"),
+        "git must know about the new path"
+    );
+}
+
+#[test]
+fn b_opens_the_blame_of_the_file_under_the_cursor() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("j,j,j,B"));
+    assert!(
+        frame.contains("blame Cargo.toml"),
+        "the popup is titled with the path:\n{frame}"
+    );
+    assert!(
+        frame.contains("git-diff tests"),
+        "each row carries the author:\n{frame}"
+    );
+    assert!(
+        frame.contains("[dependencies]"),
+        "and the line itself, in file order:\n{frame}"
+    );
+
+    let frame = render(&fixture.root, Some("j,j,j,B,esc"));
+    assert!(
+        !frame.contains("blame Cargo.toml"),
+        "esc goes back to the list:\n{frame}"
+    );
+}
+
+#[test]
+fn h_hides_the_file_and_f4_shows_it_again() {
+    let fixture = busy_repo();
+    render(&fixture.root, Some("j,j,j,H"));
+    assert_eq!(
+        git_out(
+            &fixture.root,
+            &["status", "--porcelain", "--", "Cargo.toml"]
+        )
+        .trim(),
+        "M  Cargo.toml",
+        "the worktree change must stop being reported"
+    );
+
+    let frame = render(&fixture.root, Some("f4"));
+    assert!(
+        frame.contains("Cargo.toml") && frame.contains("assume-unchanged"),
+        "the popup lists what is hidden and why:\n{frame}"
+    );
+
+    render(&fixture.root, Some("f4,space"));
+    assert_eq!(
+        git_out(
+            &fixture.root,
+            &["status", "--porcelain", "--", "Cargo.toml"]
+        )
+        .trim(),
+        "MM Cargo.toml",
+        "space must take the flag back off"
+    );
+}
+
+#[test]
+fn i_appends_the_path_to_gitignore() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("j,j,j,i,enter"));
+    let ignore = fs::read_to_string(fixture.root.join(".gitignore")).expect(".gitignore");
+    assert!(
+        ignore.lines().any(|line| line.trim() == "Cargo.toml"),
+        "the path must be a line of its own in .gitignore:\n{ignore}\n{frame}"
+    );
+}
+
+#[test]
+fn y_copies_the_row_path() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("G,y"));
+    assert!(
+        frame.contains("copied notes.txt"),
+        "the notice names what went to the clipboard:\n{frame}"
+    );
+}
+
+#[test]
+fn s_stages_the_whole_section_under_the_cursor() {
+    let fixture = busy_repo();
+    // The worktree row of Cargo.toml: its section is `Changes`.
+    let frame = render(&fixture.root, Some("j,j,j,S"));
+    assert!(
+        frame.contains("staged section"),
+        "the notice says the section went in:\n{frame}"
+    );
+    assert_eq!(
+        git_out(
+            &fixture.root,
+            &["status", "--porcelain", "--", "Cargo.toml"]
+        )
+        .trim(),
+        "M  Cargo.toml",
+        "the worktree change must be staged:\n{frame}"
+    );
+}
+
+#[test]
+fn x_discards_the_whole_section_after_a_yes() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("j,j,j,X"));
+    assert!(
+        frame.contains("y yes"),
+        "a section discard still asks first:\n{frame}"
+    );
+    assert_eq!(
+        git_out(
+            &fixture.root,
+            &["status", "--porcelain", "--", "Cargo.toml"]
+        )
+        .trim(),
+        "MM Cargo.toml",
+        "nothing may be discarded before the answer:\n{frame}"
+    );
+
+    let frame = render(&fixture.root, Some("j,j,j,X,y"));
+    assert_eq!(
+        git_out(
+            &fixture.root,
+            &["status", "--porcelain", "--", "Cargo.toml"]
+        )
+        .trim(),
+        "M  Cargo.toml",
+        "the section's worktree change must be gone:\n{frame}"
     );
 }
 
@@ -1490,6 +1879,97 @@ fn typing_the_branch_name_deletes_it() {
 }
 
 #[test]
+fn u_puts_a_deleted_branch_back() {
+    // `-d` removes a name, not commits, so naming the commit again is the
+    // whole restore. The undo is one key: an undo that asks a question is not
+    // an undo.
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("3,j,d,f,e,a,t,u,r,e,enter,u"));
+    assert!(
+        frame.contains("restored the branch feature"),
+        "the notice should say what came back:\n{frame}"
+    );
+    assert!(
+        git_out(&fixture.root, &["branch", "--list", "feature"]).contains("feature"),
+        "the branch was not restored"
+    );
+    assert!(
+        frame.contains("local:2"),
+        "the list should show both branches again:\n{frame}"
+    );
+}
+
+#[test]
+fn u_without_a_delete_to_undo_says_so() {
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("3,u"));
+    assert!(
+        frame.contains("no deleted branch to put back"),
+        "an undo with nothing to undo must say so:\n{frame}"
+    );
+}
+
+#[test]
+fn slash_narrows_the_branch_list_and_esc_puts_it_back() {
+    let fixture = refs_repo();
+    let narrowed = render(&fixture.root, Some("3,/,f,e,a,t,enter"));
+    assert!(
+        narrowed.contains("/feat"),
+        "the header shows the pattern:\n{narrowed}"
+    );
+    assert!(
+        narrowed.contains("feature"),
+        "the matching branch stays:\n{narrowed}"
+    );
+    assert!(
+        !narrowed.contains("● main"),
+        "a non-matching branch must be hidden:\n{narrowed}"
+    );
+
+    // One `esc` widens the list again; the place is still branches.
+    let widened = render(&fixture.root, Some("3,/,f,e,a,t,esc"));
+    assert!(
+        widened.contains("● main") && widened.contains("1 changes"),
+        "esc should clear the filter before leaving the place:\n{widened}"
+    );
+}
+
+#[test]
+fn slash_narrows_the_stash_list() {
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("4,/,h,a,l,f,enter"));
+    assert!(
+        frame.contains("half-written readme"),
+        "the matching stash stays:\n{frame}"
+    );
+    assert!(
+        !frame.contains("scratch notes"),
+        "a non-matching stash must be hidden:\n{frame}"
+    );
+    assert!(frame.contains("/half"), "{frame}");
+}
+
+#[test]
+fn u_puts_a_dropped_stash_back() {
+    let fixture = refs_repo();
+    let frame = render(&fixture.root, Some("4,d,s,t,a,s,h,@,{,0,},enter,u"));
+
+    assert!(
+        frame.contains("restoring stash@{0}") || frame.contains("restored the stash"),
+        "the notice should say what came back:\n{frame}"
+    );
+    assert_eq!(
+        git_out(&fixture.root, &["stash", "list"]).lines().count(),
+        2,
+        "the dropped stash was not put back"
+    );
+    assert!(
+        git_out(&fixture.root, &["stash", "list"]).contains("scratch notes"),
+        "the stash that came back is the wrong one"
+    );
+}
+
+#[test]
 fn stash_place_lists_the_stack_with_stats() {
     let fixture = refs_repo();
     // No golden: every stash row ends in a relative date ("just now", "3d ago"),
@@ -1805,13 +2285,14 @@ fn continuing_refuses_while_a_conflict_is_unresolved() {
 }
 
 #[test]
-fn aborting_the_merge_takes_a_second_press() {
+fn aborting_the_merge_asks_for_a_yes_or_no() {
     let fixture = conflicted_repo();
     let frame = render(&fixture.root, Some("5,a"));
-    assert!(frame.contains("press a again"), "{frame}");
+    assert!(frame.contains("abort the operation"), "{frame}");
+    assert!(frame.contains("y yes"), "{frame}");
     assert!(fixture.root.join(".git/MERGE_HEAD").exists());
 
-    let frame = render(&fixture.root, Some("5,a,a"));
+    let frame = render(&fixture.root, Some("5,a,y"));
     assert!(
         !fixture.root.join(".git/MERGE_HEAD").exists(),
         "the abort should have run:\n{frame}"

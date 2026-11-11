@@ -54,6 +54,12 @@ pub struct Branches {
     pub offset: usize,
     /// Why the last load failed, shown in the pane rather than swallowed.
     pub error: Option<String>,
+    /// Case-insensitive substring of the name, typed after `/`.
+    pub filter: String,
+    /// Indices into the current section that survive the filter, in order. The
+    /// cursor and the offset count rows of *this* list, never `refs`, so a
+    /// narrowed list cannot point at a name it does not show.
+    visible: Vec<usize>,
 }
 
 impl Default for Branches {
@@ -70,7 +76,54 @@ impl Branches {
             selected: 0,
             offset: 0,
             error: None,
+            filter: String::new(),
+            visible: Vec::new(),
         }
+    }
+
+    /// Rebuild the row list from the filter. Cheap enough to run on every
+    /// keystroke and after every reload, and the only way `visible` is written.
+    pub fn refilter(&mut self) {
+        let needle = self.filter.trim().to_lowercase();
+        let visible: Vec<usize> = {
+            let names: Vec<&str> = match self.section {
+                Section::Local => self.refs.branches.iter().map(|b| b.name.as_str()).collect(),
+                Section::Remotes => self.refs.remotes.iter().map(|r| r.name.as_str()).collect(),
+                Section::Tags => self.refs.tags.iter().map(|t| t.name.as_str()).collect(),
+            };
+            names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| needle.is_empty() || name.to_lowercase().contains(&needle))
+                .map(|(index, _)| index)
+                .collect()
+        };
+        self.visible = visible;
+        self.clamp();
+    }
+
+    /// Replace the filter, keeping the cursor on the same name when it survives
+    /// the new pattern.
+    pub fn set_filter(&mut self, text: String) {
+        let previous = self.selected_name().map(str::to_owned);
+        self.filter = text;
+        self.refilter();
+        if let Some(name) = previous
+            && let Some(index) = self.index_of(&name)
+        {
+            self.selected = index;
+        }
+        self.clamp();
+    }
+
+    /// Whether the list is narrowed right now.
+    pub fn filtering_list(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Underlying index of a row, for the renderer: rows are the filtered list.
+    pub fn raw_index(&self, view: usize) -> Option<usize> {
+        self.visible.get(view).copied()
     }
 
     /// Re-read every ref. Keeps the cursor on the same name when it still
@@ -82,32 +135,31 @@ impl Branches {
             Ok(refs) => {
                 self.refs = refs;
                 self.error = None;
-                if let Some(name) = previous
-                    && let Some(index) = self.index_of(&name)
-                {
-                    self.selected = index;
-                }
             }
             Err(err) => self.error = Some(err.to_string()),
+        }
+        self.refilter();
+        if let Some(name) = previous
+            && let Some(index) = self.index_of(&name)
+        {
+            self.selected = index;
         }
         self.clamp();
     }
 
+    /// Row index of a name in the narrowed list.
     fn index_of(&self, name: &str) -> Option<usize> {
-        match self.section {
+        let raw = match self.section {
             Section::Local => self.refs.branches.iter().position(|b| b.name == name),
             Section::Remotes => self.refs.remotes.iter().position(|r| r.name == name),
             Section::Tags => self.refs.tags.iter().position(|t| t.name == name),
-        }
+        }?;
+        self.visible.iter().position(|index| *index == raw)
     }
 
     /// Number of rows in the current section.
     pub fn len(&self) -> usize {
-        match self.section {
-            Section::Local => self.refs.branches.len(),
-            Section::Remotes => self.refs.remotes.len(),
-            Section::Tags => self.refs.tags.len(),
-        }
+        self.visible.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -116,21 +168,30 @@ impl Branches {
 
     pub fn selected_branch(&self) -> Option<&Branch> {
         match self.section {
-            Section::Local => self.refs.branches.get(self.selected),
+            Section::Local => self
+                .visible
+                .get(self.selected)
+                .and_then(|i| self.refs.branches.get(*i)),
             _ => None,
         }
     }
 
     pub fn selected_remote(&self) -> Option<&RemoteBranch> {
         match self.section {
-            Section::Remotes => self.refs.remotes.get(self.selected),
+            Section::Remotes => self
+                .visible
+                .get(self.selected)
+                .and_then(|i| self.refs.remotes.get(*i)),
             _ => None,
         }
     }
 
     pub fn selected_tag(&self) -> Option<&Tag> {
         match self.section {
-            Section::Tags => self.refs.tags.get(self.selected),
+            Section::Tags => self
+                .visible
+                .get(self.selected)
+                .and_then(|i| self.refs.tags.get(*i)),
             _ => None,
         }
     }
@@ -160,6 +221,10 @@ impl Branches {
         self.section = section;
         self.selected = 0;
         self.offset = 0;
+        // The filter is per section: a pattern that matched a branch rarely
+        // matches a tag, and carrying it over would show an empty list.
+        self.filter.clear();
+        self.refilter();
     }
 
     pub fn move_selection(&mut self, delta: isize, height: usize) {
@@ -170,6 +235,20 @@ impl Branches {
         let next = self.selected as isize + delta;
         self.selected = next.clamp(0, last as isize) as usize;
         self.ensure_visible(height);
+    }
+
+    /// A whole page of rows, the way `Ctrl+F` moves in a pager: the window
+    /// steps too, so the screen visibly changes instead of the cursor walking
+    /// silently inside a tall viewport.
+    pub fn page_selection(&mut self, pages: isize, height: usize) {
+        if self.is_empty() || height == 0 {
+            return;
+        }
+        let step = ((height - 1).max(1) as isize) * pages;
+        self.move_selection(step, height);
+        let max_offset = self.len().saturating_sub(height) as isize;
+        self.offset = (self.offset as isize + step).clamp(0, max_offset.max(0)) as usize;
+        self.offset = self.offset.min(self.selected);
     }
 
     pub fn select_edge(&mut self, end: bool, height: usize) {
@@ -269,6 +348,7 @@ mod tests {
     fn selection_clamps_at_both_ends() {
         let mut branches = Branches::new();
         branches.refs.branches = vec![branch("a"), branch("b")];
+        branches.refilter();
         branches.move_selection(-5, 10);
         assert_eq!(branches.selected, 0);
         branches.move_selection(9, 10);
@@ -276,9 +356,49 @@ mod tests {
     }
 
     #[test]
+    fn the_filter_narrows_the_rows_and_the_cursor() {
+        let mut branches = Branches::new();
+        branches.refs.branches = (0..9)
+            .map(|i| branch(&format!("feat/{i}")))
+            .chain([branch("main")])
+            .collect();
+        branches.refilter();
+        assert_eq!(branches.len(), 10);
+        branches.set_filter("FEAT/1".to_owned());
+        assert_eq!(branches.len(), 1);
+        assert_eq!(branches.selected_name(), Some("feat/1"));
+        // Clearing the filter brings everything back, cursor intact.
+        branches.set_filter(String::new());
+        assert_eq!(branches.len(), 10);
+        assert_eq!(branches.selected_name(), Some("feat/1"));
+        // A pattern that matches nothing leaves no row, and no panic.
+        branches.set_filter("nothing".to_owned());
+        assert!(branches.is_empty());
+        assert_eq!(branches.selected_name(), None);
+    }
+
+    #[test]
+    fn a_page_moves_the_window_and_not_only_the_cursor() {
+        let mut branches = Branches::new();
+        branches.refs.branches = (0..30).map(|i| branch(&format!("b{i}"))).collect();
+        branches.refilter();
+        branches.page_selection(1, 10);
+        assert_eq!(branches.selected, 9);
+        assert_eq!(branches.offset, 9, "the window never moved");
+        branches.page_selection(-1, 10);
+        assert_eq!(branches.selected, 0);
+        assert_eq!(branches.offset, 0);
+        // The last page stops at the end instead of scrolling past it.
+        branches.page_selection(10, 10);
+        assert_eq!(branches.selected, 29);
+        assert_eq!(branches.offset, 20);
+    }
+
+    #[test]
     fn offset_follows_the_cursor() {
         let mut branches = Branches::new();
         branches.refs.branches = (0..20).map(|i| branch(&format!("b{i}"))).collect();
+        branches.refilter();
         branches.selected = 15;
         branches.ensure_visible(5);
         assert_eq!(branches.offset, 11);
@@ -291,10 +411,12 @@ mod tests {
     fn reload_keeps_the_cursor_on_the_same_name() {
         let mut branches = Branches::new();
         branches.refs.branches = vec![branch("a"), branch("b"), branch("c")];
+        branches.refilter();
         branches.selected = 1;
         assert_eq!(branches.selected_name(), Some("b"));
         // Simulate a reload that reorders: the name survives, the index does not.
         branches.refs.branches = vec![branch("c"), branch("b"), branch("a")];
+        branches.refilter();
         if let Some(index) = branches.index_of("b") {
             branches.selected = index;
         }

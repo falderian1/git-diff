@@ -99,6 +99,12 @@ pub enum Pending {
     RemoveRemote(String),
     /// A stash drop: the only stash action that loses data.
     DropStash(String),
+    /// Remove files from disk. A tracked deletion comes back with
+    /// `git restore`; an untracked one has no other copy, like a discard.
+    DeleteFiles {
+        tracked: Vec<String>,
+        untracked: Vec<String>,
+    },
     /// Merge or rebase another ref into the current branch.
     Merge(String),
     Rebase(String),
@@ -119,6 +125,10 @@ impl Pending {
                 format!("discard {count} file{}", plural(count))
             }
             Self::DiscardPatch { .. } => "discard this change".to_owned(),
+            Self::DeleteFiles { tracked, untracked } => {
+                let count = tracked.len() + untracked.len();
+                format!("delete {count} file{}", plural(count))
+            }
             Self::UndoCommit => "undo the last commit (keeps it staged)".to_owned(),
             Self::Reset { mode, rev } => {
                 format!(
@@ -162,16 +172,14 @@ impl Pending {
 
 #[derive(Debug, Clone)]
 pub enum Confirm {
-    /// Second press of the same key. Cheaper than typing a path, and enough for
-    /// a tracked file whose content is recoverable from the index.
-    Again {
-        pending: Pending,
-        key: KeyCode,
-        ctrl: bool,
-        hint: String,
-    },
+    /// Everything that can be undone or redone from what is already on disk:
+    /// one letter, one answer. Asking twice with a second key press makes the
+    /// user memorise which key started the action; `y` and `n` do not.
+    YesNo { pending: Pending, hint: String },
     /// Untracked files have no copy anywhere: deleting them is the one action
-    /// that cannot be undone, so the name must be typed.
+    /// that cannot be undone, so the name must be typed. The same goes for
+    /// actions that reference one name (a branch, tag, remote, stash) and for
+    /// `reset --hard`, where typing the sha is the last guard.
     Typed {
         pending: Pending,
         expected: String,
@@ -220,6 +228,14 @@ pub enum PromptKind {
     RenameRemote {
         from: String,
     },
+    /// Rename a file in the changes list, pre-filled with its path.
+    RenameFile {
+        from: String,
+    },
+    /// Append a pattern to `.gitignore`, pre-filled with the row's path.
+    IgnoreFile {
+        path: String,
+    },
 }
 
 /// The reset menu: one key chooses how much of the worktree survives.
@@ -230,6 +246,12 @@ pub struct ResetMenu {
 /// The stash scope menu: what a new stash takes with it.
 pub struct ScopeMenu {
     pub scope: Scope,
+}
+
+/// The `F4` popup: the paths git hides from `status`.
+pub struct HiddenList {
+    pub entries: Vec<crate::git::write::Hidden>,
+    pub selected: usize,
 }
 
 /// Everything that takes over the screen or the key map.
@@ -247,6 +269,15 @@ pub enum Overlay {
     /// The settings screen, with the row under the cursor.
     Settings {
         selected: usize,
+    },
+    /// The files git has been told to ignore (`H`/`W`), with the row under the
+    /// cursor: the only place a flag can be taken back off.
+    Hidden {
+        selected: usize,
+    },
+    /// `git blame` for the file under the cursor, with how far it is scrolled.
+    Blame {
+        offset: usize,
     },
 }
 
@@ -501,6 +532,10 @@ pub struct DiffState {
     pub offset: usize,
     /// First visible column (characters, not bytes).
     pub pan: usize,
+    /// Text columns the renderer had room for on the last draw. Sideways
+    /// scrolling needs it to know where the right edge is, and only the
+    /// renderer can measure the panes.
+    pub text_room: usize,
     pub query: Option<String>,
     pub searching: bool,
     /// Row the line selection was anchored at (`v`), while it is active.
@@ -564,12 +599,27 @@ impl DiffState {
             row,
             offset: 0,
             pan: 0,
+            text_room: 0,
             query: None,
             searching: false,
             visual: None,
             added,
             deleted,
         }
+    }
+
+    /// Scroll sideways by `delta` columns, stopping at the end of the longest
+    /// line: there is nothing to the right of it, and a view that can scroll
+    /// into blank space looks broken.
+    pub fn pan_by(&mut self, delta: isize) {
+        let max = self.model.width.saturating_sub(self.text_room);
+        self.pan = (self.pan as isize + delta).clamp(0, max as isize) as usize;
+    }
+
+    /// Keep the pan inside the pane after a resize or a layout switch.
+    pub fn clamp_pan(&mut self) {
+        let max = self.model.width.saturating_sub(self.text_room);
+        self.pan = self.pan.min(max);
     }
 
     pub fn ensure_visible(&mut self, height: usize) {
@@ -635,14 +685,20 @@ impl DiffState {
     /// key behaves: `ensure_visible` alone would move the cursor inside the
     /// viewport and scroll nothing.
     pub fn page_by(&mut self, pages: isize, height: usize) {
+        self.scroll_by((height as isize).saturating_mul(pages), height);
+    }
+
+    /// Scroll by a number of rows, cursor and text moving together — what
+    /// `Ctrl+D` does in a pager. A cursor that walks quietly inside a tall
+    /// viewport looks like the key did nothing.
+    pub fn scroll_by(&mut self, rows: isize, height: usize) {
         if self.model.is_empty() || height == 0 {
             return;
         }
-        let step = (height as isize).saturating_mul(pages);
         let last = self.model.len().saturating_sub(1) as isize;
         let max_offset = self.model.len().saturating_sub(height) as isize;
-        self.row = (self.row as isize + step).clamp(0, last) as usize;
-        self.offset = (self.offset as isize + step).clamp(0, max_offset.max(0)) as usize;
+        self.row = (self.row as isize + rows).clamp(0, last) as usize;
+        self.offset = (self.offset as isize + rows).clamp(0, max_offset.max(0)) as usize;
         self.offset = self.offset.min(self.row);
     }
 
@@ -671,6 +727,20 @@ pub struct App {
     pub operation: Option<Operation>,
     pub depth: theme::ColorDepth,
     pub theme: Theme,
+    /// What `git ls-files -v` says is hidden, when the popup is open.
+    pub hidden: Option<HiddenList>,
+    /// The blame of the file under the cursor, when the popup is open.
+    pub blame: Option<Vec<crate::git::log::BlameLine>>,
+    /// The path the blame above belongs to, for the popup title.
+    pub blame_path: String,
+    /// Where the file list was drawn, and which row each visible line is. A
+    /// click is a `(column, row)` pair, so the draw pass records what the last
+    /// frame put where.
+    pub hit_list: Option<ratatui::layout::Rect>,
+    /// `(line offset inside the list area, row index)` for the rows on screen.
+    pub hit_rows: Vec<(u16, usize)>,
+    /// Where the patch pane was drawn, for click-to-focus.
+    pub hit_diff: Option<ratatui::layout::Rect>,
     pub layout: Layout,
     /// Directories the user closed in the tree layout, keyed by
     /// `"{group}\u{1f}{path}"` so the same directory can be open in one section
@@ -773,6 +843,36 @@ pub struct App {
     /// Row the settings screen was last left on, so reopening it continues
     /// where the last change was made.
     settings_row: usize,
+    /// What the last discard removed, captured just before it was queued.
+    /// Tracked changes come back as a worktree patch, untracked files as their
+    /// bytes: neither exists anywhere else once the discard has run.
+    undo_discard: Option<UndoDiscard>,
+    /// `(name, oid)` of the branch the last `d` removed. The name is gone but
+    /// the commit is not: naming it again is all that a restore needs.
+    undo_branch: Option<(String, String)>,
+    /// what the last `d` dropped: its name, its commit and its message.
+    /// Dropping moves no object, so the commit is still there to be stored
+    /// back on the stack — with the message it was dropped with.
+    undo_stash: Option<UndoStash>,
+}
+
+/// The reverse of one stash drop, held in memory for a single `u`.
+#[derive(Debug, Clone)]
+struct UndoStash {
+    reference: String,
+    oid: String,
+    /// `stash store` replaces the message, so the old one has to be carried
+    /// from the entry that was dropped.
+    subject: String,
+}
+
+/// The reverse of one discard, held in memory for a single `u`.
+#[derive(Debug, Clone)]
+struct UndoDiscard {
+    /// `git diff` of the worktree against the index, binary included.
+    patch: String,
+    /// Whole files that were untracked, with the bytes they had.
+    files: Vec<(String, Vec<u8>)>,
 }
 
 impl App {
@@ -799,7 +899,13 @@ impl App {
             repo,
             snapshot,
             depth,
-            theme: Theme::new(depth),
+            theme: Theme::with_palette(depth, config.palette),
+            hidden: None,
+            blame: None,
+            blame_path: String::new(),
+            hit_list: None,
+            hit_rows: Vec::new(),
+            hit_diff: None,
             layout: config.layout,
             counts: Counts::default(),
             rows: Vec::new(),
@@ -849,6 +955,9 @@ impl App {
             // is for screenshots and bug reports, and those should be read-only.
             can_save: !cli.no_config && !cli.frame,
             settings_row: 0,
+            undo_discard: None,
+            undo_branch: None,
+            undo_stash: None,
         };
         app.refresh_stats();
         app.rebuild();
@@ -1132,10 +1241,8 @@ impl App {
             }
         }
         let depth = theme::detect(self.config.color);
-        if depth != self.depth {
-            self.depth = depth;
-            self.theme = Theme::new(depth);
-        }
+        self.depth = depth;
+        self.theme = Theme::with_palette(depth, self.config.palette);
         match (self.config.watch, &self.watch) {
             (true, None) => match Watcher::new(self.repo.workdir()) {
                 Ok(watch) => self.watch = Some(watch),
@@ -1308,6 +1415,13 @@ impl App {
     /// Keys while the filter is being typed. `enter` keeps the filter and hands
     /// the list back; `esc` throws it away; anything else edits it.
     fn handle_filter_key(&mut self, key: KeyEvent) -> bool {
+        // The ref places filter names, not paths, so they edit their own copy:
+        // one pattern must not silently narrow a list it was never typed in.
+        match self.place {
+            Place::Branches => return self.handle_name_filter_key(key, false),
+            Place::Stash => return self.handle_name_filter_key(key, true),
+            _ => {}
+        }
         match key.code {
             KeyCode::Enter => self.filtering = false,
             KeyCode::Esc => {
@@ -1329,6 +1443,35 @@ impl App {
                 self.keep_selection();
             }
             _ => {}
+        }
+        true
+    }
+
+    /// The same rules for the branch and stash lists, whose filter matches a
+    /// name instead of a path.
+    fn handle_name_filter_key(&mut self, key: KeyEvent, stash: bool) -> bool {
+        let mut text = if stash {
+            self.stash.filter.clone()
+        } else {
+            self.branches.filter.clone()
+        };
+        match key.code {
+            KeyCode::Enter => self.filtering = false,
+            KeyCode::Esc => {
+                self.filtering = false;
+                text.clear();
+            }
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => text.clear(),
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => text.push(c),
+            _ => {}
+        }
+        if stash {
+            self.stash.set_filter(text);
+        } else {
+            self.branches.set_filter(text);
         }
         true
     }
@@ -1436,6 +1579,18 @@ impl App {
     }
 
     /// Scroll the list the least it can while keeping the cursor on screen.
+    /// A whole page of the changes list. `keep_cursor_visible` only scrolls
+    /// when the cursor leaves the viewport, so a page-sized move would leave
+    /// the screen looking unchanged; this steps the window too.
+    fn page_selection(&mut self, pages: isize) {
+        let height = self.list_height.max(1);
+        let step = ((height - 1).max(1) as isize) * pages;
+        self.move_selection(step);
+        let max_offset = self.rows.len().saturating_sub(height) as isize;
+        self.list_offset = (self.list_offset as isize + step).clamp(0, max_offset.max(0)) as usize;
+        self.list_offset = self.list_offset.min(self.selected);
+    }
+
     pub fn keep_cursor_visible(&mut self) {
         let height = self.list_height.max(1);
         if self.selected < self.list_offset {
@@ -1710,6 +1865,11 @@ impl App {
                     self.handle_help_key(key, offset, height)
                 }
                 Some(Overlay::Settings { .. }) => self.handle_settings_key(key),
+                Some(Overlay::Blame { offset }) => {
+                    let height = self.screen_height;
+                    self.handle_blame_key(key, offset, height)
+                }
+                Some(Overlay::Hidden { .. }) => self.handle_hidden_key(key),
                 None => false,
             };
         }
@@ -1868,14 +2028,8 @@ impl App {
             // plain `k` arm below.
             KeyCode::Char('k') if ctrl => self.cancel_jobs(),
             KeyCode::Char('z') if ctrl => self.request_undo_commit(),
-            KeyCode::Char('f') if ctrl => {
-                let page = self.page_height() as isize;
-                self.move_selection(page);
-            }
-            KeyCode::Char('b') if ctrl => {
-                let page = self.page_height() as isize;
-                self.move_selection(-page);
-            }
+            KeyCode::Char('f') if ctrl => self.page_selection(1),
+            KeyCode::Char('b') if ctrl => self.page_selection(-1),
             // Sections, by the same four keys the patch uses for change blocks.
             KeyCode::Char('j') | KeyCode::Char('l') | KeyCode::Enter | KeyCode::Right if ctrl => {
                 self.jump_group(true)
@@ -1935,10 +2089,30 @@ impl App {
             }
             KeyCode::Char(' ') => self.stage_selection(),
             KeyCode::Char('m') => self.toggle_mark(),
-            // Shift-J/K extends the mark range; plain j/k only moves.
+            // The patch on the right scrolls without taking the focus: `>`/`<`
+            // and `0` have no meaning in the list, so they reach the preview.
+            KeyCode::Char('>') => self.diff_scroll(8),
+            KeyCode::Char('<') => self.diff_scroll(-8),
+            KeyCode::Char('0') => self.diff_scroll_start(),
+            // Shift-J/K extends the mark range while something is being marked;
+            // with no mark to extend it is the pane's half page, so the keys
+            // read the same in the list and in the patch.
+            KeyCode::Char('J') if self.mark_anchor.is_none() => self.diff_half(1),
+            KeyCode::Char('K') if self.mark_anchor.is_none() => self.diff_half(-1),
             KeyCode::Char('J') => self.extend_marks(1),
             KeyCode::Char('K') => self.extend_marks(-1),
             KeyCode::Char('x') => self.discard_selection(),
+            KeyCode::Char('u') => self.restore_discarded(),
+            KeyCode::Char('S') => self.stage_section(),
+            KeyCode::Char('X') => self.discard_section(),
+            KeyCode::Char('y') => self.copy_path(),
+            KeyCode::Char('R') => self.rename_selected(),
+            KeyCode::Char('D') => self.delete_selection(),
+            KeyCode::Char('i') => self.ignore_selected(),
+            KeyCode::Char('B') => self.show_blame(),
+            KeyCode::Char('H') => self.hide_selected(false),
+            KeyCode::Char('W') => self.hide_selected(true),
+            KeyCode::F(4) => self.open_hidden(),
             KeyCode::Char('c') => self.open_composer(false),
             KeyCode::Char('a') => self.open_composer(true),
             _ => return false,
@@ -2035,18 +2209,32 @@ impl App {
                     .map_or(0, |diff| diff.model.len().saturating_sub(1));
                 self.diff_jump(last);
             }
-            KeyCode::Char('d') if ctrl => self.diff_move(crate::ui::diff::HALF_PAGE as isize),
-            KeyCode::Char('u') if ctrl => self.diff_move(-(crate::ui::diff::HALF_PAGE as isize)),
+            KeyCode::Char('d') if ctrl => self.diff_half(1),
+            KeyCode::Char('u') if ctrl => self.diff_half(-1),
+            // `Shift` is the "big step" of the pane: `J`/`K` half a screen down
+            // and up (the text moves with the cursor, like `Ctrl+D`), `H`/`L`
+            // half a screen sideways — the arrows, one size up.
+            KeyCode::Char('J') => self.diff_half(1),
+            KeyCode::Char('K') => self.diff_half(-1),
             KeyCode::Char('f') if ctrl => self.diff_page(1),
             KeyCode::Char('b') if ctrl => self.diff_page(-1),
             KeyCode::Char('n') => self.diff_next(),
             KeyCode::Char('p') => self.diff_previous_hunk(),
+            KeyCode::Char('H') => self.diff_scroll(-(self.page_width() as isize / 2)),
+            KeyCode::Char('L') => self.diff_scroll(self.page_width() as isize / 2),
+            KeyCode::Char('0') => self.diff_scroll_start(),
             KeyCode::Char('|') => {
                 self.diff_layout = self.diff_layout.next();
                 self.reload_diff();
             }
-            KeyCode::Char('+') | KeyCode::Char('=') => self.diff_pan(-4),
-            KeyCode::Char('-') => self.diff_pan(4),
+            // Sideways: `<`/`>` are a symmetric pair that needs no modifier,
+            // `l`/`→` is the natural "onwards", `H`/`L` move half a screen and
+            // `0` goes back to the first column.
+            KeyCode::Char('>') | KeyCode::Char('l') | KeyCode::Right => self.diff_scroll(8),
+            KeyCode::Char('<') => self.diff_scroll(-8),
+            // The old `+`/`-` pair still works; it is only a second spelling.
+            KeyCode::Char('+') | KeyCode::Char('=') => self.diff_scroll(8),
+            KeyCode::Char('-') => self.diff_scroll(-8),
             KeyCode::Char('/') => {
                 if let Some(diff) = self.diff.as_mut() {
                     diff.searching = true;
@@ -2073,10 +2261,35 @@ impl App {
         self.screen_height.saturating_sub(5).max(3)
     }
 
+    /// Text columns the patch pane last had, for half-screen sideways steps.
+    fn page_width(&self) -> usize {
+        self.active_diff().map_or(40, |diff| diff.text_room).max(1)
+    }
+
     fn diff_page(&mut self, pages: isize) {
         let height = self.page_height();
         if let Some(diff) = self.active_diff_mut() {
             diff.page_by(pages, height);
+        }
+    }
+
+    /// Half a screen down (`1`) or up (`-1`), cursor and text together.
+    fn diff_half(&mut self, direction: isize) {
+        let height = self.page_height();
+        let rows = ((height / 2).max(1) as isize) * direction;
+        let Some(diff) = self.active_diff_mut() else {
+            self.notice = Some("no patch in the pane — press enter on a file".to_owned());
+            return;
+        };
+        let before = diff.offset;
+        diff.scroll_by(rows, height);
+        if diff.offset == before {
+            // Nothing moved: say why, otherwise the key reads as broken.
+            self.notice = Some(if direction > 0 {
+                "already at the end of the patch".to_owned()
+            } else {
+                "already at the top of the patch".to_owned()
+            });
         }
     }
 
@@ -2092,14 +2305,38 @@ impl App {
         }
     }
 
-    fn diff_pan(&mut self, delta: isize) {
-        if let Some(diff) = self.diff.as_mut() {
-            diff.pan = (diff.pan as isize + delta).max(0) as usize;
+    /// Sideways scroll of whichever patch has the keys: the file in Changes,
+    /// the commit patch in the inspector, the file in a stash peek.
+    fn diff_scroll(&mut self, delta: isize) {
+        let Some(diff) = self.active_diff_mut() else {
+            self.notice = Some("no patch in the pane — press enter on a file".to_owned());
+            return;
+        };
+        let before = diff.pan;
+        diff.pan_by(delta);
+        if diff.pan == before {
+            self.notice = Some(if delta > 0 {
+                "the longest line already fits — nothing further right".to_owned()
+            } else {
+                "already at the first column".to_owned()
+            });
         }
     }
 
+    fn diff_scroll_start(&mut self) {
+        let Some(diff) = self.active_diff_mut() else {
+            self.notice = Some("no patch in the pane — press enter on a file".to_owned());
+            return;
+        };
+        if diff.pan == 0 {
+            self.notice = Some("already at the first column".to_owned());
+            return;
+        }
+        diff.pan = 0;
+    }
+
     /// The patch the keys are driving: the worktree diff in Changes, the commit
-    /// patch while the history inspector has the keys.
+    /// patch while the history inspector has the keys, the file in a stash peek.
     fn active_diff_mut(&mut self) -> Option<&mut DiffState> {
         match self.place {
             Place::Changes => self.diff.as_mut(),
@@ -2108,7 +2345,29 @@ impl App {
                 .inspector
                 .as_mut()
                 .and_then(|inspector| inspector.patch.as_mut()),
-            Place::Branches | Place::Stash | Place::Merge => None,
+            Place::Stash => self
+                .stash
+                .peek
+                .as_mut()
+                .and_then(|peek| peek.patch.as_mut()),
+            Place::Branches | Place::Merge => None,
+        }
+    }
+
+    fn active_diff(&self) -> Option<&DiffState> {
+        match self.place {
+            Place::Changes => self.diff.as_ref(),
+            Place::History => self
+                .history
+                .inspector
+                .as_ref()
+                .and_then(|inspector| inspector.patch.as_ref()),
+            Place::Stash => self
+                .stash
+                .peek
+                .as_ref()
+                .and_then(|peek| peek.patch.as_ref()),
+            Place::Branches | Place::Merge => None,
         }
     }
 
@@ -2273,10 +2532,16 @@ impl App {
     }
 
     pub fn stage_selection(&mut self) {
+        self.stage_marks(self.selection());
+    }
+
+    /// Stage or unstage an explicit set of rows. The cursor, a mark range and a
+    /// whole section all end up here; only the source of the marks differs.
+    fn stage_marks(&mut self, marks: Vec<Mark>) {
         let mut stage = Vec::new();
         let mut unstage = Vec::new();
         let mut unmerged = None;
-        for mark in self.selection() {
+        for mark in marks {
             // `git add` on an unmerged path drops the conflict entries and
             // stages the file with its `<<<<<<<` markers in place — a bogus
             // "resolution". Resolving is M5's job.
@@ -2316,10 +2581,101 @@ impl App {
     }
 
     pub fn discard_selection(&mut self) {
+        self.discard_marks(self.selection());
+    }
+
+    /// Every row of the section the cursor is in, headers included by virtue of
+    /// `group_at` finding the nearest one above the cursor.
+    fn section_marks(&self) -> Option<(Group, Vec<Mark>)> {
+        let group = self.group_at(self.selected)?;
+        let marks = self
+            .snapshot
+            .entries
+            .iter()
+            .filter(|entry| belongs(entry, group))
+            .map(|entry| Mark {
+                path: entry.path.clone(),
+                group,
+            })
+            .collect();
+        Some((group, marks))
+    }
+
+    pub fn stage_section(&mut self) {
+        match self.section_marks() {
+            Some((group, marks)) if !marks.is_empty() => {
+                self.stage_marks(marks);
+                self.notice = Some(format!(
+                    "{} section",
+                    if group == Group::Staged {
+                        "unstaged"
+                    } else {
+                        "staged"
+                    }
+                ));
+            }
+            _ => self.notice = Some("the cursor is not in a section".to_owned()),
+        }
+    }
+
+    pub fn discard_section(&mut self) {
+        match self.section_marks() {
+            Some((_, marks)) if !marks.is_empty() => self.discard_marks(marks),
+            _ => self.notice = Some("the cursor is not in a section".to_owned()),
+        }
+    }
+
+    fn discard_marks(&mut self, marks: Vec<Mark>) {
+        if let Some((tracked, untracked)) = self.split_marks(marks) {
+            self.overlay = Some(Overlay::Confirm(
+                self.confirm_for(Pending::Discard { tracked, untracked }),
+            ));
+        }
+    }
+
+    /// `D`: remove the files from disk. The prompt is the only difference from a
+    /// discard — the selection rules are the same.
+    pub fn delete_selection(&mut self) {
+        if let Some((tracked, untracked)) = self.split_marks(self.selection()) {
+            self.overlay = Some(Overlay::Confirm(
+                self.confirm_for(Pending::DeleteFiles { tracked, untracked }),
+            ));
+        }
+    }
+
+    /// `R`: rename the file under the cursor, pre-filled with its path.
+    pub fn rename_selected(&mut self) {
+        match self.selected_entry() {
+            Some(entry) if entry.kind != Kind::Unmerged => {
+                let from = entry.path.clone();
+                self.start_prompt(PromptKind::RenameFile { from });
+            }
+            Some(entry) => {
+                let path = entry.path.clone();
+                self.notice = Some(format!("{path} is unmerged — resolve it first"));
+            }
+            None => self.notice = Some("the cursor is not on a file".to_owned()),
+        }
+    }
+
+    /// `i`: write the selected path into `.gitignore`.
+    pub fn ignore_selected(&mut self) {
+        match self.selected_entry() {
+            Some(entry) => {
+                let path = entry.path.clone();
+                self.start_prompt(PromptKind::IgnoreFile { path });
+            }
+            None => self.notice = Some("the cursor is not on a file".to_owned()),
+        }
+    }
+
+    /// Splits a selection into tracked and untracked paths, refusing unmerged
+    /// entries. Both discard and delete act on exactly this shape.
+    fn split_marks(&mut self, marks: Vec<Mark>) -> Option<(Vec<String>, Vec<String>)> {
         let mut tracked: Vec<String> = Vec::new();
         let mut untracked: Vec<String> = Vec::new();
         let mut unmerged = None;
-        for mark in self.selection() {
+        for mark in marks {
             let entry = self
                 .snapshot
                 .entries
@@ -2349,18 +2705,111 @@ impl App {
         if tracked.is_empty() && untracked.is_empty() {
             self.notice
                 .get_or_insert_with(|| "nothing selected".to_owned());
+            return None;
+        }
+        Some((tracked, untracked))
+    }
+
+    /// Take the copy that makes the coming discard reversible. Runs on the UI
+    /// thread, before the job is queued: by the time the worker runs, the only
+    /// copy of those lines is gone.
+    fn capture_undo(&mut self, tracked: &[String], untracked: &[String]) {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        self.undo_discard = None;
+        let patch = if tracked.is_empty() {
+            String::new()
+        } else {
+            match self.repo.worktree_patch(tracked) {
+                Ok(patch) => patch,
+                Err(err) => {
+                    self.notice = Some(format!("cannot take an undo copy: {err}"));
+                    return;
+                }
+            }
+        };
+        if patch.len() as u64 > LIMIT {
+            self.notice = Some("the change is too large to undo".to_owned());
             return;
         }
-        let pending = Pending::Discard { tracked, untracked };
-        self.overlay = Some(Overlay::Confirm(
-            self.confirm_for(pending, KeyCode::Char('x')),
-        ));
+        let mut files = Vec::new();
+        for path in untracked {
+            let full = self.repo.workdir().join(path);
+            if std::fs::metadata(&full).is_ok_and(|meta| meta.len() > LIMIT) {
+                self.notice = Some(format!("{path} is too large to undo"));
+                return;
+            }
+            // Already gone: there is nothing to put back.
+            if let Ok(bytes) = std::fs::read(&full) {
+                files.push((path.clone(), bytes));
+            }
+        }
+        if !patch.trim().is_empty() || !files.is_empty() {
+            self.undo_discard = Some(UndoDiscard { files, patch });
+        }
+    }
+
+    /// Put back what the last discard removed. The tracked half is replayed as
+    /// a patch, the untracked half is written back as bytes; both go through the
+    /// write queue so a stage queued behind them cannot interleave.
+    pub fn restore_discarded(&mut self) {
+        let Some(undo) = self.undo_discard.take() else {
+            self.notice = Some("nothing to undo".to_owned());
+            return;
+        };
+        let mut parts = Vec::new();
+        if !undo.patch.trim().is_empty() {
+            self.submit(Op::ApplyWorktree {
+                patch: undo.patch,
+                reverse: false,
+            });
+            parts.push("the tracked changes");
+        }
+        if !undo.files.is_empty() {
+            let count = undo.files.len();
+            self.submit(Op::RestoreFiles(undo.files));
+            parts.push(if count == 1 {
+                "the untracked file"
+            } else {
+                "the untracked files"
+            });
+        }
+        self.notice = Some(format!("restoring {}", parts.join(" and ")));
+    }
+
+    /// Put back the branch the last `d` removed.
+    ///
+    /// The delete only forgot a name; the commits were never rewritten, so
+    /// `git branch <name> <oid>` is the whole restore. One press, no token: an
+    /// undo that needs a confirmation is not an undo.
+    pub fn restore_branch(&mut self) {
+        let Some((name, oid)) = self.undo_branch.take() else {
+            self.notice = Some("no deleted branch to put back".to_owned());
+            return;
+        };
+        self.submit(Op::RestoreBranch { name, oid });
+    }
+
+    /// Put back the stash the last `d` dropped.
+    ///
+    /// `stash drop` deletes the entry, not the commit, so `git stash store` can
+    /// push it back on top of the stack. It comes back as the newest entry
+    /// rather than at its old index, and the notice says so.
+    pub fn restore_stash(&mut self) {
+        let Some(undo) = self.undo_stash.take() else {
+            self.notice = Some("no dropped stash to put back".to_owned());
+            return;
+        };
+        self.notice = Some(format!("restoring {} (back at the top)", undo.reference));
+        self.submit(Op::RestoreStash {
+            oid: undo.oid,
+            message: undo.subject,
+        });
     }
 
     /// Untracked content exists nowhere else, so it needs the name typed;
     /// everything else is recoverable from the index and only needs a second
     /// press.
-    fn confirm_for(&self, pending: Pending, key: KeyCode) -> Confirm {
+    fn confirm_for(&self, pending: Pending) -> Confirm {
         // `reset --hard` destroys worktree changes that no other copy holds, so
         // it is the one action in the history pane that asks for the sha.
         if let Pending::Reset {
@@ -2390,15 +2839,30 @@ impl App {
                 typed: String::new(),
             };
         }
-        let untracked = match &pending {
-            Pending::Discard { untracked, .. } => untracked.clone(),
-            _ => Vec::new(),
+        // One file is one decision: a plain yes or no. Batches keep the
+        // heavier confirmations below, where a single name no longer proves
+        // what the answer is about.
+        let (verb, tracked, untracked) = match &pending {
+            Pending::Discard { tracked, untracked } => ("discard", tracked, untracked),
+            Pending::DeleteFiles { tracked, untracked } => ("delete", tracked, untracked),
+            _ => ("", &Vec::new(), &Vec::new()),
         };
+        if !verb.is_empty() && tracked.len() + untracked.len() == 1 {
+            let only = tracked.first().or_else(|| untracked.first());
+            let what = only.map(String::as_str).unwrap_or("this file").to_owned();
+            let lost = if untracked.is_empty() {
+                ""
+            } else {
+                " (untracked — not recoverable)"
+            };
+            let hint = format!("{verb} {what}{lost}? y yes · n no");
+            return Confirm::YesNo { pending, hint };
+        }
         if let Some(first) = untracked.first() {
             // Deleting several untracked files is not made safe by typing one of
             // their names, so a batch asks for the verb instead.
             let expected = if untracked.len() > 1 {
-                "discard".to_owned()
+                verb.to_owned()
             } else {
                 std::path::Path::new(first)
                     .file_name()
@@ -2411,12 +2875,8 @@ impl App {
                 typed: String::new(),
             };
         }
-        Confirm::Again {
-            hint: format!("press the same key again to {}", pending.describe()),
-            pending,
-            key,
-            ctrl: false,
-        }
+        let hint = format!("{}? y yes · n no", pending.describe());
+        Confirm::YesNo { pending, hint }
     }
 
     /// Extend the mark range from the anchor to the cursor.
@@ -2470,27 +2930,13 @@ impl App {
             return false;
         };
         match confirm {
-            Confirm::Again {
-                pending,
-                key: expected,
-                ctrl,
-                hint,
-            } => {
-                let same_key =
-                    key.code == expected && key.modifiers.contains(KeyModifiers::CONTROL) == ctrl;
-                if same_key {
-                    self.run_pending(pending);
-                } else if key.code == KeyCode::Esc || key.code == KeyCode::Char('q') {
+            Confirm::YesNo { pending, hint } => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => self.run_pending(pending),
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {
                     self.notice = Some("cancelled".to_owned());
-                } else {
-                    self.overlay = Some(Overlay::Confirm(Confirm::Again {
-                        pending,
-                        key: expected,
-                        ctrl,
-                        hint,
-                    }));
                 }
-            }
+                _ => self.overlay = Some(Overlay::Confirm(Confirm::YesNo { pending, hint })),
+            },
             Confirm::Typed {
                 pending,
                 expected,
@@ -2556,7 +3002,14 @@ impl App {
         match pending {
             Pending::Discard { tracked, untracked } => {
                 self.clear_marks();
+                self.capture_undo(&tracked, &untracked);
                 self.submit(Op::Discard { tracked, untracked });
+            }
+            Pending::DeleteFiles { tracked, untracked } => {
+                let mut paths = tracked;
+                paths.extend(untracked);
+                self.clear_marks();
+                self.submit(Op::DeleteFiles(paths));
             }
             Pending::DiscardPatch { patch } => {
                 self.submit(Op::ApplyWorktree {
@@ -2570,11 +3023,36 @@ impl App {
             Pending::CherryPick(oid) => self.submit(Op::CherryPick(oid)),
             Pending::Revert(oid) => self.submit(Op::Revert(oid)),
             Pending::DeleteBranch { name, force } => {
+                // Capture before the branch is gone: after `d` the name points
+                // at nothing, and the oid is the only handle on the commits.
+                self.undo_branch = self
+                    .repo
+                    .resolve_full_rev(&name)
+                    .ok()
+                    .map(|oid| (name.clone(), oid));
                 self.submit(Op::DeleteBranch { name, force });
             }
             Pending::DeleteTag(name) => self.submit(Op::DeleteTag(name)),
             Pending::RemoveRemote(name) => self.submit(Op::RemoveRemote(name)),
-            Pending::DropStash(reference) => self.submit(Op::StashDrop(reference)),
+            Pending::DropStash(reference) => {
+                let subject = self
+                    .stash
+                    .entries
+                    .iter()
+                    .find(|entry| entry.reference == reference)
+                    .map(|entry| entry.subject.clone())
+                    .unwrap_or_default();
+                self.undo_stash =
+                    self.repo
+                        .resolve_full_rev(&reference)
+                        .ok()
+                        .map(|oid| UndoStash {
+                            reference: reference.clone(),
+                            oid,
+                            subject,
+                        });
+                self.submit(Op::StashDrop(reference));
+            }
             Pending::Merge(rev) => self.submit(Op::Merge(rev)),
             Pending::Rebase(rev) => self.submit(Op::Rebase(rev)),
             Pending::ForcePush { .. } => {
@@ -2648,11 +3126,9 @@ impl App {
             }
         }
         let pending = Pending::UndoCommit;
-        self.overlay = Some(Overlay::Confirm(Confirm::Again {
-            hint: "press ctrl-z again to undo the last commit".to_owned(),
+        self.overlay = Some(Overlay::Confirm(Confirm::YesNo {
+            hint: "undo the last commit (keeps it staged)? y yes · n no".to_owned(),
             pending,
-            key: KeyCode::Char('z'),
-            ctrl: true,
         }));
     }
 
@@ -2792,9 +3268,7 @@ impl App {
             }
         };
         let pending = Pending::DiscardPatch { patch: patch_text };
-        self.overlay = Some(Overlay::Confirm(
-            self.confirm_for(pending, KeyCode::Char('d')),
-        ));
+        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
     }
 
     fn move_selection(&mut self, delta: isize) {
@@ -2916,10 +3390,14 @@ impl App {
             }
             Place::Branches => {
                 self.overlay = None;
+                // A pattern typed in a previous visit would narrow the list
+                // before the user has seen it; the place starts whole.
+                self.branches.set_filter(String::new());
                 self.branches.reload(&self.repo);
             }
             Place::Stash => {
                 self.overlay = None;
+                self.stash.set_filter(String::new());
                 self.stash.reload(&self.repo);
                 self.stash.load_stats(&self.repo);
             }
@@ -2985,7 +3463,19 @@ impl App {
         let half = (height / 2).max(1) as isize;
         match key.code {
             KeyCode::Char('q') => self.request_quit(),
-            KeyCode::Esc => self.enter_place(Place::Changes),
+            KeyCode::Esc => {
+                // A narrowed list goes back to full before the place is left:
+                // the same order `/` and `esc` have in the patch.
+                if self.branches.filtering_list() {
+                    self.branches.set_filter(String::new());
+                } else {
+                    self.enter_place(Place::Changes);
+                }
+            }
+            KeyCode::Char('/') => self.start_filter(),
+            // `u` puts back whatever the last delete took, in every place that
+            // deletes — the same key as the undo in the changes list.
+            KeyCode::Char('u') if !ctrl => self.restore_branch(),
             KeyCode::Tab => {
                 let next = self.branches.section.next();
                 self.branches.switch(next);
@@ -2998,6 +3488,10 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.branches.move_selection(-1, height),
             KeyCode::Char('d') if ctrl => self.branches.move_selection(half, height),
             KeyCode::Char('u') if ctrl => self.branches.move_selection(-half, height),
+            KeyCode::Char('J') => self.branches.move_selection(half, height),
+            KeyCode::Char('K') => self.branches.move_selection(-half, height),
+            KeyCode::Char('f') if ctrl => self.branches.page_selection(1, height),
+            KeyCode::Char('b') if ctrl => self.branches.page_selection(-1, height),
             KeyCode::Char('g') | KeyCode::Home => self.branches.select_edge(false, height),
             KeyCode::Char('G') | KeyCode::End => self.branches.select_edge(true, height),
             KeyCode::Char('r') => self.branches.reload(&self.repo),
@@ -3010,14 +3504,19 @@ impl App {
                 from: self.branches.selected_name().unwrap_or_default().to_owned(),
             }),
             KeyCode::Char('d') => self.delete_selected_ref(),
-            KeyCode::Char('u') => self.start_prompt(PromptKind::Upstream {
-                branch: self.branches.selected_name().unwrap_or_default().to_owned(),
-            }),
-            KeyCode::Char('U') => {
-                if let Some(name) = self.branches.selected_remote().map(|r| r.name.clone()) {
-                    self.start_prompt(PromptKind::RemoteUrl { name, push: false });
+            // `U` is the second action of a section: upstream for a branch,
+            // the url for a remote. `u` below is the undo, everywhere.
+            KeyCode::Char('U') => match self.branches.section {
+                Section::Local => self.start_prompt(PromptKind::Upstream {
+                    branch: self.branches.selected_name().unwrap_or_default().to_owned(),
+                }),
+                Section::Remotes => {
+                    if let Some(name) = self.branches.selected_remote().map(|r| r.name.clone()) {
+                        self.start_prompt(PromptKind::RemoteUrl { name, push: false });
+                    }
                 }
-            }
+                Section::Tags => {}
+            },
             KeyCode::Char('m') => self.merge_selected(),
             KeyCode::Char('b') => self.rebase_onto_selected(),
             KeyCode::Enter => self.checkout_selected(),
@@ -3058,7 +3557,7 @@ impl App {
                     // is not told "not fully merged" after confirming.
                     force: branch.ahead > 0,
                 };
-                self.ask(pending, KeyCode::Char('d'));
+                self.ask(pending);
             }
             Section::Remotes => {
                 let Some(remote) = self.branches.selected_remote() else {
@@ -3078,7 +3577,7 @@ impl App {
                     return;
                 };
                 let pending = Pending::DeleteTag(tag.name.clone());
-                self.ask(pending, KeyCode::Char('d'));
+                self.ask(pending);
             }
         }
     }
@@ -3129,14 +3628,14 @@ impl App {
         let Some(rev) = self.branches.selected_name().map(str::to_owned) else {
             return;
         };
-        self.ask(Pending::Merge(rev), KeyCode::Char('m'));
+        self.ask(Pending::Merge(rev));
     }
 
     fn rebase_onto_selected(&mut self) {
         let Some(rev) = self.branches.selected_name().map(str::to_owned) else {
             return;
         };
-        self.ask(Pending::Rebase(rev), KeyCode::Char('b'));
+        self.ask(Pending::Rebase(rev));
     }
 
     // ---- stash ---------------------------------------------------------
@@ -3149,11 +3648,23 @@ impl App {
         let half = (height / 2).max(1) as isize;
         match key.code {
             KeyCode::Char('q') => self.request_quit(),
-            KeyCode::Esc => self.enter_place(Place::Changes),
+            KeyCode::Esc => {
+                if self.stash.filtering_list() {
+                    self.stash.set_filter(String::new());
+                } else {
+                    self.enter_place(Place::Changes);
+                }
+            }
+            KeyCode::Char('/') => self.start_filter(),
+            KeyCode::Char('u') if !ctrl => self.restore_stash(),
             KeyCode::Char('j') | KeyCode::Down => self.stash.move_selection(1, height),
             KeyCode::Char('k') | KeyCode::Up => self.stash.move_selection(-1, height),
             KeyCode::Char('d') if ctrl => self.stash.move_selection(half, height),
             KeyCode::Char('u') if ctrl => self.stash.move_selection(-half, height),
+            KeyCode::Char('J') => self.stash.move_selection(half, height),
+            KeyCode::Char('K') => self.stash.move_selection(-half, height),
+            KeyCode::Char('f') if ctrl => self.stash.page_selection(1, height),
+            KeyCode::Char('b') if ctrl => self.stash.page_selection(-1, height),
             KeyCode::Char('g') | KeyCode::Home => {
                 self.stash.selected = 0;
                 self.stash.ensure_visible(height);
@@ -3184,7 +3695,7 @@ impl App {
             KeyCode::Char('d') => {
                 if let Some(reference) = self.stash.selected_reference() {
                     let pending = Pending::DropStash(reference.to_owned());
-                    self.ask(pending, KeyCode::Char('d'));
+                    self.ask(pending);
                 }
             }
             KeyCode::Enter | KeyCode::Char('l') | KeyCode::Right => {
@@ -3206,6 +3717,22 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.stash.peek_move(-1, height, self.diff_layout),
             KeyCode::Char('d') if ctrl => self.stash.peek_move(10, height, self.diff_layout),
             KeyCode::Char('u') if ctrl => self.stash.peek_move(-10, height, self.diff_layout),
+            KeyCode::Char('f') if ctrl => {
+                self.stash
+                    .peek_move(height as isize, height, self.diff_layout)
+            }
+            KeyCode::Char('b') if ctrl => {
+                self.stash
+                    .peek_move(-(height as isize), height, self.diff_layout)
+            }
+            KeyCode::Char('J') => {
+                let half = (height as isize / 2).max(1);
+                self.stash.peek_move(half, height, self.diff_layout);
+            }
+            KeyCode::Char('K') => {
+                let half = (height as isize / 2).max(1);
+                self.stash.peek_move(-half, height, self.diff_layout);
+            }
             KeyCode::Char('|') => {
                 self.diff_layout = self.diff_layout.next();
                 self.stash.open_selected_file(self.diff_layout);
@@ -3217,6 +3744,12 @@ impl App {
                 }
                 self.stash.open_selected_file(self.diff_layout);
             }
+            // Sideways, the same keys as in the worktree patch.
+            KeyCode::Char('>') | KeyCode::Char('l') | KeyCode::Right => self.diff_scroll(8),
+            KeyCode::Char('<') => self.diff_scroll(-8),
+            KeyCode::Char('H') => self.diff_scroll(-(self.page_width() as isize / 2)),
+            KeyCode::Char('L') => self.diff_scroll(self.page_width() as isize / 2),
+            KeyCode::Char('0') => self.diff_scroll_start(),
             KeyCode::Char('G') | KeyCode::End => {
                 let last = self
                     .stash
@@ -3396,11 +3929,9 @@ impl App {
     }
 
     fn request_abort(&mut self) {
-        self.overlay = Some(Overlay::Confirm(Confirm::Again {
+        self.overlay = Some(Overlay::Confirm(Confirm::YesNo {
             pending: Pending::Abort,
-            key: KeyCode::Char('a'),
-            ctrl: false,
-            hint: "press a again to abort the operation — the work in it is lost".to_owned(),
+            hint: "abort the operation — the work in it is lost? y yes · n no".to_owned(),
         }));
     }
 
@@ -3515,7 +4046,7 @@ impl App {
             request
         };
         self.force_push = Some(request);
-        self.ask(pending, KeyCode::Char('P'));
+        self.ask(pending);
     }
 
     /// Run the failed request on the real terminal: the app leaves the alternate
@@ -3606,9 +4137,10 @@ impl App {
 
     // ---- confirms ------------------------------------------------------
 
-    /// Ask once (or twice, for the actions that can lose work).
-    fn ask(&mut self, pending: Pending, key: KeyCode) {
-        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending, key)));
+    /// Ask once. The actions that cannot be taken back ask for a name instead
+    /// of a letter; `confirm_for` decides which.
+    fn ask(&mut self, pending: Pending) {
+        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
     }
 
     // ---- history -------------------------------------------------------
@@ -3637,6 +4169,10 @@ impl App {
             KeyCode::PageUp => self
                 .history
                 .move_selection(-(height.max(1) as isize), height),
+            KeyCode::Char('J') => self.history.move_selection(half, height),
+            KeyCode::Char('K') => self.history.move_selection(-half, height),
+            KeyCode::Char('f') if ctrl => self.history.page_selection(1, height),
+            KeyCode::Char('b') if ctrl => self.history.page_selection(-1, height),
             KeyCode::Char('d') if ctrl => {
                 self.history.move_selection(half, height);
                 self.maybe_load_more();
@@ -3671,6 +4207,7 @@ impl App {
             KeyCode::Char('/') => self.start_prompt(PromptKind::Filter(FilterKind::Message)),
             KeyCode::Char('a') => self.start_prompt(PromptKind::Filter(FilterKind::Author)),
             KeyCode::Char('p') => self.start_prompt(PromptKind::Filter(FilterKind::Path)),
+            KeyCode::Char('s') => self.start_prompt(PromptKind::Filter(FilterKind::Pickaxe)),
             KeyCode::Char('b') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
                     self.start_prompt(PromptKind::Branch { at: oid });
@@ -3693,25 +4230,19 @@ impl App {
             KeyCode::Char('o') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
                     let pending = Pending::CheckoutCommit(oid);
-                    self.overlay = Some(Overlay::Confirm(
-                        self.confirm_for(pending, KeyCode::Char('o')),
-                    ));
+                    self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
                 }
             }
             KeyCode::Char('c') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
                     let pending = Pending::CherryPick(oid);
-                    self.overlay = Some(Overlay::Confirm(
-                        self.confirm_for(pending, KeyCode::Char('c')),
-                    ));
+                    self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
                 }
             }
             KeyCode::Char('v') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
                     let pending = Pending::Revert(oid);
-                    self.overlay = Some(Overlay::Confirm(
-                        self.confirm_for(pending, KeyCode::Char('v')),
-                    ));
+                    self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
                 }
             }
             KeyCode::Char('x') => {
@@ -3777,13 +4308,41 @@ impl App {
                 }
             }
             KeyCode::Char('d') if ctrl => {
-                self.history.inspector_select(height as isize, height);
+                self.history
+                    .inspector_select((height as isize / 2).max(1), height);
                 self.open_inspector_file(false);
             }
             KeyCode::Char('u') if ctrl => {
+                self.history
+                    .inspector_select(-(height as isize / 2).max(1), height);
+                self.open_inspector_file(false);
+            }
+            // A page of changed files, the way `Ctrl+F` works in the lists.
+            KeyCode::Char('f') if ctrl => {
+                self.history.inspector_select(height as isize, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('b') if ctrl => {
                 self.history.inspector_select(-(height as isize), height);
                 self.open_inspector_file(false);
             }
+            // `Shift` moves the selection by half a page, like `Ctrl+D`/`Ctrl+U`.
+            KeyCode::Char('J') => {
+                self.history
+                    .inspector_select((height as isize / 2).max(1), height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('K') => {
+                self.history
+                    .inspector_select(-(height as isize / 2).max(1), height);
+                self.open_inspector_file(false);
+            }
+            // Sideways, the same keys as in the worktree patch.
+            KeyCode::Char('>') | KeyCode::Char('l') | KeyCode::Right => self.diff_scroll(8),
+            KeyCode::Char('<') => self.diff_scroll(-8),
+            KeyCode::Char('H') => self.diff_scroll(-(self.page_width() as isize / 2)),
+            KeyCode::Char('L') => self.diff_scroll(self.page_width() as isize / 2),
+            KeyCode::Char('0') => self.diff_scroll_start(),
             _ => return false,
         }
         true
@@ -3851,6 +4410,138 @@ impl App {
         }
     }
 
+    /// `H`/`W`: tell git to stop reporting changes to this file.
+    /// `git blame` for the file under the cursor: the last person to touch each
+    /// line, in file order.
+    pub fn show_blame(&mut self) {
+        let Some(entry) = self.selected_entry() else {
+            self.notice = Some("the cursor is not on a file".to_owned());
+            return;
+        };
+        if entry.kind == Kind::Untracked {
+            self.notice = Some(format!(
+                "{} is untracked — there is nothing to blame",
+                entry.path
+            ));
+            return;
+        }
+        let path = entry.path.clone();
+        match self.repo.blame(&path) {
+            Ok(lines) if lines.is_empty() => {
+                self.notice = Some(format!("no blame for {path}"));
+            }
+            Ok(lines) => {
+                self.blame = Some(lines);
+                self.blame_path = path;
+                self.overlay = Some(Overlay::Blame { offset: 0 });
+            }
+            Err(err) => self.notice = Some(format!("blame failed: {err}")),
+        }
+    }
+
+    fn handle_blame_key(&mut self, key: KeyEvent, offset: usize, height: usize) -> bool {
+        let count = self.blame.as_ref().map_or(0, Vec::len);
+        let visible = height.saturating_sub(2);
+        let max = count.saturating_sub(visible);
+        let offset = match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('B') => {
+                self.overlay = None;
+                return true;
+            }
+            KeyCode::Char('j') | KeyCode::Down => (offset + 1).min(max),
+            KeyCode::Char('k') | KeyCode::Up => offset.saturating_sub(1),
+            KeyCode::Char(' ') | KeyCode::PageDown => (offset + visible).min(max),
+            KeyCode::PageUp => offset.saturating_sub(visible),
+            KeyCode::Char('g') | KeyCode::Home => 0,
+            KeyCode::Char('G') | KeyCode::End => max,
+            _ => return false,
+        };
+        self.overlay = Some(Overlay::Blame { offset });
+        true
+    }
+
+    fn hide_selected(&mut self, skip: bool) {
+        match self.selected_entry() {
+            Some(entry) if entry.kind != Kind::Unmerged => {
+                let path = entry.path.clone();
+                self.submit(Op::SetHidden {
+                    path,
+                    skip,
+                    on: true,
+                });
+                self.notice = Some(format!(
+                    "{} hidden from status — F4 lists it",
+                    if skip {
+                        "skip-worktree"
+                    } else {
+                        "assume-unchanged"
+                    }
+                ));
+            }
+            Some(_) => self.notice = Some("an unmerged file cannot be hidden".to_owned()),
+            None => self.notice = Some("the cursor is not on a file".to_owned()),
+        }
+    }
+
+    fn open_hidden(&mut self) {
+        match self.repo.hidden() {
+            Ok(entries) => {
+                let empty = entries.is_empty();
+                self.hidden = Some(HiddenList {
+                    entries,
+                    selected: 0,
+                });
+                self.overlay = Some(Overlay::Hidden { selected: 0 });
+                if empty {
+                    self.notice = Some("nothing is hidden".to_owned());
+                }
+            }
+            Err(err) => self.notice = Some(format!("cannot list hidden files: {err}")),
+        }
+    }
+
+    fn handle_hidden_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Overlay::Hidden { selected }) = self.overlay else {
+            return false;
+        };
+        let Some(list) = &mut self.hidden else {
+            self.overlay = None;
+            return true;
+        };
+        let last = list.entries.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(4) => self.overlay = None,
+            KeyCode::Char('j') | KeyCode::Down => {
+                list.selected = (selected + 1).min(last);
+                self.overlay = Some(Overlay::Hidden {
+                    selected: list.selected,
+                });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                list.selected = selected.saturating_sub(1);
+                self.overlay = Some(Overlay::Hidden {
+                    selected: list.selected,
+                });
+            }
+            KeyCode::Char(' ') | KeyCode::Enter => {
+                let Some(entry) = list.entries.get(selected).cloned() else {
+                    return true;
+                };
+                list.entries.remove(selected);
+                let next = selected.min(list.entries.len().saturating_sub(1));
+                list.selected = next;
+                self.overlay = Some(Overlay::Hidden { selected: next });
+                self.submit(Op::SetHidden {
+                    path: entry.path,
+                    skip: entry.skip,
+                    on: false,
+                });
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn start_prompt(&mut self, kind: PromptKind) {
         let (title, hint) = match &kind {
             PromptKind::Filter(filter) => (filter.title(), filter.hint()),
@@ -3868,11 +4559,16 @@ impl App {
                 "  empty leaves it unchanged",
             ),
             PromptKind::RenameRemote { .. } => ("rename remote", "  tracking branches follow"),
+            PromptKind::RenameFile { .. } => ("rename file", "  the new path, then enter"),
+            PromptKind::IgnoreFile { .. } => ("add to .gitignore", "  one pattern per line"),
         };
         // Renaming starts from the current name: editing it is the common case,
         // and retyping a long branch name is not.
         let value = match &kind {
-            PromptKind::RenameBranch { from } | PromptKind::RenameRemote { from } => from.clone(),
+            PromptKind::RenameBranch { from }
+            | PromptKind::RenameRemote { from }
+            | PromptKind::RenameFile { from } => from.clone(),
+            PromptKind::IgnoreFile { path } => path.clone(),
             _ => String::new(),
         };
         self.notice = None;
@@ -3884,10 +4580,110 @@ impl App {
         }));
     }
 
+    /// Mouse: the wheel scrolls what the keys would, a click picks the row it
+    /// landed on, and a click on the row that is already picked opens it (the
+    /// terminal's stand-in for a double click, without a second timer).
+    pub fn handle_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        if self.overlay.is_some() {
+            return false;
+        }
+        match mouse.kind {
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let down = mouse.kind == MouseEventKind::ScrollDown;
+                // Shift turns the wheel sideways, the way every editor does it.
+                if mouse.modifiers.contains(KeyModifiers::SHIFT) && self.active_diff().is_some() {
+                    self.diff_scroll(if down { 4 } else { -4 });
+                    return true;
+                }
+                let step = if down { 3 } else { -3 };
+                match self.place {
+                    Place::Changes if self.focus == Focus::Diff && self.diff.is_some() => {
+                        self.diff_move(step);
+                        true
+                    }
+                    Place::Changes => {
+                        self.move_selection(step);
+                        true
+                    }
+                    Place::History => {
+                        self.history.move_selection(step, self.history_height);
+                        self.maybe_load_more();
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            // A sideways wheel (or a horizontal trackpad gesture, which
+            // terminals deliver as the same event) scrolls the patch.
+            MouseEventKind::ScrollRight | MouseEventKind::ScrollLeft => {
+                let delta = if mouse.kind == MouseEventKind::ScrollRight {
+                    4
+                } else {
+                    -4
+                };
+                if self.active_diff().is_some() {
+                    self.diff_scroll(delta);
+                    true
+                } else {
+                    false
+                }
+            }
+            MouseEventKind::Down(MouseButton::Left) => self.click(mouse.column, mouse.row),
+            _ => false,
+        }
+    }
+
+    fn click(&mut self, column: u16, row: u16) -> bool {
+        let inside = |area: ratatui::layout::Rect| {
+            column >= area.x
+                && column < area.x + area.width
+                && row >= area.y
+                && row < area.y + area.height
+        };
+        if let Some(area) = self.hit_list
+            && inside(area)
+        {
+            let line = row - area.y;
+            let row_index = self
+                .hit_rows
+                .iter()
+                .rev()
+                .find(|(offset, _)| *offset <= line)
+                .map(|(_, index)| *index);
+            if let Some(index) = row_index {
+                let already = self.selected == index;
+                self.selected = index.min(self.rows.len().saturating_sub(1));
+                self.focus = Focus::Worktree;
+                self.keep_cursor_visible();
+                if already {
+                    self.open_selected();
+                }
+                return true;
+            }
+            return false;
+        }
+        if let Some(area) = self.hit_diff
+            && inside(area)
+            && self.place == Place::Changes
+        {
+            self.focus = Focus::Diff;
+            return true;
+        }
+        false
+    }
+
     fn handle_prompt_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
         let Some(Overlay::Prompt(mut prompt)) = self.overlay.take() else {
             return false;
         };
+        if ctrl && matches!(key.code, KeyCode::Char('u')) {
+            // A pre-filled path (rename, ignore) is easier to replace than to
+            // backspace through.
+            prompt.value.clear();
+            self.overlay = Some(Overlay::Prompt(prompt));
+            return true;
+        }
         if ctrl && !matches!(key.code, KeyCode::Char('c')) {
             self.overlay = Some(Overlay::Prompt(prompt));
             return false;
@@ -3986,6 +4782,27 @@ impl App {
                     self.submit(Op::RenameRemote { from, to: value });
                 }
             }
+            PromptKind::RenameFile { from } => {
+                if value.is_empty() {
+                    self.notice = Some("a file needs a name".to_owned());
+                } else if value == from {
+                    self.notice = Some("the path is unchanged".to_owned());
+                } else {
+                    self.submit(Op::RenameFile { from, to: value });
+                }
+            }
+            PromptKind::IgnoreFile { .. } => {
+                let patterns: Vec<String> = value
+                    .lines()
+                    .map(|line| line.trim().to_owned())
+                    .filter(|line| !line.is_empty())
+                    .collect();
+                if patterns.is_empty() {
+                    self.notice = Some("a pattern is needed".to_owned());
+                } else {
+                    self.submit(Op::AppendIgnore(patterns));
+                }
+            }
         }
     }
 
@@ -4014,16 +4831,11 @@ impl App {
         true
     }
 
-    /// Two steps: the menu chooses the mode, then the confirm repeats that
-    /// mode's key (or asks for the sha, for `--hard`).
+    /// Two steps: the menu chooses the mode, then the confirm asks for a letter
+    /// (or for the sha, for `--hard`).
     fn request_reset(&mut self, mode: ResetMode, rev: String) {
-        let key = KeyCode::Char(match mode {
-            ResetMode::Soft => 's',
-            ResetMode::Mixed => 'm',
-            ResetMode::Hard => 'h',
-        });
         let pending = Pending::Reset { mode, rev };
-        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending, key)));
+        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
     }
 
     /// Copy the selected sha with OSC 52, which every modern terminal turns into
@@ -4033,12 +4845,26 @@ impl App {
             return;
         };
         let oid = commit.oid.clone();
+        self.copy_text(&oid, "the commit id");
+    }
+
+    /// The row's repository-relative path, ready to paste into a shell.
+    fn copy_path(&mut self) {
+        let Some(entry) = self.selected_entry() else {
+            self.notice = Some("nothing selected".to_owned());
+            return;
+        };
+        let path = entry.path.clone();
+        self.copy_text(&path, "the path");
+    }
+
+    fn copy_text(&mut self, text: &str, what: &str) {
         if self.synchronous {
             // A replayed frame writes nothing to the terminal but its own text.
-            self.notice = Some(format!("copied {oid}"));
+            self.notice = Some(format!("copied {text}"));
             return;
         }
-        let sequence = crate::history::copy_sequence(&oid);
+        let sequence = crate::history::copy_sequence(text);
         {
             use std::io::Write as _;
             let mut out = std::io::stdout();
@@ -4047,11 +4873,11 @@ impl App {
                 .and_then(|_| out.flush())
                 .is_err()
             {
-                self.notice = Some(oid);
+                self.notice = Some(text.to_owned());
                 return;
             }
         }
-        self.notice = Some("copied the commit id".to_owned());
+        self.notice = Some(format!("copied {what}"));
     }
 }
 

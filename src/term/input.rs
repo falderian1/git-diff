@@ -6,11 +6,12 @@
 use std::io;
 use std::time::Duration;
 
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent};
 
 #[derive(Debug, Clone)]
 pub enum Input {
     Key(KeyEvent),
+    Mouse(MouseEvent),
     Resize(u16, u16),
 }
 
@@ -25,6 +26,7 @@ pub fn poll(timeout: Duration) -> io::Result<Option<Input>> {
     }
     match event::read()? {
         Event::Key(key) if key.kind == KeyEventKind::Press => Ok(Some(Input::Key(key))),
+        Event::Mouse(mouse) => Ok(Some(Input::Mouse(mouse))),
         Event::Resize(width, height) => Ok(Some(Input::Resize(width, height))),
         _ => Ok(None),
     }

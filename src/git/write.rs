@@ -16,6 +16,15 @@ use std::io;
 
 use super::exec::GitError;
 use super::repo::{Repo, RepoError};
+use super::status::Kind;
+
+/// A path git has been told to ignore, and which flag hides it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hidden {
+    pub path: String,
+    /// `true` for `--skip-worktree`, `false` for `--assume-unchanged`.
+    pub skip: bool,
+}
 
 impl Repo {
     /// `git add -A -- <paths>`: stages modifications, deletions and untracked
@@ -99,6 +108,167 @@ impl Repo {
     /// `--check`.
     pub fn apply_worktree(&self, patch: &str, reverse: bool) -> Result<(), RepoError> {
         self.apply(patch, reverse, false)
+    }
+
+    /// The unstaged changes of `paths` as a patch, binary payloads included.
+    ///
+    /// This is what makes a discard undoable: `git restore --worktree` is the
+    /// only copy of those lines, so they must be read before it runs. Paths are
+    /// the ones the status showed, so a rename arrives as its two sides.
+    pub fn worktree_patch(&self, paths: &[String]) -> Result<String, RepoError> {
+        let Some(args) = with_paths(
+            &["diff", "--binary", "--no-color", "--no-ext-diff", "--"],
+            paths,
+        ) else {
+            return Ok(String::new());
+        };
+        Ok(self.git().run_text(&args)?)
+    }
+
+    /// Write whole files back, creating missing directories. Used by the undo
+    /// of a discard for the untracked half, which has no patch to replay.
+    pub fn restore_files(&self, files: &[(String, Vec<u8>)]) -> Result<(), RepoError> {
+        for (path, bytes) in files {
+            let full = self.workdir().join(path);
+            if let Some(parent) = full.parent()
+                && let Err(err) = std::fs::create_dir_all(parent)
+            {
+                return Err(RepoError::Git(GitError::Spawn {
+                    argv: vec!["mkdir".to_owned(), "-p".to_owned(), path.clone()],
+                    source: err,
+                }));
+            }
+            if let Err(err) = std::fs::write(&full, bytes) {
+                return Err(RepoError::Git(GitError::Spawn {
+                    argv: vec!["write".to_owned(), "--".to_owned(), path.clone()],
+                    source: err,
+                }));
+            }
+        }
+        Ok(())
+    }
+
+    /// Remove files from disk, tracked or not. Failures are reported rather than
+    /// swallowed, but a path that is already gone is not a failure.
+    pub fn delete_files(&self, paths: &[String]) -> Result<(), RepoError> {
+        for path in paths {
+            match std::fs::remove_file(self.workdir().join(path)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(RepoError::Git(GitError::Spawn {
+                        argv: vec!["rm".to_owned(), "--".to_owned(), path.clone()],
+                        source: err,
+                    }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Move a file on disk. A tracked path goes through `git mv`, which records
+    /// the rename in the index; an untracked one is just a filesystem rename.
+    pub fn rename_path(&self, from: &str, to: &str) -> Result<(), RepoError> {
+        let tracked = self
+            .status()
+            .map(|status| {
+                status
+                    .entries
+                    .iter()
+                    .any(|entry| entry.path == from && entry.kind != Kind::Untracked)
+            })
+            .unwrap_or(false);
+        if tracked {
+            self.git().run_ok(&["mv", "--", from, to])?;
+            return Ok(());
+        }
+        let full_from = self.workdir().join(from);
+        let full_to = self.workdir().join(to);
+        if let Some(parent) = full_to.parent()
+            && let Err(err) = std::fs::create_dir_all(parent)
+        {
+            return Err(RepoError::Git(GitError::Spawn {
+                argv: vec!["mkdir".to_owned(), "-p".to_owned(), to.to_owned()],
+                source: err,
+            }));
+        }
+        if let Err(err) = std::fs::rename(&full_from, &full_to) {
+            return Err(RepoError::Git(GitError::Spawn {
+                argv: vec!["mv".to_owned(), "--".to_owned(), from.to_owned()],
+                source: err,
+            }));
+        }
+        Ok(())
+    }
+
+    /// Append patterns to `.gitignore`, keeping the ones already there.
+    pub fn append_ignore(&self, patterns: &[String]) -> Result<usize, RepoError> {
+        let path = self.workdir().join(".gitignore");
+        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+        if !text.is_empty() && !text.ends_with('\n') {
+            text.push('\n');
+        }
+        let existing: Vec<String> = text.lines().map(|line| line.trim().to_owned()).collect();
+        let mut added = 0;
+        for pattern in patterns {
+            let pattern = pattern.trim();
+            if pattern.is_empty() || existing.iter().any(|line| line == pattern) {
+                continue;
+            }
+            text.push_str(pattern);
+            text.push('\n');
+            added += 1;
+        }
+        if added == 0 {
+            return Ok(0);
+        }
+        if let Err(err) = std::fs::write(&path, text) {
+            return Err(RepoError::Git(GitError::Spawn {
+                argv: vec!["write".to_owned(), ".gitignore".to_owned()],
+                source: err,
+            }));
+        }
+        Ok(added)
+    }
+
+    /// Paths git currently hides from `status`: `git ls-files -v` marks them
+    /// with a lowercase letter (assume-unchanged) or `S` (skip-worktree).
+    pub fn hidden(&self) -> Result<Vec<Hidden>, RepoError> {
+        let output = self.git().run_ok(&["ls-files", "-v", "-z"])?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut entries = Vec::new();
+        for record in text.split('\0').filter(|record| !record.is_empty()) {
+            let mut chars = record.chars();
+            let Some(flag) = chars.next() else { continue };
+            let Some(path) = chars.next().map(|_| chars.as_str()) else {
+                continue;
+            };
+            let skip = match flag {
+                'S' => true,
+                'h' | 'm' | 'a' | 'r' | 'c' | 'k' | '?' => false,
+                _ => continue,
+            };
+            entries.push(Hidden {
+                path: path.to_owned(),
+                skip,
+            });
+        }
+        Ok(entries)
+    }
+
+    /// `git update-index --[no-]assume-unchanged` / `--[no-]skip-worktree`.
+    ///
+    /// These flags are the only way to tell git "ignore my edits to this file"
+    /// (generated files, local config); they are per-clone, not committed.
+    pub fn set_hidden(&self, path: &str, skip: bool, on: bool) -> Result<(), RepoError> {
+        let flag = match (skip, on) {
+            (true, true) => "--skip-worktree",
+            (true, false) => "--no-skip-worktree",
+            (false, true) => "--assume-unchanged",
+            (false, false) => "--no-assume-unchanged",
+        };
+        self.git().run_ok(&["update-index", flag, "--", path])?;
+        Ok(())
     }
 
     fn apply(&self, patch: &str, reverse: bool, cached: bool) -> Result<(), RepoError> {

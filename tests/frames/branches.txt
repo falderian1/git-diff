@@ -1,6 +1,6 @@
 repo  main  origin/main
 1 changes  2 history  3 branches  4 stash  5 merge   2 local  2 remote  1 tag
- local:2  remotes:2  tags:1   enter checkout  n new  R rename  d delete  u upstream  m/b merge·rebase  f/p/l sync  ?
+ local:2  remotes:2  tags:1   / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  m/b merge  ?
 ▌ ● main  89b15f8
     feature ↑1 ↓0  90ddd3e
 

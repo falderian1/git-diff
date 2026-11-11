@@ -33,6 +33,10 @@ const GLOBAL: &[Binding] = &[
     row("q", "quit (waits for a running write)"),
     row("Ctrl+C", "quit now"),
     row("Esc", "back one level"),
+    row(
+        "mouse",
+        "wheel scrolls · click picks a row · click again opens",
+    ),
 ];
 
 const CHANGES: &[Binding] = &[
@@ -46,7 +50,17 @@ const CHANGES: &[Binding] = &[
     row("/", "filter the list by path  (every word must match)"),
     row("Esc", "clear the filter"),
     row("Space", "stage or unstage"),
+    row("S / X", "stage / discard the whole section"),
     row("x", "discard"),
+    row("u", "undo the last discard"),
+    row("y", "copy the path"),
+    row("R / D", "rename / delete the file"),
+    row("i", "add the path to .gitignore"),
+    row(
+        "H / W",
+        "hide from status (assume-unchanged / skip-worktree)",
+    ),
+    row("F4", "the files hidden from status"),
     row("m", "mark  (Shift+J/K extends)"),
     row("Enter", "open the diff, or the resolver on a conflict"),
     row("e", "open the file in $EDITOR"),
@@ -61,13 +75,16 @@ const DIFF: &[Binding] = &[
     row("j / k", "scroll (Ctrl+D/U half page)"),
     row("gg / ge", "start / end  (G works too)"),
     row("Ctrl+F/B", "a page down / up"),
+    row("Shift+J/K", "half a page down / up"),
     row("Ctrl+j/k", "next / previous change block"),
     row("]h / [h", "the same, helix style"),
     row("Tab", "keys back to the list"),
     row("z", "zoom the patch; z again to go back"),
     row("n / p", "next / previous change block"),
     row("|", "split ⇄ inline"),
-    row("+ / -", "pan sideways"),
+    row("> / <", "scroll sideways  (l / → too)"),
+    row("H / L", "half a screen sideways"),
+    row("0", "back to the first column"),
     row("/", "search  (enter finds, esc closes)"),
     row("e", "open in $EDITOR at this line"),
     row("Space", "stage or unstage the block"),
@@ -77,8 +94,11 @@ const DIFF: &[Binding] = &[
 
 const HISTORY: &[Binding] = &[
     row("j / k", "move (pages load as you scroll)"),
+    row("Shift+J/K", "half a page down / up"),
+    row("Ctrl+F/B", "a page down / up"),
     row("Enter", "commit inspector"),
     row("/ a p", "filter by message · author · path"),
+    row("s", "search code: what the commit added or removed"),
     row("Esc", "clear filters, then leave"),
     row("b / t", "branch / tag at this commit"),
     row("z", "zoom the inspector; z again to go back"),
@@ -91,29 +111,44 @@ const HISTORY: &[Binding] = &[
 
 const INSPECTOR: &[Binding] = &[
     row("j / k", "changed file"),
+    row("Shift+J/K", "half a page down / up"),
+    row("Ctrl+F/B", "a page down / up"),
     row("w", "commit patch ⇄ commit vs worktree"),
     row("| / /", "layout · search inside the patch"),
+    row(
+        "> / <  H / L  0",
+        "scroll sideways · half a screen · back to column 0",
+    ),
     row("z", "zoom the patch; z again to go back"),
     row("Esc", "back to the list"),
 ];
 
 const BRANCHES: &[Binding] = &[
+    row("/", "filter the list by name"),
+    row("Shift+J/K", "half a page down / up"),
+    row("Ctrl+F/B", "a page down / up"),
     row("Tab", "local → remotes → tags"),
     row("Enter", "check out"),
     row("n", "new branch / remote / tag"),
     row("R / d", "rename / delete"),
-    row("u / U", "upstream · remote url"),
+    row("u", "undo the last delete"),
+    row("U", "upstream · remote url (per section)"),
     row("m / b", "merge / rebase into the current branch"),
     row("f / p / l", "fetch · push · pull"),
     row("P", "force-push (--force-with-lease)"),
 ];
 
 const STASH: &[Binding] = &[
+    row("/", "filter the list by message"),
+    row("Shift+J/K", "half a page down / up"),
+    row("Ctrl+F/B", "a page down / up"),
     row("Enter", "peek: files, then the patch"),
     row("z", "zoom the patch; z again to go back"),
     row("s", "stash (choose a scope)"),
     row("a / p", "apply / pop"),
     row("d", "drop (typed)"),
+    row("u", "undo the last drop"),
+    row("> / <", "scroll the patch sideways in the peek"),
 ];
 
 const MERGE: &[Binding] = &[
@@ -122,6 +157,7 @@ const MERGE: &[Binding] = &[
     row("b / x", "take both / neither"),
     row("r / u", "take base / undo the choice"),
     row("s / m", "save · save and stage"),
+    row("e", "edit the file in $EDITOR (fine merges)"),
     row("n", "next conflicted file"),
     row("c / a", "continue / abort the operation"),
 ];

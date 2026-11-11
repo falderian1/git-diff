@@ -63,8 +63,8 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let height = body.height as usize;
     let mut lines = Vec::with_capacity(height);
-    for index in stash.offset..(stash.offset + height).min(stash.entries.len()) {
-        lines.push(row_line(app, index, index == stash.selected, body.width));
+    for view in stash.offset..(stash.offset + height).min(stash.len()) {
+        lines.push(row_line(app, view, view == stash.selected, body.width));
     }
     frame.render_widget(Paragraph::new(lines), body);
 }
@@ -78,19 +78,26 @@ fn draw_header(frame: &mut Frame, stash: &Stash, theme: &Theme, area: Rect) {
         ),
         theme.group.add_modifier(Modifier::BOLD),
     )];
+    if stash.filtering_list() {
+        spans.push(Span::styled(format!("  /{}", stash.filter), theme.modified));
+    }
     spans.push(Span::styled(
         format!("  s stash ({})", stash.scope.label()),
         theme.dim,
     ));
     spans.push(Span::styled(
-        "  enter peek  a apply  p pop  d drop  r refresh  esc back",
+        "  / filter  enter peek  a apply  p pop  d drop  u undo  r refresh  esc back",
         theme.dim,
     ));
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
-fn row_line(app: &App, index: usize, selected: bool, width: u16) -> Line<'static> {
+fn row_line(app: &App, view: usize, selected: bool, width: u16) -> Line<'static> {
     let theme = &app.theme;
+    // Rows are the filtered list; the cursor counts rows, the data does not.
+    let Some(index) = app.stash.raw_index(view) else {
+        return Line::default();
+    };
     let entry = &app.stash.entries[index];
     let mut spans = vec![
         if selected {

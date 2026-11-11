@@ -53,6 +53,23 @@ pub enum Op {
         patch: String,
         reverse: bool,
     },
+    /// Write whole files back (the untracked half of an undone discard).
+    RestoreFiles(Vec<(String, Vec<u8>)>),
+    /// Remove files from disk (`D` in the changes list).
+    DeleteFiles(Vec<String>),
+    /// Move a file (`git mv` when it is tracked, a plain rename otherwise).
+    RenameFile {
+        from: String,
+        to: String,
+    },
+    /// Append patterns to `.gitignore`.
+    AppendIgnore(Vec<String>),
+    /// `update-index --[no-]assume-unchanged` / `--[no-]skip-worktree`.
+    SetHidden {
+        path: String,
+        skip: bool,
+        on: bool,
+    },
     Commit {
         message: String,
         amend: bool,
@@ -86,6 +103,11 @@ pub enum Op {
     DeleteBranch {
         name: String,
         force: bool,
+    },
+    /// Put a deleted branch's name back on a commit.
+    RestoreBranch {
+        name: String,
+        oid: String,
     },
     SetUpstream {
         branch: String,
@@ -121,6 +143,11 @@ pub enum Op {
     StashApply(Option<String>),
     StashPop(Option<String>),
     StashDrop(String),
+    /// Push a dropped stash commit back onto the stack.
+    RestoreStash {
+        oid: String,
+        message: String,
+    },
     /// Finish the merge/rebase/cherry-pick/revert that left conflicts behind.
     Continue,
     /// Throw the whole operation away and go back to where it started.
@@ -150,6 +177,15 @@ impl Op {
             Self::ApplyCached { reverse: true, .. } => "unstage hunk".to_owned(),
             Self::ApplyWorktree { reverse: false, .. } => "apply hunk".to_owned(),
             Self::ApplyWorktree { reverse: true, .. } => "discard hunk".to_owned(),
+            Self::RestoreFiles(list) => format!("restore {}", files(list.len())),
+            Self::DeleteFiles(list) => format!("delete {}", files(list.len())),
+            Self::RenameFile { from, .. } => format!("rename {}", truncate(from, 40)),
+            Self::AppendIgnore(list) => format!("ignore {}", files(list.len())),
+            Self::SetHidden { path, on, .. } => format!(
+                "{} {}",
+                if *on { "hide" } else { "show" },
+                truncate(path, 36)
+            ),
             Self::Commit { message, amend, .. } => {
                 let subject = message.lines().next().unwrap_or("").trim();
                 let subject = truncate(subject, 40);
@@ -186,6 +222,7 @@ impl Op {
                     format!("delete {name}")
                 }
             }
+            Self::RestoreBranch { name, .. } => format!("restore the branch {name}"),
             Self::SetUpstream { branch, upstream } => format!("{branch} tracks {upstream}"),
             Self::UnsetUpstream(branch) => format!("{branch} stops tracking its upstream"),
             Self::Merge(rev) => format!("merge {}", truncate(rev, 40)),
@@ -219,6 +256,7 @@ impl Op {
                 format!("pop {}", reference.as_deref().unwrap_or("the newest stash"))
             }
             Self::StashDrop(reference) => format!("drop {reference}"),
+            Self::RestoreStash { .. } => "restore the dropped stash".to_owned(),
             Self::Continue => "continue the operation".to_owned(),
             Self::Abort => "abort the operation".to_owned(),
             Self::QuitOperation => "quit the rebase".to_owned(),
@@ -259,6 +297,33 @@ impl Op {
                     "applied hunk".to_owned()
                 })
             }
+            Self::RestoreFiles(list) => {
+                repo.restore_files(list).map_err(display)?;
+                Ok(format!("restored {}", files(list.len())))
+            }
+            Self::DeleteFiles(list) => {
+                repo.delete_files(list).map_err(display)?;
+                Ok(format!("deleted {}", files(list.len())))
+            }
+            Self::RenameFile { from, to } => {
+                repo.rename_path(from, to).map_err(display)?;
+                Ok(format!("renamed {from} to {to}"))
+            }
+            Self::SetHidden { path, skip, on } => {
+                repo.set_hidden(path, *skip, *on).map_err(display)?;
+                Ok(format!(
+                    "{} {}",
+                    if *on { "hidden" } else { "visible" },
+                    path
+                ))
+            }
+            Self::AppendIgnore(list) => {
+                let added = repo.append_ignore(list).map_err(display)?;
+                Ok(match added {
+                    0 => "already ignored".to_owned(),
+                    n => format!("ignored {}", files(n)),
+                })
+            }
             Self::Commit {
                 message,
                 amend,
@@ -282,6 +347,7 @@ impl Op {
             Self::Reset { mode, rev } => repo.reset(*mode, rev).map_err(display),
             Self::RenameBranch { from, to } => repo.rename_branch(from, to).map_err(display),
             Self::DeleteBranch { name, force } => repo.delete_branch(name, *force).map_err(display),
+            Self::RestoreBranch { name, oid } => repo.restore_branch(name, oid).map_err(display),
             Self::SetUpstream { branch, upstream } => {
                 repo.set_upstream(branch, upstream).map_err(display)
             }
@@ -302,6 +368,9 @@ impl Op {
             Self::StashApply(reference) => repo.stash_apply(reference.as_deref()).map_err(display),
             Self::StashPop(reference) => repo.stash_pop(reference.as_deref()).map_err(display),
             Self::StashDrop(reference) => repo.stash_drop(reference).map_err(display),
+            Self::RestoreStash { oid, message } => {
+                repo.restore_stash(oid, message).map_err(display)
+            }
             Self::Continue => repo.continue_operation().map_err(display),
             Self::Abort => repo.abort_operation().map_err(display),
             Self::QuitOperation => repo.quit_operation().map_err(display),

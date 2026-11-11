@@ -1,4 +1,4 @@
-//! The settings popup: five options, changed in place and written straight
+//! The settings popup: six options, changed in place and written straight
 //! away.
 //!
 //! It is a small opaque panel rather than a full-screen modal — the list and the

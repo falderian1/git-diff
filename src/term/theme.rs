@@ -12,7 +12,9 @@
 //! Colours are picked by *meaning*, not by hue, and every Meaning resolves at
 //! all four depths, so a 16-colour terminal still gets a legible screen.
 
+use clap::ValueEnum;
 use ratatui::style::{Color, Modifier, Style};
+use serde::{Deserialize, Serialize};
 
 use crate::cli::ColorMode;
 use crate::syntax::Rgb;
@@ -58,6 +60,26 @@ fn best_available() -> ColorDepth {
         return ColorDepth::Ansi256;
     }
     ColorDepth::Ansi16
+}
+
+/// The two colour schemes. VS Code's Dark+ is the default because the diff
+/// tints were sampled from it; `Light` is for a light terminal, where the dark
+/// washes would be unreadable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Palette {
+    #[default]
+    Dark,
+    Light,
+}
+
+impl Palette {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dark => "dark",
+            Self::Light => "light",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -121,6 +143,150 @@ impl Theme {
     }
 
     pub fn new(depth: ColorDepth) -> Self {
+        Self::with_palette(depth, Palette::Dark)
+    }
+
+    /// The same theme in either scheme. `Light` is the dark one re-pointed at
+    /// the VS Code Light+ hues and light diff washes, so every style keeps its
+    /// meaning and only the colours move.
+    pub fn with_palette(depth: ColorDepth, palette: Palette) -> Self {
+        let mut theme = Self::build(depth);
+        if palette == Palette::Light {
+            theme.lighten();
+        }
+        theme
+    }
+
+    fn lighten(&mut self) {
+        let light = |tr: Color, ansi256: Color, ansi16: Color| match self.depth {
+            ColorDepth::Mono => Color::Reset,
+            ColorDepth::Ansi16 => ansi16,
+            ColorDepth::Ansi256 => ansi256,
+            ColorDepth::TrueColor => tr,
+        };
+        self.added = Style::default().fg(light(
+            Color::Rgb(0x1a, 0x7f, 0x37),
+            Color::Indexed(28),
+            Color::Green,
+        ));
+        self.modified = Style::default().fg(light(
+            Color::Rgb(0x9a, 0x67, 0x00),
+            Color::Indexed(94),
+            Color::Yellow,
+        ));
+        self.deleted = Style::default().fg(light(
+            Color::Rgb(0xcf, 0x22, 0x2e),
+            Color::Indexed(160),
+            Color::Red,
+        ));
+        self.renamed = Style::default().fg(light(
+            Color::Rgb(0x05, 0x50, 0xae),
+            Color::Indexed(25),
+            Color::Blue,
+        ));
+        self.untracked = Style::default().fg(light(
+            Color::Rgb(0x57, 0x60, 0x6a),
+            Color::Indexed(242),
+            Color::DarkGray,
+        ));
+        self.conflict = Style::default().fg(light(
+            Color::Rgb(0x82, 0x50, 0xdf),
+            Color::Indexed(98),
+            Color::Magenta,
+        ));
+        self.branch = Style::default()
+            .fg(light(
+                Color::Rgb(0x05, 0x50, 0xae),
+                Color::Indexed(25),
+                Color::Cyan,
+            ))
+            .add_modifier(Modifier::BOLD);
+        self.ahead = self.added;
+        self.behind = self.deleted;
+        self.bar_add = self.added;
+        self.bar_del = self.deleted;
+        if self.depth != ColorDepth::Mono {
+            self.dim = Style::default().fg(light(
+                Color::Rgb(0x6e, 0x77, 0x81),
+                Color::Indexed(245),
+                Color::DarkGray,
+            ));
+        }
+        self.selected = match self.depth {
+            ColorDepth::Mono => Style::default().add_modifier(Modifier::REVERSED),
+            ColorDepth::Ansi16 => Style::default()
+                .bg(Color::Gray)
+                .add_modifier(Modifier::BOLD),
+            ColorDepth::Ansi256 => Style::default()
+                .bg(Color::Indexed(195))
+                .add_modifier(Modifier::BOLD),
+            ColorDepth::TrueColor => Style::default()
+                .bg(Color::Rgb(0xdd, 0xf4, 0xff))
+                .add_modifier(Modifier::BOLD),
+        };
+        let tint = |tr: Color, ansi256: Color| match self.depth {
+            ColorDepth::Mono | ColorDepth::Ansi16 => Style::default(),
+            ColorDepth::Ansi256 => Style::default().bg(ansi256),
+            ColorDepth::TrueColor => Style::default().bg(tr),
+        };
+        let emphasis = |tr: Color, ansi256: Color| match self.depth {
+            ColorDepth::Mono | ColorDepth::Ansi16 => Style::default()
+                .add_modifier(Modifier::UNDERLINED)
+                .add_modifier(Modifier::BOLD),
+            ColorDepth::Ansi256 => Style::default().bg(ansi256),
+            ColorDepth::TrueColor => Style::default().bg(tr),
+        };
+        self.add_bg = tint(Color::Rgb(0xda, 0xfb, 0xe1), Color::Indexed(194));
+        self.del_bg = tint(Color::Rgb(0xff, 0xeb, 0xe9), Color::Indexed(224));
+        self.add_word = emphasis(Color::Rgb(0xac, 0xee, 0xbb), Color::Indexed(157));
+        self.del_word = emphasis(Color::Rgb(0xff, 0xce, 0xcb), Color::Indexed(210));
+        self.gutter = Style::default().fg(light(
+            Color::Rgb(0x6e, 0x77, 0x81),
+            Color::Indexed(245),
+            Color::Gray,
+        ));
+        self.cursor_bar = Style::default()
+            .fg(light(
+                Color::Rgb(0x09, 0x69, 0xda),
+                Color::Indexed(33),
+                Color::Blue,
+            ))
+            .add_modifier(Modifier::BOLD);
+        self.title = self.cursor_bar;
+        self.cursor = Style::default()
+            .fg(light(
+                Color::Rgb(0x1f, 0x23, 0x28),
+                Color::Indexed(234),
+                Color::Black,
+            ))
+            .add_modifier(Modifier::BOLD);
+        self.cursor_gutter = match self.depth {
+            ColorDepth::TrueColor => Style::default()
+                .fg(Color::Rgb(0xff, 0xff, 0xff))
+                .bg(Color::Rgb(0x09, 0x69, 0xda))
+                .add_modifier(Modifier::BOLD),
+            ColorDepth::Ansi256 => Style::default()
+                .fg(Color::Indexed(255))
+                .bg(Color::Indexed(33))
+                .add_modifier(Modifier::BOLD),
+            ColorDepth::Ansi16 | ColorDepth::Mono => {
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+            }
+        };
+        self.panel = match self.depth {
+            ColorDepth::Mono => Style::default(),
+            ColorDepth::Ansi16 => Style::default().bg(Color::White),
+            ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(254)),
+            ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0xf6, 0xf8, 0xfa)),
+        };
+        self.cursor_row = match self.depth {
+            ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0xf0, 0xf3, 0xf6)),
+            ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(253)),
+            ColorDepth::Ansi16 | ColorDepth::Mono => Style::default(),
+        };
+    }
+
+    fn build(depth: ColorDepth) -> Self {
         let pick = |tr: Color, ansi256: Color, ansi16: Color| match depth {
             ColorDepth::Mono => Color::Reset,
             ColorDepth::Ansi16 => ansi16,

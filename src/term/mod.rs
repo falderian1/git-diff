@@ -18,7 +18,8 @@ use std::io::{self, Write};
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use crossterm::execute;
 use crossterm::terminal::{
@@ -40,7 +41,7 @@ impl TerminalGuard {
         install_panic_hook();
         enable_raw_mode()?;
         let mut out = io::stdout();
-        execute!(out, EnterAlternateScreen, Hide)?;
+        execute!(out, EnterAlternateScreen, Hide, EnableMouseCapture)?;
         let enhanced = push_enhancement(&mut out);
         Ok(Self {
             active: true,
@@ -58,7 +59,7 @@ impl TerminalGuard {
         }
         let mut out = io::stdout();
         pop_enhancement(&mut out, self.enhanced);
-        execute!(out, LeaveAlternateScreen, Show)?;
+        execute!(out, DisableMouseCapture, LeaveAlternateScreen, Show)?;
         disable_raw_mode()?;
         self.active = false;
         Ok(())
@@ -71,7 +72,7 @@ impl TerminalGuard {
         }
         enable_raw_mode()?;
         let mut out = io::stdout();
-        execute!(out, EnterAlternateScreen, Hide)?;
+        execute!(out, EnterAlternateScreen, Hide, EnableMouseCapture)?;
         self.enhanced = push_enhancement(&mut out);
         self.active = true;
         Ok(())
@@ -95,7 +96,7 @@ fn restore() {
     let _ = execute!(out, PopKeyboardEnhancementFlags);
     let _ = disable_raw_mode();
     let mut out = io::stdout();
-    let _ = execute!(out, LeaveAlternateScreen, Show);
+    let _ = execute!(out, DisableMouseCapture, LeaveAlternateScreen, Show);
     let _ = out.flush();
 }
 

@@ -11,7 +11,14 @@
                       │   /         filter the list by path  (every word must match)             │
                       │   Esc       clear the filter                                             │
                       │   Space     stage or unstage                                             │
+                      │   S / X     stage / discard the whole section                            │
                       │   x         discard                                                      │
+                      │   u         undo the last discard                                        │
+                      │   y         copy the path                                                │
+                      │   R / D     rename / delete the file                                     │
+                      │   i         add the path to .gitignore                                   │
+                      │   H / W     hide from status (assume-unchanged / skip-worktree)          │
+                      │   F4        the files hidden from status                                 │
                       │   m         mark  (Shift+J/K extends)                                    │
                       │   Enter     open the diff, or the resolver on a conflict                 │
                       │   e         open the file in $EDITOR                                     │
@@ -28,12 +35,5 @@
                       │   F3        job log                                                      │
                       │   q         quit (waits for a running write)                             │
                       │   Ctrl+C    quit now                                                     │
-                      │   Esc       back one level                                               │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
-                      │                                                                          │
-                      │   ?  or  esc  closes                                                     │
+                      │   j/k scroll  ·  1/2  ·  ? or esc closes                                 │
                       └──────────────────────────────────────────────────────────────────────────┘

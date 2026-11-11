@@ -17,9 +17,6 @@ use crate::diff::view::{Row, Side};
 use crate::syntax::{Segment, Source};
 use crate::term::theme::Theme;
 
-/// Lines moved by `Ctrl+U` / `Ctrl+D`.
-pub const HALF_PAGE: usize = 10;
-
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == crate::app::Focus::Diff;
     draw_patch(
@@ -125,6 +122,11 @@ fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, f
     }
 
     let mut right = String::new();
+    // Sideways scrolling is invisible without a number: say which column the
+    // left edge is on, only when it is not the first.
+    if diff.pan > 0 {
+        right.push_str(&format!("col {} ", diff.pan));
+    }
     if diff.added > 0 {
         right.push_str(&format!("+{} ", diff.added));
     }
@@ -199,7 +201,7 @@ fn gutter_used(numbers: usize, marker: bool) -> usize {
     numbers + 3 + usize::from(marker)
 }
 
-fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
+fn render_rows(diff: &mut DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
     let split = diff.model.layout.two_columns();
     // A one-column ruler on the right edge, like the diff marks down the side
     // of VS Code's overview ruler.
@@ -218,6 +220,18 @@ fn render_rows(diff: &DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>
         (panes_width, panes_width)
     };
     let numbers = diff.gutter_width();
+
+    // How many text columns a line has once its gutter is taken out. The
+    // narrowest of the panes is what clamps the sideways scroll, so a split
+    // view cannot pan one side past its own edge.
+    let text_columns = if split && single.is_none() {
+        right_width
+    } else {
+        panes_width
+    }
+    .saturating_sub(gutter_used(numbers, true) as u16);
+    diff.text_room = text_columns as usize;
+    diff.clamp_pan();
 
     // The margin column is always there: it holds the cursor bar (and the `v`
     // markers). Older note kept for context: a permanent column would cost
@@ -384,13 +398,18 @@ fn pane(
     let segments = diff.styles.line(source, side.source.0, side.source.1);
     let used = gutter_used(numbers, true);
     let room = (width as usize).saturating_sub(used);
+    // Each side stops panning where its own text ends: a short line in a split
+    // view must not slide out of its column just because the other side is
+    // long — that would look like the line vanished.
+    let line_width = crate::diff::view::display_width(&side.text);
+    let pan = diff.pan.min(line_width.saturating_sub(room));
     let text = text_spans(
         &side.text,
         &segments,
         &side.emphasis,
         base,
         theme,
-        diff.pan,
+        pan,
         room,
     );
     let text_width: usize = text

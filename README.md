@@ -17,17 +17,25 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
   A new file opens as a single full-width column, as it does in the editor
   (there is nothing to diff against), and the pane follows the file-list cursor
   without stealing the keys.
-- **History** — paged log with a lane graph, ref pills, dates, `+x −y`, a commit
-  inspector whose file patches open in that same diff pane, and
+- **History** — paged log with a lane graph, ref pills, dates, `+x −y`, filters
+  by author, message, path and code (`git log -S`), a commit inspector whose
+  file patches open in that same diff pane, and
   checkout/branch/tag/cherry-pick/revert/reset.
 - **Branches, remotes, tags, stash** — tracking state, checkout with a dirty-tree
   check, rename/delete/set-upstream, merge/rebase with conflict handoff, fetch,
   push (`--force-with-lease`), pull with progress in the footer and a terminal
   hand-off when git needs to ask for credentials, plus stash push/apply/pop/drop
-  and a two-pane peek.
+  and a two-pane peek. Both lists filter by name (`/`), and both deletes undo
+  with one key (`u`): the branch's name goes back on its commit, the dropped
+  stash back on the stack with its message.
+- **The bits that are chores** — copy a path, append it to `.gitignore`, hide it
+  from `status` (assume-unchanged / skip-worktree) with `F4` to bring it back,
+  rename or delete it, blame it, stage or discard a whole section from the
+  cursor, and undo the last discard.
 - **Merge** — three columns (ours · base · theirs) with every conflict block,
-  base text rebuilt from the index stages, block choices, save/save-and-stage,
-  continue and a double-press abort.
+  base text rebuilt from the index stages, block choices, `$EDITOR` for finer
+  merges, save/save-and-stage, continue and a yes/no abort. Under a hundred
+  columns the base folds away and the two sides take the screen.
 
 `?` (or `F2`) shows the keys for wherever you are, `F1` the settings. The repository is watched, so
 a save in your editor shows up here; `--frame` renders one screen headlessly,
@@ -63,11 +71,33 @@ first/last (`G` too) · `Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page ·
 `/` filter the list by path · `Esc` clear the filter ·
 `Enter`/`l` open the file (a directory folds or unfolds; an unmerged file
 opens the resolver) ·
-`Space` stage or unstage · `x` discard
+`Space` stage or unstage · `S`/`X` stage/discard the whole section · `x` discard
+(a single file asks `y`/`n`, and `u` puts it back) · `y` copy the path · `R`/`D` rename or delete the file ·
+`i` write its path into `.gitignore` · `H`/`W` hide it from `status`
+(assume-unchanged / skip-worktree), `F4` lists what is hidden so it can be
+brought back, and `B` blames the file
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
 `Ctrl+Z` undo the last commit · `e` open the file in `$EDITOR` · `F3` job log ·
 `Ctrl+K` cancel queued writes · `F1` settings · `?` (or `F2`) the keys for
 wherever you are.
+
+The mouse works the way it does in the editor: the wheel scrolls the list or the
+patch under the pointer, a click picks the row it landed on, and a click on the
+row that is already picked opens it. A sideways wheel — or `Shift` with the
+wheel — scrolls the patch left and right.
+
+Long lines do not have to be guessed at: in the patch `>`/`<` scroll sideways
+eight columns (`l`/`→` too), `Shift+H`/`Shift+L` go half a screen, `0` returns to
+the first column, and the header shows `col N` whenever the left edge is not column zero.
+Scrolling stops where the widest line ends, and in the split view each side stops
+at its own end, so a short line never slides out of its column because the other
+side is long. The same keys work in the commit inspector and the stash peek.
+
+`Shift` is the "one size up" of a pane: `Shift+J`/`Shift+K` move half a page down
+and up (`Ctrl+D`/`Ctrl+U` still work), `Shift+H`/`Shift+L` half a screen sideways,
+and `j`/`k` stay line by line. The half-page pair works in every list that
+scrolls — history, branches, stash, the inspector and the peek — except the
+worktree list, where `Shift+J`/`Shift+K` have always extended the marks.
 
 `/` narrows the file list: every whitespace-separated word has to appear in the
 path (or in a rename's old path), case-insensitively, so `/src diff` leaves
@@ -102,8 +132,9 @@ redraw while a value is cycled: switching `diff pane` shows the patch relaid out
 before you close anything. `space` (or `←`/`→`) changes the value under the
 cursor, and every change is
 applied and written immediately — file list
-(flat/tree), diff pane (split/inline), colour (auto/always/never), syntax
-colours and file watching. Nothing needs a config file edited by hand; the file
+(flat/tree), diff pane (split/inline), colour (auto/always/never), palette
+(dark/light), syntax colours and file watching. `palette` switches the diff
+washes to the Light+ hues for a light terminal. Nothing needs a config file edited by hand; the file
 exists so the choice survives a restart:
 
 ```
@@ -116,6 +147,7 @@ diff_layout = "split"
 color = "auto"
 syntax = true
 watch = true
+palette = "dark"
 ```
 
 `--config PATH` uses another file, `--no-config` ignores the file and writes
@@ -128,7 +160,8 @@ Keys, history: `j`/`k` move (the next page loads before you reach the bottom) ·
 `z` zoom the inspector ·
 `Tab` move between the commit list and the inspector · `Tab`/`Shift+Tab` ·
 `a` filter by author ·
-`/` filter by message · `p` filter by path · `Esc` clear the filters, then
+`/` filter by message · `p` filter by path · `s` search code (the pickaxe,
+`git log -S`) · `Esc` clear the filters, then
 leave the place · `b` new branch here · `t` new tag here · `c` cherry-pick ·
 `v` revert · `x` reset (soft/mixed/hard) · `o` check out this commit (detached)
 · `y` copy the sha (OSC 52, so it lands in your real clipboard) · `w` open the
@@ -150,9 +183,12 @@ Keys, branches: `Tab`/`Shift+Tab` cycle local → remotes → tags · `j`/`k` mo
 `Enter` check out (a remote branch asks for a local name and creates the
 tracking branch) · `n` new — a branch on HEAD, a remote (name, then url), or a
 tag at the selected ref · `R` rename · `d` delete (typed; a branch ahead of its
-upstream is force-deleted) · `u` set or clear the upstream · `m` merge into the
-current branch · `b` rebase the current branch onto it · `U` change a remote's
-url · `f` fetch · `p` push the current branch · `P` force-push with
+upstream is force-deleted) · `u` undo the last delete — the name goes back on
+the commit it pointed at, no confirmation · `U` set or clear the upstream (a
+remote's url in the remotes section) · `m` merge into the current branch · `b`
+rebase the current branch onto it · `/` filter the list by name (`Enter` keeps
+it, `Esc` clears it), every list remembers nothing between visits ·
+`f` fetch · `p` push the current branch · `P` force-push with
 `--force-with-lease` (typed) · `l` pull · `r` reload. The checked-out branch
 sits at the top, and deleting it is refused with a sentence instead of git's
 error.
@@ -161,15 +197,19 @@ Keys, stash: `j`/`k` move · `Enter` peek (two panes: the stash's files, and the
 selected file's patch in the same diff view) · `s` new stash — a scope menu
 appears: `s` staged only, `t` tracked, `u` untracked too, `Enter` stashes · `a`
 apply · `p` pop · `d` drop (typed — the only stash action that loses data) ·
-`r` reload. Inside the peek: `j`/`k` file · `|` layout · `Esc` back to the list.
+`u` undo the last drop (`git stash store` puts the commit back at the top,
+with its message) · `/` filter the list by message · `r` reload. Inside the
+peek: `j`/`k` file · `|` layout · `Esc` back to the list.
 
-Keys, merge: the three columns are ours (`HEAD`), base and theirs, with three
-lines of shared context above each conflict block — the block under the cursor
+Keys, merge: the three columns are ours (`HEAD`), base and theirs — under a
+hundred columns the base folds away and the two sides share the screen — with
+three lines of shared context above each conflict block — the block under the cursor
 is painted, the rest stay dim. `j`/`k`/`g`/`G` move between blocks · `o` ours ·
 `t` theirs · `b` both (ours then theirs) · `x` neither · `r` base · `u` undo the
 decision · `s` save to the file · `m` save and `git add` it (that is what marks
-it resolved) · `n` next conflicted file · `c` continue the merge/rebase ·
-`a` abort (press `a` again — the resolution work goes).
+it resolved) · `e` open the file in `$EDITOR` for a merge finer than whole
+sides · `n` next conflicted file · `c` continue the merge/rebase ·
+`a` abort (asks yes/no — the resolution work goes).
 
 git writes two-way markers, which carry no common ancestor, so the base column
 would be empty for an ordinary merge. The base text is rebuilt from the index
@@ -186,18 +226,20 @@ terminal so git can ask for a password or a host key. One sync at a time, becaus
 two would fight over the same refs.
 
 Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page ·
-`Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page · `gg`/`ge` start/end (`G` too)
+`Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page · `Shift+J`/`Shift+K` half a
+page · `gg`/`ge` start/end (`G` too)
 · `Ctrl+j`/`Ctrl+k` (or `Ctrl+l`/`Ctrl+h`) next/previous change block, landed at the top of the pane with two lines of context above it; `]h`/`[h` and `n`/`p` do the same
 · `Tab` moves the keys back to the list · `z` zoom the patch ·
 `n` next match or next hunk · `p` previous hunk · `|` cycle
-split ⇄ inline · `+`/`-` pan sideways · `/` search · `r` reload ·
+split ⇄ inline · `>`/`<` eight columns sideways, `Shift+H`/`Shift+L` half a screen, `0` back to
+the first column · `/` search · `r` reload ·
 `Space` stage or unstage the hunk under the cursor · `v` start a line selection
 (`Space` stages it, `d` discards it) · `Esc`/`h` back to the list.
 
-Discarding a tracked change asks for the same key twice; deleting an untracked
-file asks you to type its name, because that content exists nowhere else. A batch
-of untracked files asks for the word `discard` — one file's name is not proof
-that you mean the batch.
+Discarding a single file asks a yes or no question — `y` confirms, `n` or `Esc`
+backs out — and the prompt names the file, warning when it is untracked and so
+not recoverable. A batch of untracked files still asks for the word `discard`:
+one answer is not proof that you mean the whole batch.
 
 Resetting is the one action that can throw work away, so it asks twice: once for
 the mode, once for the mode's key — and `--hard` makes you type the sha, because

@@ -72,6 +72,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_jobs(frame, app, area);
             return;
         }
+        Some(Overlay::Hidden { selected }) => {
+            draw_hidden(frame, app, area, *selected);
+            return;
+        }
+        Some(Overlay::Blame { offset }) => {
+            draw_blame(frame, app, area, *offset);
+            return;
+        }
         Some(Overlay::Help { offset }) => {
             help::draw(frame, app, area, *offset);
             return;
@@ -91,6 +99,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Some(Overlay::Confirm(_)) | Some(Overlay::Settings { .. }) | None => {}
     }
 
+    app.hit_list = None;
+    app.hit_rows.clear();
+    app.hit_diff = None;
     let chunks = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(1),
@@ -105,6 +116,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Place::Changes if app.zoomed && app.diff.is_some() => {
             // Zoomed: the patch takes the whole body and the list folds away.
             // Only `z` does this — the layout never moves on its own.
+            app.hit_diff = Some(body);
             diff::draw(frame, app, body);
         }
         Place::Changes if app.zoomed => {
@@ -142,6 +154,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     app.theme.dim
                 });
             frame.render_widget(divider, panes[1]);
+            app.hit_diff = Some(panes[2]);
             diff::draw(frame, app, panes[2]);
         }
         Place::History => history::draw(frame, app, body),
@@ -268,6 +281,81 @@ fn draw_scope(frame: &mut Frame, app: &App, area: Rect) {
             theme.dim,
         )),
     ];
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// `git blame`, one row per file line: who wrote it, and when.
+fn draw_blame(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
+    let theme = &app.theme;
+    let mut lines = vec![Line::from(vec![
+        Span::styled(" blame ", theme.title),
+        Span::styled(app.blame_path.clone(), Style::default()),
+        Span::styled("  ·  j/k scroll · esc closes", theme.dim),
+    ])];
+    let body = area.height.saturating_sub(1) as usize;
+    let entries = app.blame.as_deref().unwrap_or(&[]);
+    let offset = offset.min(entries.len().saturating_sub(body));
+    for entry in entries.iter().skip(offset).take(body) {
+        let width = area.width as usize;
+        // The commit column is fixed so the code starts where the eye expects
+        // it; whatever does not fit is cut, because the line below it is the
+        // one that matters.
+        let stamp = format!(
+            "{:>5} {:.7} {:<16.16} ",
+            entry.line, entry.oid, entry.author
+        );
+        let room = width.saturating_sub(stamp.len() + 1);
+        let text: String = entry.text.chars().take(room).collect();
+        lines.push(Line::from(vec![
+            Span::styled(stamp, theme.dim),
+            Span::styled(text, Style::default()),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+/// The files git has been told to ignore, and the key that brings one back.
+fn draw_hidden(frame: &mut Frame, app: &App, area: Rect, selected: usize) {
+    let theme = &app.theme;
+    let mut lines = vec![
+        Line::from(Span::styled(
+            "Hidden from status — space shows again  esc closes",
+            theme.dim,
+        )),
+        Line::from(""),
+    ];
+    let Some(list) = &app.hidden else {
+        lines.push(Line::from(Span::styled("  Nothing is hidden.", theme.dim)));
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    };
+    if list.entries.is_empty() {
+        lines.push(Line::from(Span::styled("  Nothing is hidden.", theme.dim)));
+    }
+    for (index, entry) in list.entries.iter().enumerate() {
+        let cursor = if index == selected.min(list.entries.len() - 1) {
+            "▌"
+        } else {
+            " "
+        };
+        let (flag, style) = if entry.skip {
+            ("S", theme.renamed)
+        } else {
+            ("h", theme.modified)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(format!("{cursor}{flag} "), style),
+            Span::styled(entry.path.clone(), Style::default()),
+            Span::styled(
+                if entry.skip {
+                    "  skip-worktree"
+                } else {
+                    "  assume-unchanged"
+                },
+                theme.dim,
+            ),
+        ]));
+    }
     frame.render_widget(Paragraph::new(lines), area);
 }
 
@@ -518,7 +606,7 @@ fn footer_line(app: &App) -> Line<'static> {
     // the message describing the job that is about to run.
     if let Some(Some(prompt)) = app.overlay.as_ref().map(|overlay| match overlay {
         Overlay::Confirm(confirm) => Some(match confirm {
-            Confirm::Again { hint, .. } => hint.clone(),
+            Confirm::YesNo { hint, .. } => hint.clone(),
             Confirm::Typed {
                 pending,
                 expected,

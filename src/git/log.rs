@@ -48,6 +48,9 @@ pub struct LogFilter {
     pub grep: Option<String>,
     /// A path: only commits touching it are listed.
     pub path: Option<String>,
+    /// `-S<text>`: only commits whose diff changes the number of occurrences of
+    /// the text — the pickaxe, which finds code by what it added or removed.
+    pub pickaxe: Option<String>,
 }
 
 impl LogFilter {
@@ -226,6 +229,9 @@ impl Repo {
         if let Some(grep) = filter.grep.as_deref().filter(|value| !value.is_empty()) {
             filters.push(format!("--grep={grep}"));
         }
+        if let Some(text) = filter.pickaxe.as_deref().filter(|value| !value.is_empty()) {
+            filters.push(format!("-S{text}"));
+        }
         if let Some(path) = filter.path.as_deref().filter(|value| !value.is_empty()) {
             filters.push("--".to_owned());
             filters.push(path.to_owned());
@@ -244,6 +250,25 @@ impl Repo {
     /// `oid` comes from a [`Commit`] and is placed after `--end-of-options`, so
     /// even a revision string starting with `-` is treated as a revision, never
     /// as an option.
+    /// `git blame --line-porcelain`: who last touched each line of a file.
+    ///
+    /// `--line-porcelain` repeats the full metadata for every line, which is
+    /// wasteful to read but trivial to parse — no state has to survive from one
+    /// hunk to the next, so a line can never be attributed to the wrong commit.
+    pub fn blame(&self, path: &str) -> Result<Vec<BlameLine>, RepoError> {
+        let args = [
+            "-c",
+            "core.quotePath=false",
+            "blame",
+            "--line-porcelain",
+            "--end-of-options",
+            "--",
+            path,
+        ];
+        let output = self.git().run_ok(&args)?;
+        Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
+    }
+
     pub fn commit_detail(&self, oid: &str) -> Result<Detail, RepoError> {
         let args = [
             "-c",
@@ -262,6 +287,55 @@ impl Repo {
         let output = self.git().run_ok(&args)?;
         parse_detail(&output.stdout).map_err(|err| failure(err, &args))
     }
+}
+
+/// One line of `git blame --line-porcelain`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlameLine {
+    pub oid: String,
+    pub author: String,
+    pub summary: String,
+    /// 1-based line number in the blamed file.
+    pub line: usize,
+    pub text: String,
+}
+
+fn parse_blame(text: &str) -> Vec<BlameLine> {
+    let mut lines: Vec<BlameLine> = Vec::new();
+    let mut oid = String::new();
+    let mut author = String::new();
+    let mut summary = String::new();
+    for raw in text.lines() {
+        if let Some(content) = raw.strip_prefix('\t') {
+            if !oid.is_empty() {
+                lines.push(BlameLine {
+                    oid: oid.clone(),
+                    author: author.clone(),
+                    summary: summary.clone(),
+                    line: lines.len() + 1,
+                    text: content.to_owned(),
+                });
+            }
+            continue;
+        }
+        if let Some(rest) = raw.strip_prefix("author ") {
+            author = rest.to_owned();
+        } else if let Some(rest) = raw.strip_prefix("summary ") {
+            summary = rest.to_owned();
+        } else {
+            let mut fields = raw.split_whitespace();
+            if let Some(first) = fields.next()
+                && first.len() == 40
+                && first.chars().all(|c| c.is_ascii_hexdigit())
+                && fields.next().is_some()
+            {
+                oid = first.to_owned();
+                author.clear();
+                summary.clear();
+            }
+        }
+    }
+    lines
 }
 
 /// Report a parse failure through [`RepoError`].

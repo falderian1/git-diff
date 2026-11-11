@@ -18,6 +18,8 @@
 use std::ops::Range;
 use std::sync::Arc;
 
+use unicode_width::UnicodeWidthChar;
+
 use crate::diff::unified::{FilePatch, Line, LineKind};
 use crate::diff::word;
 
@@ -135,6 +137,9 @@ pub struct Model {
     /// Set when a split model ends up with content on only one side, so the
     /// renderer can give that side the full width.
     pub single: Option<Pane>,
+    /// Widest line in display columns, so sideways scrolling stops where the
+    /// text does instead of drifting into an empty field.
+    pub width: usize,
 }
 
 impl Model {
@@ -194,6 +199,37 @@ impl Model {
 
 /// Build the rows for one view of a patch.
 pub fn build(patch: &FilePatch, layout: Layout) -> Model {
+    let mut model = build_rows(patch, layout);
+    model.width = model
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Line { left, right } => Some([left, right]),
+            Row::Note(_) => None,
+        })
+        .flatten()
+        .flatten()
+        .map(|side| display_width(&side.text))
+        .max()
+        .unwrap_or(0);
+    model
+}
+
+/// Columns a line needs on screen: wide characters count twice and a tab is
+/// the four spaces the renderer draws for it.
+pub fn display_width(text: &str) -> usize {
+    text.chars()
+        .map(|ch| {
+            if ch == '\t' {
+                4
+            } else {
+                ch.width().unwrap_or(0)
+            }
+        })
+        .sum()
+}
+
+fn build_rows(patch: &FilePatch, layout: Layout) -> Model {
     let mut model = Model {
         layout,
         ..Model::default()
@@ -454,6 +490,18 @@ deleted file mode 100644
 -first
 -second
 ";
+
+    #[test]
+    fn the_widest_line_sets_where_sideways_scrolling_stops() {
+        // A tab is the four columns the renderer draws and a wide character
+        // counts twice, so the model measures in display columns, not bytes.
+        let patch = one(
+            "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,2 +1,2 @@\n-\twide 漢\n+short\n context\n",
+        );
+        let model = build(&patch, Layout::Inline);
+        // A tab, `wide`, a space and one wide character: 4 + 4 + 1 + 2.
+        assert_eq!(model.width, 11);
+    }
 
     fn one(source: &str) -> FilePatch {
         unified::parse(source)

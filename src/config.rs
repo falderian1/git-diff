@@ -1,6 +1,6 @@
 //! Settings that survive a restart.
 //!
-//! There are five of them and they are all on one screen (` , `), because a
+//! There are six of them and they are all on one screen (` , `), because a
 //! terminal app that needs a config file edited by hand to change a colour is a
 //! bad terminal app. The file is:
 //!
@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cli::{Cli, ColorMode, Layout};
 use crate::diff::view::Layout as DiffLayout;
+use crate::term::theme::Palette;
 
 /// The whole settings surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,6 +33,8 @@ pub struct Config {
     pub diff_layout: DiffLayout,
     /// Auto (honour `NO_COLOR`), always, or never.
     pub color: ColorMode,
+    /// Dark or light: the diff washes invert with it.
+    pub palette: Palette,
     /// Syntax colouring; needs a build with the `syntax` feature.
     pub syntax: bool,
     /// Refresh by itself when the worktree changes.
@@ -44,6 +47,7 @@ impl Default for Config {
             layout: Layout::Flat,
             diff_layout: DiffLayout::Split,
             color: ColorMode::Auto,
+            palette: Palette::Dark,
             syntax: true,
             watch: true,
         }
@@ -72,15 +76,17 @@ pub enum Setting {
     Layout,
     DiffLayout,
     Color,
+    Palette,
     Syntax,
     Watch,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 5] = [
+    pub const ALL: [Setting; 6] = [
         Setting::Layout,
         Setting::DiffLayout,
         Setting::Color,
+        Setting::Palette,
         Setting::Syntax,
         Setting::Watch,
     ];
@@ -90,17 +96,19 @@ impl Setting {
             Setting::Layout => "file list",
             Setting::DiffLayout => "diff pane",
             Setting::Color => "colour",
+            Setting::Palette => "palette",
             Setting::Syntax => "syntax colours",
             Setting::Watch => "watch files",
         }
     }
 
-    /// One word, for a bar that has to fit five settings on a line.
+    /// One word, for a bar that has to fit six settings on a line.
     pub fn short(self) -> &'static str {
         match self {
             Setting::Layout => "list",
             Setting::DiffLayout => "diff",
             Setting::Color => "colour",
+            Setting::Palette => "palette",
             Setting::Syntax => "syntax",
             Setting::Watch => "watch",
         }
@@ -111,6 +119,7 @@ impl Setting {
             Setting::Layout => "one flat list, or folders that fold",
             Setting::DiffLayout => "side by side, or inline",
             Setting::Color => "auto follows NO_COLOR and TERM",
+            Setting::Palette => "dark, or light for a light terminal",
             Setting::Syntax => "highlight code, lazily parsed",
             Setting::Watch => "refresh when files change",
         }
@@ -131,6 +140,7 @@ impl Setting {
                 ColorMode::Always => "always",
                 ColorMode::Never => "never",
             },
+            Setting::Palette => config.palette.name(),
             Setting::Syntax | Setting::Watch => {
                 let on = match self {
                     Setting::Syntax => config.syntax,
@@ -156,6 +166,12 @@ impl Setting {
                     ColorMode::Auto => ColorMode::Always,
                     ColorMode::Always => ColorMode::Never,
                     ColorMode::Never => ColorMode::Auto,
+                }
+            }
+            Setting::Palette => {
+                config.palette = match config.palette {
+                    Palette::Dark => Palette::Light,
+                    Palette::Light => Palette::Dark,
                 }
             }
             Setting::Syntax => config.syntax = !config.syntax,

@@ -310,6 +310,14 @@ fn log_filters_by_grep_author_and_path() {
     );
     assert_eq!(
         subjects(&LogFilter {
+            pickaxe: Some("more".to_owned()),
+            ..LogFilter::new()
+        }),
+        ["touch alpha again"],
+        "the pickaxe finds the commit that changed the count of `more`"
+    );
+    assert_eq!(
+        subjects(&LogFilter {
             author: Some("Alice".to_owned()),
             path: Some("alpha.txt".to_owned()),
             ..LogFilter::new()
@@ -333,11 +341,32 @@ fn log_filters_by_grep_author_and_path() {
             author: Some(String::new()),
             grep: Some(String::new()),
             path: None,
+            pickaxe: Some(String::new()),
         })
         .len(),
         3,
         "empty filter values must be treated as unset"
     );
+}
+
+#[test]
+fn blame_names_the_commit_behind_every_line() {
+    let fixture = Fixture::new();
+    fixture.write("a.txt", "one\ntwo\n");
+    let first = fixture.commit("initial");
+    fixture.write("a.txt", "one\nchanged\n");
+    let second = fixture.commit_as("Second Author", "second");
+
+    let lines = fixture.repo().blame("a.txt").expect("blame should work");
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0].line, 1);
+    assert_eq!(lines[0].oid, first);
+    assert_eq!(lines[0].text, "one");
+    assert_eq!(lines[1].line, 2);
+    assert_eq!(lines[1].oid, second);
+    assert_eq!(lines[1].author, "Second Author");
+    assert_eq!(lines[1].summary, "second");
+    assert_eq!(lines[1].text, "changed");
 }
 
 #[test]

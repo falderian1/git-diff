@@ -454,6 +454,23 @@ impl Repo {
         Ok(format!("deleted branch {name}"))
     }
 
+    /// Put a deleted branch's name back on the commit it pointed at.
+    ///
+    /// `git branch -d` removes a pointer, not commits, so naming the commit
+    /// again is the whole restore — and the caller still holds the oid it read
+    /// before the delete.
+    pub fn restore_branch(&self, name: &str, oid: &str) -> Result<String, RepoError> {
+        check_name("branch name", name)?;
+        if self.branch_exists(name)? {
+            return Err(refused(
+                &["branch", name, oid],
+                format!("there is already a branch named {name:?}"),
+            ));
+        }
+        self.git().run_ok(&["branch", "--", name, oid])?;
+        Ok(format!("restored the branch {name}"))
+    }
+
     /// Make `branch` track `upstream` (e.g. `origin/main`).
     pub fn set_upstream(&self, branch: &str, upstream: &str) -> Result<String, RepoError> {
         check_name("branch name", branch)?;

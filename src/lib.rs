@@ -112,6 +112,9 @@ fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
                 app.handle_key(key);
                 dirty = true;
             }
+            Some(term::input::Input::Mouse(mouse)) => {
+                dirty = app.handle_mouse(mouse);
+            }
             Some(term::input::Input::Resize(_, _)) => {
                 terminal.clear()?;
                 dirty = true;

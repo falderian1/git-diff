@@ -17,6 +17,8 @@ pub enum FilterKind {
     Message,
     Author,
     Path,
+    /// The pickaxe: find commits by the code they added or removed.
+    Pickaxe,
 }
 
 impl FilterKind {
@@ -25,6 +27,7 @@ impl FilterKind {
             Self::Message => "filter message",
             Self::Author => "filter author",
             Self::Path => "filter path",
+            Self::Pickaxe => "search code",
         }
     }
 
@@ -33,6 +36,7 @@ impl FilterKind {
             Self::Message => " commit subjects containing this text",
             Self::Author => " author name or email",
             Self::Path => " commits touching this path",
+            Self::Pickaxe => " text added or removed by the commit (-S)",
         }
     }
 }
@@ -206,6 +210,20 @@ impl History {
         self.ensure_visible(height);
     }
 
+    /// A whole page of rows, the way `Ctrl+F` moves in a pager: the window
+    /// steps too, so the screen visibly changes instead of the cursor walking
+    /// silently inside a tall viewport.
+    pub fn page_selection(&mut self, pages: isize, height: usize) {
+        if self.is_empty() || height == 0 {
+            return;
+        }
+        let step = ((height - 1).max(1) as isize) * pages;
+        self.move_selection(step, height);
+        let max_offset = self.commits.len().saturating_sub(height) as isize;
+        self.offset = (self.offset as isize + step).clamp(0, max_offset.max(0)) as usize;
+        self.offset = self.offset.min(self.selected);
+    }
+
     pub fn select_edge(&mut self, end: bool, height: usize) {
         if self.commits.is_empty() {
             return;
@@ -220,6 +238,7 @@ impl History {
             FilterKind::Message => &mut self.filter.grep,
             FilterKind::Author => &mut self.filter.author,
             FilterKind::Path => &mut self.filter.path,
+            FilterKind::Pickaxe => &mut self.filter.pickaxe,
         };
         *slot = if value.is_empty() {
             None

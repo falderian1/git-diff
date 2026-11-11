@@ -51,6 +51,12 @@ fn draw_header(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme,
     // The section tabs are visible above; spending 14 columns saying "tab
     // switches" would push the verbs off a 120-column footer.
     spans.push(Span::styled("", theme.dim));
+    if branches.filtering_list() {
+        spans.push(Span::styled(
+            format!("  /{}", branches.filter),
+            theme.modified,
+        ));
+    }
 
     if let Some(sync) = &app.sync {
         spans.push(Span::styled(
@@ -61,10 +67,14 @@ fn draw_header(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme,
     } else {
         let hint = match branches.section {
             Section::Local => {
-                "  enter checkout  n new  R rename  d delete  u upstream  m/b merge·rebase  f/p/l sync  ?"
+                "  / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  m/b merge  ?"
             }
-            Section::Remotes => "  f fetch  P prune  n add  R rename  U url  d remove  p push  ?",
-            Section::Tags => "  n new tag  d delete  p push tag  enter shows the commit  ?",
+            Section::Remotes => {
+                "  / filter  f fetch  P prune  n add  R rename  U url  d remove  p push  ?"
+            }
+            Section::Tags => {
+                "  / filter  n new tag  d delete  p push tag  enter shows the commit  ?"
+            }
         };
         spans.push(Span::styled(hint, theme.dim));
     }
@@ -107,12 +117,16 @@ fn draw_body(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme, a
 fn row_line(
     app: &App,
     branches: &Branches,
-    index: usize,
+    view: usize,
     selected: bool,
     width: u16,
 ) -> Line<'static> {
     let theme = &app.theme;
     let width = width.saturating_sub(2) as usize;
+    // Rows are the filtered list; the cursor counts rows, the data does not.
+    let Some(index) = branches.raw_index(view) else {
+        return Line::default();
+    };
     match branches.section {
         Section::Local => {
             let branch = &branches.refs.branches[index];

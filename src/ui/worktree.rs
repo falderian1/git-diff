@@ -59,6 +59,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         .take(height)
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(visible), area);
+    // A click lands on a line, not a row: the section gaps belong to the row
+    // above them, and the mapping is recorded with the frame that made it.
+    app.hit_list = Some(area);
+    app.hit_rows = row_lines
+        .iter()
+        .enumerate()
+        .skip(offset)
+        .take(height)
+        .map(|(row, line)| ((line.saturating_sub(start)) as u16, row))
+        .collect();
 }
 
 /// A row the way every list in the app draws one: a margin column that holds

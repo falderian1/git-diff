@@ -210,6 +210,19 @@ impl Repo {
         Ok(report(&output))
     }
 
+    /// Push a dropped stash commit back onto the stack.
+    ///
+    /// `stash drop` deletes the entry only: the stash commit survives in
+    /// `refs/stash`'s log until a gc. `git stash store` adds an entry that
+    /// points at it again — at the top, because the stack is a reflog and the
+    /// old position is not worth reconstructing.
+    pub fn restore_stash(&self, oid: &str, message: &str) -> Result<String, RepoError> {
+        // `stash store` overwrites the message, so the caller passes the one
+        // the entry had — a restore that renames the stash is not a restore.
+        self.git().run_ok(&["stash", "store", "-m", message, oid])?;
+        Ok(format!("restored the stash ({})", &oid[..oid.len().min(7)]))
+    }
+
     /// The stash's raw patch text, for `crate::diff::unified::parse`.
     ///
     /// `git stash show -p` is used rather than `git diff stash@{0}^ stash@{0}`:

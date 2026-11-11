@@ -39,6 +39,10 @@ pub struct Stash {
     pub peek: Option<Peek>,
     /// Scope for a new stash, remembered between pushes.
     pub scope: Scope,
+    /// Case-insensitive substring of the message, typed after `/`.
+    pub filter: String,
+    /// Indices into `entries` that survive the filter, in order.
+    visible: Vec<usize>,
 }
 
 impl Default for Stash {
@@ -56,15 +60,58 @@ impl Stash {
             error: None,
             peek: None,
             scope: Scope::Tracked,
+            filter: String::new(),
+            visible: Vec::new(),
         }
     }
 
+    /// Rebuild the row list from the filter. The only writer of `visible`.
+    pub fn refilter(&mut self) {
+        let needle = self.filter.trim().to_lowercase();
+        self.visible = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                needle.is_empty() || entry.subject.to_lowercase().contains(&needle)
+            })
+            .map(|(index, _)| index)
+            .collect();
+        self.clamp();
+    }
+
+    /// Replace the filter, keeping the cursor on the same stash when it survives.
+    pub fn set_filter(&mut self, text: String) {
+        let previous = self.selected_entry().map(|entry| entry.reference.clone());
+        self.filter = text;
+        self.refilter();
+        if let Some(reference) = previous
+            && let Some(view) = self
+                .visible
+                .iter()
+                .position(|index| self.entries[*index].reference == reference)
+        {
+            self.selected = view;
+        }
+        self.clamp();
+    }
+
+    /// Whether the list is narrowed right now.
+    pub fn filtering_list(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Underlying index of a row, for the renderer: rows are the filtered list.
+    pub fn raw_index(&self, view: usize) -> Option<usize> {
+        self.visible.get(view).copied()
+    }
+
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.visible.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
+        self.visible.is_empty()
     }
 
     /// Re-read the stack, keeping the cursor on the same `stash@{n}` reference
@@ -75,16 +122,17 @@ impl Stash {
             Ok(entries) => {
                 self.entries = entries;
                 self.error = None;
-                if let Some(reference) = previous
-                    && let Some(index) = self
-                        .entries
-                        .iter()
-                        .position(|entry| entry.reference == reference)
-                {
-                    self.selected = index;
-                }
             }
             Err(err) => self.error = Some(err.to_string()),
+        }
+        self.refilter();
+        if let Some(reference) = previous
+            && let Some(view) = self
+                .visible
+                .iter()
+                .position(|index| self.entries[*index].reference == reference)
+        {
+            self.selected = view;
         }
         // A peek of a stash that no longer exists has nothing to show.
         if let Some(peek) = &self.peek
@@ -96,7 +144,9 @@ impl Stash {
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
-        self.entries.get(self.selected)
+        self.visible
+            .get(self.selected)
+            .and_then(|index| self.entries.get(*index))
     }
 
     pub fn selected_reference(&self) -> Option<&str> {
@@ -175,12 +225,26 @@ impl Stash {
     }
 
     pub fn move_selection(&mut self, delta: isize, height: usize) {
-        if self.entries.is_empty() {
+        if self.is_empty() {
             return;
         }
-        let last = self.entries.len() - 1;
+        let last = self.len() - 1;
         self.selected = (self.selected as isize + delta).clamp(0, last as isize) as usize;
         self.ensure_visible(height);
+    }
+
+    /// A whole page of rows, the way `Ctrl+F` moves in a pager: the window
+    /// steps too, so the screen visibly changes instead of the cursor walking
+    /// silently inside a tall viewport.
+    pub fn page_selection(&mut self, pages: isize, height: usize) {
+        if self.is_empty() || height == 0 {
+            return;
+        }
+        let step = ((height - 1).max(1) as isize) * pages;
+        self.move_selection(step, height);
+        let max_offset = self.len().saturating_sub(height) as isize;
+        self.offset = (self.offset as isize + step).clamp(0, max_offset.max(0)) as usize;
+        self.offset = self.offset.min(self.selected);
     }
 
     pub fn ensure_visible(&mut self, height: usize) {
@@ -194,12 +258,12 @@ impl Stash {
     }
 
     fn clamp(&mut self) {
-        if self.entries.is_empty() {
+        if self.is_empty() {
             self.selected = 0;
             self.offset = 0;
             return;
         }
-        self.selected = self.selected.min(self.entries.len() - 1);
+        self.selected = self.selected.min(self.len() - 1);
         self.offset = self.offset.min(self.selected);
     }
 
@@ -247,6 +311,7 @@ mod tests {
     fn selection_clamps_and_scrolls() {
         let mut stash = Stash::new();
         stash.entries = (0..10).map(entry).collect();
+        stash.refilter();
         stash.move_selection(-3, 4);
         assert_eq!(stash.selected, 0);
         stash.move_selection(9, 4);
@@ -258,6 +323,7 @@ mod tests {
     fn reference_survives_a_reload_that_shifts_indices() {
         let mut stash = Stash::new();
         stash.entries = (0..3).map(entry).collect();
+        stash.refilter();
         stash.selected = 2;
         assert_eq!(stash.selected_reference(), Some("stash@{2}"));
         // Dropping stash@{0} renumbers everything; the name is what matters.
@@ -273,8 +339,23 @@ mod tests {
                 ..entry(0)
             },
         ];
+        stash.refilter();
         let previous = "stash@{2}".to_owned();
         assert!(!stash.entries.iter().any(|e| e.reference == previous));
+    }
+
+    #[test]
+    fn the_filter_narrows_the_rows_and_the_cursor() {
+        let mut stash = Stash::new();
+        stash.entries = (0..3).map(entry).collect();
+        stash.refilter();
+        stash.selected = 2;
+        stash.set_filter("stash 1".to_owned());
+        assert_eq!(stash.len(), 1);
+        assert_eq!(stash.selected_reference(), Some("stash@{1}"));
+        stash.set_filter(String::new());
+        assert_eq!(stash.len(), 3);
+        assert_eq!(stash.selected_reference(), Some("stash@{1}"));
     }
 
     #[test]
