@@ -1,40 +1,40 @@
 repo  main
-1 changes  2 history  3 branches  4 stash  5 merge   0 staged  4 changes  0 conflicts  0 untracked  tree
-▌ files                                 │  patch
- ▎ Changes (4)                   +4 -2  │
-▌  ▾ docs/ 1                         +1 │  Select a file and press enter to see its diff.
-    M guide.md                      +1  │
-  ▾ src/ 2                       +2 -2  │
-    ▾ diff/ 1                    +1 -1  │
-      M view.rs                  +1 -1  │
-    M main.rs                    +1 -1  │
-  M top.txt                         +1  │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
+0 staged  4 changes  0 conflicts  0 untracked  tree
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+▌ files                                  │   patch
+ ▎ Changes (4)                   +4 -2   │
+▌  ▾ docs/ 1                         +1  │   Select a file and press enter to see its diff.
+    M guide.md                      +1   │
+  ▾ src/ 2                       +2 -2   │
+    ▾ diff/ 1                    +1 -1   │
+      M view.rs                  +1 -1   │
+    M main.rs                    +1 -1   │
+  M top.txt                         +1   │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+repo │ 1 changes(4)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(0)
 tree view

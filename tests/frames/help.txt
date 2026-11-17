@@ -1,5 +1,8 @@
 
                       ┌ keys  ·  esc closes ─────────────────────────────────────────────────────┐
+                      │ file layout: classic — one list beside the patch                         │
+                      │ chrome: ledger — repo and every place in the footer                      │
+                      │                                                                          │
                       │ CHANGES                                                                  │
                       │   j / k     move (arrows too)                                            │
                       │   gg / ge   first / last  (G works too)                                  │
@@ -32,8 +35,5 @@
                       │   1 – 5     changes · history · branches · stash · merge                 │
                       │   ?, F2     this help                                                    │
                       │   F1        settings (saved as you change them)                          │
-                      │   F3        job log                                                      │
-                      │   q         quit (waits for a running write)                             │
-                      │   Ctrl+C    quit now                                                     │
-                      │   j/k scroll  ·  1/2  ·  ? or esc closes                                 │
+                      │   j/k scroll  ·  1/5  ·  ? or esc closes                                 │
                       └──────────────────────────────────────────────────────────────────────────┘

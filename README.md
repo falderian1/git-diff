@@ -79,7 +79,10 @@ brought back, and `B` blames the file
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
 `Ctrl+Z` undo the last commit · `e` open the file in `$EDITOR` · `F3` job log ·
 `Ctrl+K` cancel queued writes · `F1` settings · `?` (or `F2`) the keys for
-wherever you are.
+wherever you are. The file layout (set in `F1`) can put a bucket rail or a chip
+band beside the patch: in the rail `j`/`k` picks a bucket and `Tab` cycles rail,
+files and patch; in the band `h`/`l` walks the chips while `j`/`k` still moves
+the file; `z` zooms the active pane.
 
 The mouse works the way it does in the editor: the wheel scrolls the list or the
 patch under the pointer, a click picks the row it landed on, and a click on the
@@ -132,8 +135,10 @@ redraw while a value is cycled: switching `diff pane` shows the patch relaid out
 before you close anything. `space` (or `←`/`→`) changes the value under the
 cursor, and every change is
 applied and written immediately — file list
-(flat/tree), diff pane (split/inline), colour (auto/always/never), palette
-(dark/light), syntax colours and file watching. `palette` switches the diff
+(flat/tree), file layout (classic/rail/band/stacked), chrome
+(ledger/crumb/keys), frame gaps (tight/line/air/heavy), diff pane
+(split/inline), colour (auto/always/never), palette (dark/light), syntax colours
+and file watching. `palette` switches the diff
 washes to the Light+ hues for a light terminal. Nothing needs a config file edited by hand; the file
 exists so the choice survives a restart:
 
@@ -143,6 +148,9 @@ $XDG_CONFIG_HOME/git-diff/config.toml   # or ~/.config/git-diff/config.toml
 
 ```toml
 layout = "flat"
+structure = "classic"
+chrome = "ledger"
+frame_style = "air"
 diff_layout = "split"
 color = "auto"
 syntax = true
@@ -151,9 +159,43 @@ palette = "dark"
 ```
 
 `--config PATH` uses another file, `--no-config` ignores the file and writes
-nothing, and `--layout`/`--color`/`--no-syntax` still work as one-off overrides
-(a flag never rewrites the file). A broken or half-written file is not fatal: it
-becomes one warning line in the footer and the defaults load.
+nothing, and `--layout`/`--structure`/`--chrome`/`--frame-style`/`--color`/`--no-syntax` still work as
+one-off overrides (a flag never rewrites the file). A broken or half-written
+file is not fatal: it becomes one warning line in the footer and the defaults
+load.
+
+The file layout setting changes how the file lists sit around the patch:
+
+| Value | Behaviour |
+|---|---|
+| `classic` | One file list beside the patch (the default, and what existing configs keep). |
+| `section-rail` | Buckets in a narrow rail; `j`/`k` picks one, `Tab` cycles rail → files → patch. |
+| `horizontal-band` | File chips in a band above a full-width patch; `h`/`l` scrolls the chips, `j`/`k` still moves the file. |
+| `stacked-workbench` | Unstaged above, staged below, one cursor; `z` expands the focused pane. |
+
+Flat/tree stays independent of all four.
+
+The chrome setting moves place navigation into a second footer line, leaving the
+header to identity and status:
+
+| Value | Behaviour |
+|---|---|
+| `ledger` | Repository and every place with its digit and count on one ruled line (the default). |
+| `crumb` | `repo / branch / place`, followed by the full five-place switcher. |
+| `keys` | Five pressed keycaps, each with its digit and count. |
+
+The frame gaps setting controls how header, body and footer are held apart:
+
+| Value | Behaviour |
+|---|---|
+| `tight` | No air and no rule: the three regions touch, as they once did. |
+| `line` | One dim rule under the header and above the footer. |
+| `air` | A blank row of air, then a dim rule (the default). |
+| `heavy` | A blank row of air, then an accented `━` rule. |
+
+The HTML files under `docs/redesigns/chrome/` are the visual specification for
+these three chrome styles; the older `docs/redesigns/` files specify the
+worktree structures. Neither is shipped with the binary.
 
 Keys, history: `j`/`k` move (the next page loads before you reach the bottom) ·
 `gg`/`ge` oldest/newest · `Enter` open the inspector and put the keys in it ·
@@ -176,8 +218,9 @@ keys back to the commit list without closing the patch, `Tab` again returns ·
 that owns the keys is marked the same way everywhere: every pane opens with a
 one-line strip (`files`, or the patch's breadcrumb), and the strip of the pane
 that has the keys carries a blue block and a bright title while the others sit
-dim. The divider turns heavy for the file column too, so the cue survives a
-terminal that drops colour.
+dim. A blank row and dim rule separate the header, body and footer; panes inside
+the body are held apart by a three-cell gutter (air, rule, air). The rule turns
+heavy for the file column too, so the cue survives a terminal that drops colour.
 
 Keys, branches: `Tab`/`Shift+Tab` cycle local → remotes → tags · `j`/`k` move ·
 `Enter` check out (a remote branch asks for a local name and creates the
@@ -236,10 +279,10 @@ the first column · `/` search · `r` reload ·
 `Space` stage or unstage the hunk under the cursor · `v` start a line selection
 (`Space` stages it, `d` discards it) · `Esc`/`h` back to the list.
 
-Discarding a single file asks a yes or no question — `y` confirms, `n` or `Esc`
-backs out — and the prompt names the file, warning when it is untracked and so
-not recoverable. A batch of untracked files still asks for the word `discard`:
-one answer is not proof that you mean the whole batch.
+Discarding asks a yes or no question — `y` confirms, `n` or `Esc` backs out — and
+the prompt names the file, or the count when several are selected: one answer is
+one question at any size. `u` puts back what the last discard removed, tracked
+lines as a patch and untracked files as the bytes they had.
 
 Resetting is the one action that can throw work away, so it asks twice: once for
 the mode, once for the mode's key — and `--hard` makes you type the sha, because
@@ -268,8 +311,9 @@ away and every line keeps its real number), no `@@` headers, and the two VS Code
 modes — **split** (side by side, the default, as in the editor) and **inline** —
 cycled with `|`. The file list never leaves the screen, but it narrows to a
 reading column while a diff is open so both panes get the editor's share of the
-width. A blue block in a pane's strip says that pane has the keys; a heavy rule on the
-divider says the list does.
+width. A blue block in a pane's strip says that pane has the keys; a heavy rule in the
+three-cell gutter says the list does, and the air around the rule keeps the panes
+from reading as one block.
 
 The row the cursor is on is marked the same way everywhere — a blue bar in the
 margin (`▌`), the line numbers filled with the same blue, and a faint wash on

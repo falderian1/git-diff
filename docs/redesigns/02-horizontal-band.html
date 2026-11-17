@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Structure 02 — horizontal band</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .v2-band{border-bottom:1px solid var(--border);background:var(--panel)}
+  .v2-groups{display:flex;align-items:center;gap:0;border-bottom:1px solid var(--border)}
+  .v2-group{padding:7px 14px;font-size:11px;color:var(--muted);border-right:1px solid var(--border)}
+  .v2-group.on{background:var(--panel-2);color:var(--text)}
+  .v2-group b{color:var(--accent);margin-left:5px}
+  .v2-tools{margin-left:auto;padding:7px 14px;display:flex;align-items:center;gap:8px}
+  .v2-tools input{width:190px;background:var(--bg);border:1px solid var(--border);color:var(--text);font:11px var(--mono);padding:6px}
+  .v2-tools input:focus{outline:1px solid var(--accent);outline-offset:1px}
+  .v2-tools button{background:var(--accent);color:var(--on-accent);border:0;font:600 11px var(--mono);padding:6px 12px;cursor:pointer}
+  .v2-files{display:flex;align-items:stretch;gap:6px;padding:8px 12px;overflow:hidden}
+  .v2-chip{display:flex;align-items:center;gap:7px;padding:7px 10px;border:1px solid var(--border);background:var(--bg);font-size:11px;white-space:nowrap;min-width:0}
+  .v2-chip .path{overflow:hidden;text-overflow:ellipsis;max-width:220px}
+  .v2-chip .stat{color:var(--muted);font-size:10px}
+  .v2-chip.on{border-color:var(--accent);box-shadow:inset 0 -2px 0 var(--accent)}
+  .v2-chip .letter.m{color:var(--del)}.v2-chip .letter.a{color:var(--add)}.v2-chip .letter.u{color:var(--conflict)}
+  .v2-hint{margin-left:auto;align-self:center;font-size:10.5px;color:var(--muted);white-space:nowrap}
+  @media(max-width:760px){.v2-tools{width:100%;margin-left:0}.v2-tools input{flex:1}.v2-hint{display:none}.v2-files{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+  <div class="intro">
+    <span class="tag">Structure 02</span>
+    <h1>Horizontal band</h1>
+    <span class="thesis">The file list rotates into a band above the patch, with buckets as inline group labels. The diff view is unchanged and gains the full width.</span>
+  </div>
+
+  <div class="frame">
+    <div class="topline"><span class="repo">repo</span><span>main</span><span class="git">git-diff</span></div>
+    <nav class="tabs" aria-label="Places">
+      <span class="tab on">1 changes</span><span class="tab">2 history</span><span class="tab">3 branches</span><span class="tab">4 stash</span><span class="tab">5 merge</span>
+      <span class="counts"><b>3</b> staged &nbsp; <b>1</b> changes &nbsp; <b>0</b> conflicts &nbsp; <b>1</b> untracked</span>
+    </nav>
+
+    <div class="v2-band">
+      <div class="v2-groups">
+        <span class="v2-group">Staged <b>3</b></span>
+        <span class="v2-group on">Changes <b>1</b></span>
+        <span class="v2-group">Conflicts <b>0</b></span>
+        <span class="v2-group">Untracked <b>1</b></span>
+        <span class="v2-tools">
+          <input aria-label="Commit message" placeholder="Message (Ctrl+Enter to commit)">
+          <button type="button">Commit</button>
+        </span>
+      </div>
+      <div class="v2-files" aria-label="Files">
+        <div class="v2-chip"><span class="letter">M</span><span class="path">Cargo.toml</span><span class="stat">+1</span></div>
+        <div class="v2-chip"><span class="letter">M</span><span class="path">README.md</span><span class="stat">+1</span></div>
+        <div class="v2-chip"><span class="letter">R</span><span class="path">src/core.rs</span><span class="stat">R</span></div>
+        <div class="v2-chip on"><span class="letter m">M</span><span class="path">Cargo.toml</span><span class="stat">+1 −1</span></div>
+        <div class="v2-chip"><span class="letter">?</span><span class="path">notes.txt</span><span class="stat">+1</span></div>
+        <span class="v2-hint">h l move file, space stage</span>
+      </div>
+    </div>
+
+    <section class="diffview" aria-label="Diff view">
+      <div class="diffhead"><span class="name"><em>Cargo.toml</em> (Working Tree)</span><span class="mode">+1 −1 split</span></div>
+      <div class="diffbody">
+        <div class="side" aria-label="Original">
+          <div class="dline"><span class="num">1</span><span class="sig"> </span><span class="code">[package]</span></div>
+          <div class="dline"><span class="num">2</span><span class="sig"> </span><span class="code">name = <span class="st">"demo"</span></span></div>
+          <div class="dline del"><span class="num">3</span><span class="sig">−</span><span class="code">version = <span class="st">"0.1.0"</span></span></div>
+          <div class="dline"><span class="num">4</span><span class="sig"> </span><span class="code">edition = <span class="st">"2021"</span></span></div>
+          <div class="dline"><span class="num">5</span><span class="sig"> </span><span class="code">license = <span class="st">"MIT"</span></span></div>
+          <div class="dline"><span class="num">6</span><span class="sig"> </span><span class="code">description = <span class="st">"demo crate"</span></span></div>
+          <div class="dline"><span class="num">7</span><span class="sig"> </span><span class="code"></span></div>
+          <div class="dline"><span class="num">8</span><span class="sig"> </span><span class="code">[dependencies]</span></div>
+          <div class="dline"><span class="num">9</span><span class="sig"> </span><span class="code">serde = <span class="st">"1"</span></span></div>
+        </div>
+        <div class="side" aria-label="Modified">
+          <div class="dline"><span class="num">1</span><span class="sig"> </span><span class="code">[package]</span></div>
+          <div class="dline"><span class="num">2</span><span class="sig"> </span><span class="code">name = <span class="st">"demo"</span></span></div>
+          <div class="dline add cursor"><span class="num">3</span><span class="sig">+</span><span class="code">version = <span class="wa">"0.2.0"</span></span></div>
+          <div class="dline"><span class="num">4</span><span class="sig"> </span><span class="code">edition = <span class="st">"2021"</span></span></div>
+          <div class="dline"><span class="num">5</span><span class="sig"> </span><span class="code">license = <span class="st">"MIT"</span></span></div>
+          <div class="dline"><span class="num">6</span><span class="sig"> </span><span class="code">description = <span class="st">"demo crate"</span></span></div>
+          <div class="dline"><span class="num">7</span><span class="sig"> </span><span class="code"></span></div>
+          <div class="dline"><span class="num">8</span><span class="sig"> </span><span class="code">[dependencies]</span></div>
+          <div class="dline"><span class="num">9</span><span class="sig"> </span><span class="code">serde = <span class="st">"1"</span></span></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="cmdline">
+      <span class="file">Cargo.toml</span>
+      <span><b>q</b> quit</span><span><b>space</b> stage</span><span><b>tab</b> diff</span><span><b>z</b> zoom</span>
+      <span><b>m</b> mark</span><span><b>x</b> discard</span><span><b>c</b> commit</span><span><b>/</b> filter</span>
+      <span class="settings"><b>f1</b> settings</span>
+    </div>
+  </div>
+
+  <div class="note"><span><b>Changed</b> file list rotated into a horizontal band</span><span><b>Frozen</b> tabs, command line, settings access, diff view</span></div>
+</body>
+</html>

@@ -7,51 +7,72 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthChar;
 
-use crate::app::{App, Group, Row};
+use crate::app::{App, Group, HitArea, PaneScroll, Row};
 use crate::git::numstat::Stat;
 use crate::git::status::Kind;
 use crate::term::theme::Theme;
 
+/// The classic single list, kept byte-for-byte so the default stays the app
+/// people already know. It is a thin wrapper around the same pane renderer the
+/// other structures use.
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
-    // Every pane in this screen opens with a one-line strip; the one that owns
-    // the keys gets an accent bar there. Without it the sidebar had no title of
-    // its own and "which pane am I in" rested on the divider alone.
     let [strip, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    draw_strip(frame, strip, app);
+    let focused = app.focus == crate::app::Focus::Worktree;
+    draw_strip(frame, strip, "files", focused, app);
 
-    if app.rows.is_empty() {
-        let text = if app.filtering_list() {
-            "No file matches that filter. Backspace edits it, esc clears it."
-        } else if app.snapshot.head.is_unborn() {
-            "No commits yet. Create a file and it will show up here."
-        } else {
-            "Working tree clean."
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(text, app.theme.dim))),
-            area,
-        );
-        return;
-    }
-
-    // The list is drawn by hand rather than through `List`: the cursor needs the
-    // same bar the patch uses, and a `List` highlight cannot add one.
+    let positions: Vec<usize> = (0..app.rows.len()).collect();
+    // The classic list still owns `list_offset`/`list_height`: keeping them is
+    // what makes this frame identical to the one before the refactor.
     app.list_height = area.height as usize;
     app.keep_cursor_visible();
-    let (lines, row_lines) = list_lines(app, area.width);
-    // Section gaps cost a row that belongs to no row index, so the window is
-    // chosen in line space and the cursor is what decides where it starts.
+    let mut scroll = PaneScroll {
+        offset: app.list_offset,
+        height: area.height as usize,
+    };
+    let mut hits = Vec::new();
+    draw_rows(frame, area, app, &positions, &mut scroll, &mut hits);
+    app.list_offset = scroll.offset;
+    app.hit_lists.push(HitArea { area, rows: hits });
+}
+
+/// Draw one file pane: a titled strip, then the rows at `positions` (indices
+/// into `app.rows`) windowed into `area`. `scroll` and `hits` belong to the
+/// caller, so several panes can share a frame without sharing scroll state.
+pub fn draw_rows(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    positions: &[usize],
+    scroll: &mut PaneScroll,
+    hits: &mut Vec<(u16, usize)>,
+) {
+    if positions.is_empty() {
+        draw_empty(frame, area, app);
+        return;
+    }
     let height = area.height as usize;
-    let mut offset = app.list_offset.min(row_lines.len().saturating_sub(1));
-    let mut start = row_lines.get(offset).copied().unwrap_or(0);
-    let cursor = row_lines.get(app.selected).copied().unwrap_or(0);
-    while cursor >= start + height && offset + 1 < row_lines.len() {
+    scroll.height = height;
+    let (lines, line_at) = list_lines(app, area.width, positions);
+    // A resize can leave the offset past the new window; pull it back before
+    // choosing which lines to show.
+    scroll.offset = scroll.offset.min(line_at.len().saturating_sub(height));
+
+    // Section gaps cost a row that belongs to no file, so the window is chosen
+    // in line space and the cursor is what decides where it starts.
+    let mut offset = scroll.offset.min(line_at.len().saturating_sub(1));
+    let mut start = line_at.get(offset).copied().unwrap_or(0);
+    let cursor_position = positions.iter().position(|row| *row == app.selected);
+    let cursor = cursor_position
+        .and_then(|position| line_at.get(position))
+        .copied()
+        .unwrap_or(0);
+    while cursor >= start + height && offset + 1 < line_at.len() {
         offset += 1;
-        start = row_lines[offset];
+        start = line_at[offset];
     }
     while cursor < start && offset > 0 {
         offset -= 1;
-        start = row_lines[offset];
+        start = line_at[offset];
     }
     let visible = lines
         .into_iter()
@@ -59,16 +80,30 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         .take(height)
         .collect::<Vec<_>>();
     frame.render_widget(Paragraph::new(visible), area);
+    scroll.offset = offset;
     // A click lands on a line, not a row: the section gaps belong to the row
     // above them, and the mapping is recorded with the frame that made it.
-    app.hit_list = Some(area);
-    app.hit_rows = row_lines
-        .iter()
-        .enumerate()
-        .skip(offset)
-        .take(height)
-        .map(|(row, line)| ((line.saturating_sub(start)) as u16, row))
-        .collect();
+    hits.clear();
+    hits.extend(
+        (offset..line_at.len().min(offset + height))
+            .map(|row| ((line_at[row].saturating_sub(start)) as u16, positions[row])),
+    );
+}
+
+/// The one line a pane with no files shows. Kept in one place so every
+/// structure says the same thing about an empty bucket or a clean tree.
+pub fn draw_empty(frame: &mut Frame, area: Rect, app: &App) {
+    let text = if app.filtering_list() {
+        "No file matches that filter. Backspace edits it, esc clears it."
+    } else if app.snapshot.head.is_unborn() {
+        "No commits yet. Create a file and it will show up here."
+    } else {
+        "Working tree clean."
+    };
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(text, app.theme.dim))),
+        area,
+    );
 }
 
 /// A row the way every list in the app draws one: a margin column that holds
@@ -174,13 +209,14 @@ fn counts(stat: Option<Stat>, theme: &Theme) -> Vec<Span<'static>> {
     spans
 }
 
-fn list_lines(app: &App, width: u16) -> (Vec<Line<'static>>, Vec<usize>) {
+fn list_lines(app: &App, width: u16, positions: &[usize]) -> (Vec<Line<'static>>, Vec<usize>) {
     let theme = &app.theme;
-    let mut lines = Vec::with_capacity(app.rows.len() + 4);
-    // Row index → line index: a section gap is a line no row owns.
-    let mut row_lines = Vec::with_capacity(app.rows.len());
+    let mut lines = Vec::with_capacity(positions.len() + 4);
+    // Position in `positions` → line index: a section gap is a line no row owns.
+    let mut row_lines = Vec::with_capacity(positions.len());
 
-    for (position, row) in app.rows.iter().enumerate() {
+    for &position in positions {
+        let row = &app.rows[position];
         let selected = position == app.selected;
         match row {
             Row::Header { group, count } => {
@@ -280,12 +316,11 @@ fn list_lines(app: &App, width: u16) -> (Vec<Line<'static>>, Vec<usize>) {
     (lines, row_lines)
 }
 
-fn draw_strip(frame: &mut Frame, area: Rect, app: &App) {
+pub fn draw_strip(frame: &mut Frame, area: Rect, title: &str, focused: bool, app: &App) {
     let theme = &app.theme;
-    let focused = app.focus == crate::app::Focus::Worktree;
     let mut spans = vec![Span::styled(if focused { "▌ " } else { "  " }, theme.title)];
     spans.push(Span::styled(
-        "files",
+        title,
         if focused { theme.title } else { theme.dim },
     ));
     if app.filtering_list() {

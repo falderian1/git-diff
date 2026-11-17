@@ -11,6 +11,11 @@
 //! failure prints the seed, so `PARTIAL_PATCH_SEED=<seed> cargo test --test
 //! partial_patch` reproduces it exactly.
 
+// A selection carries a list of line ranges because one split-view row hands
+// over two of them; most fixtures here want exactly one, which clippy reads as a
+// vector that ought to be a bare range. The list is the point.
+#![allow(clippy::single_range_in_vec_init)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -132,6 +137,28 @@ impl Fixture {
         git_ok(&self.root, &["show", &format!(":{name}")]).stdout
     }
 
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.root.join(name)).expect("read worktree file")
+    }
+
+    /// Apply `patch` to the worktree in reverse, checking first that git accepts
+    /// it at all.
+    fn apply_reverse(&self, patch: &str) -> Result<(), String> {
+        let path = self.root.join("partial.diff");
+        fs::write(&path, patch).expect("write patch file");
+        let name = path.to_str().expect("utf-8 temporary path");
+
+        let check = git_raw(&self.root, &["apply", "--reverse", "--check", name]);
+        if !check.status.success() {
+            return Err(String::from_utf8_lossy(&check.stderr).into_owned());
+        }
+        let applied = git_raw(&self.root, &["apply", "--reverse", name]);
+        if !applied.status.success() {
+            return Err(String::from_utf8_lossy(&applied.stderr).into_owned());
+        }
+        Ok(())
+    }
+
     /// Apply `patch` to the index, checking first that git accepts it at all.
     fn apply_cached(&self, patch: &str) -> Result<(), String> {
         let path = self.root.join("partial.diff");
@@ -182,17 +209,17 @@ fn expected_index(
     patch: &FilePatch,
     selections: &[HunkSelection],
 ) -> Vec<String> {
-    let mut spans: Vec<Option<(usize, usize)>> = vec![None; patch.hunks.len()];
+    let mut spans: Vec<Option<Vec<std::ops::RangeInclusive<usize>>>> =
+        vec![None; patch.hunks.len()];
     for selection in selections {
         let hunk = &patch.hunks[selection.hunk];
-        let (start, end) = match &selection.lines {
-            None => (0, hunk.lines.len() - 1),
-            Some(range) => (*range.start(), *range.end()),
+        let ranges = match &selection.lines {
+            None => std::iter::once(0..=hunk.lines.len() - 1).collect(),
+            Some(ranges) => ranges.clone(),
         };
-        spans[selection.hunk] = Some(match spans[selection.hunk] {
-            Some((known_start, known_end)) => (known_start.min(start), known_end.max(end)),
-            None => (start, end),
-        });
+        spans[selection.hunk]
+            .get_or_insert_with(Vec::new)
+            .extend(ranges);
     }
 
     let mut out = Vec::new();
@@ -218,8 +245,9 @@ fn expected_index(
             at += 1;
         }
         for (line_index, line) in hunk.lines.iter().enumerate() {
-            let included =
-                spans[index].is_some_and(|(start, end)| (start..=end).contains(&line_index));
+            let included = spans[index]
+                .as_ref()
+                .is_some_and(|ranges| ranges.iter().any(|range| range.contains(&line_index)));
             match line.kind {
                 // A context line proves the hunk geometry: if the numbers were
                 // off, the walk would land on a different base line.
@@ -264,6 +292,55 @@ fn expected_index(
     // Hunks stop three lines after their last change; anything past the walk is
     // simply untouched.
     out.extend(base[at.min(base.len())..].iter().cloned());
+    out
+}
+
+/// The lines nobody selected, as selections of their own.
+///
+/// Undoing a selection leaves the base plus the changes that were not selected,
+/// which is the same content `expected_index` builds for this selection — so the
+/// reverse direction can be checked against the same model.
+fn complement(patch: &FilePatch, selections: &[HunkSelection]) -> Vec<HunkSelection> {
+    let mut out = Vec::new();
+    for (index, hunk) in patch.hunks.iter().enumerate() {
+        let mut taken = vec![false; hunk.lines.len()];
+        for selection in selections.iter().filter(|it| it.hunk == index) {
+            match &selection.lines {
+                None => taken.iter_mut().for_each(|line| *line = true),
+                Some(ranges) => {
+                    for range in ranges {
+                        for line in range.clone() {
+                            if let Some(flag) = taken.get_mut(line) {
+                                *flag = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut ranges = Vec::new();
+        let mut start: Option<usize> = None;
+        for (position, taken) in taken.iter().enumerate() {
+            match (taken, start) {
+                (false, None) => start = Some(position),
+                (true, Some(begin)) => {
+                    ranges.push(begin..=position - 1);
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        if let (false, Some(begin)) = (taken.iter().all(|line| *line), start) {
+            ranges.push(begin..=taken.len() - 1);
+        }
+        if !ranges.is_empty() {
+            out.push(HunkSelection {
+                hunk: index,
+                lines: Some(ranges),
+            });
+        }
+    }
     out
 }
 
@@ -357,7 +434,18 @@ fn one_iteration(rng: &mut Rng, seed: u64, iteration: usize) {
         } else {
             let start = rng.below(lines.len());
             let end = start + rng.below(lines.len() - start);
-            Some(start..=end)
+            let mut ranges = vec![start..=end];
+            // The split layout puts one line of each side on a row, and those
+            // two are not neighbours inside the hunk (a replacement walks the
+            // del-run and the add-run in parallel), so a drag there hands over
+            // several ranges with unselected lines between them.
+            if rng.chance(35) {
+                let another = rng.below(lines.len());
+                let stop = another + rng.below(lines.len() - another);
+                ranges.push(another..=stop);
+                ranges.sort_by_key(|range| *range.start());
+            }
+            Some(ranges)
         };
         selections.push(HunkSelection { hunk: index, lines });
     }
@@ -420,6 +508,41 @@ fn one_iteration(rng: &mut Rng, seed: u64, iteration: usize) {
                 actual: &actual,
             }
         )
+    );
+
+    // The same selection, thrown away instead of staged: the patch is applied in
+    // reverse to the worktree, so it has to take out exactly what staging would
+    // have put in and land on the base plus the changes nobody selected.
+    let undone = match patch::build_reverse(&patch, &selections) {
+        Ok(undone) => undone,
+        Err(BuildError::Empty) => {
+            panic!("a selection that stages nothing cannot be undone: seed {seed}, {iteration}")
+        }
+        Err(err) => panic!(
+            "build_reverse failed for seed {seed}, iteration {iteration}: {err}\n\
+             selections {selections:?}\n--- base ---\n{}\n--- worktree ---\n{}\n--- diff ---\n{text}",
+            join(&base),
+            join(&work)
+        ),
+    };
+    let left = complement(&patch, &selections);
+    let expected_undone = join(&expected_index(
+        seed, iteration, &base, &work, &patch, &left,
+    ));
+    if let Err(stderr) = fixture.apply_reverse(&undone) {
+        panic!(
+            "git refused the reverse patch\n{stderr}\n--- base ---\n{}\n--- worktree ---\n{}\
+             --- selections ---\n{selections:?}\n--- built ---\n{undone}\n--- expected ---\n{expected_undone}",
+            join(&base),
+            join(&work)
+        );
+    }
+    assert_eq!(
+        fixture.read(file),
+        expected_undone,
+        "undoing the selection did not land where expected, \
+         seed {seed}, iteration {iteration}\n--- selections ---\n{selections:?}\n\
+         --- built ---\n{undone}"
     );
 }
 
@@ -614,7 +737,7 @@ fn a_file_without_a_trailing_newline_keeps_the_marker_rules() {
         &patch,
         &[HunkSelection {
             hunk: 0,
-            lines: Some(del..=del),
+            lines: Some(vec![del..=del]),
         }],
     )
     .expect("only the deletion");
@@ -642,7 +765,7 @@ fn a_file_without_a_trailing_newline_keeps_the_marker_rules() {
         &patch,
         &[HunkSelection {
             hunk: 0,
-            lines: Some(add..=add),
+            lines: Some(vec![add..=add]),
         }],
     )
     .expect("only the addition");
@@ -673,7 +796,7 @@ fn a_file_without_a_trailing_newline_keeps_the_marker_rules() {
             &patch,
             &[HunkSelection {
                 hunk: 0,
-                lines: Some(add..=add)
+                lines: Some(vec![add..=add])
             }]
         ),
         Err(BuildError::Empty)
@@ -740,7 +863,7 @@ fn selections_that_change_nothing_are_rejected() {
             &patch,
             &[HunkSelection {
                 hunk: 0,
-                lines: Some(0..=0)
+                lines: Some(vec![0..=0])
             }]
         ),
         Err(BuildError::Empty)
@@ -762,7 +885,7 @@ fn selections_that_change_nothing_are_rejected() {
             &patch,
             &[HunkSelection {
                 hunk: 0,
-                lines: Some(4..=7)
+                lines: Some(vec![4..=7])
             }]
         ),
         Err(BuildError::BadRange { hunk: 0, lines: 5 })
@@ -775,7 +898,7 @@ fn selections_that_change_nothing_are_rejected() {
             &patch,
             &[HunkSelection {
                 hunk: 0,
-                lines: Some(inverted)
+                lines: Some(vec![inverted])
             }]
         ),
         Err(BuildError::BadRange { hunk: 0, lines: 5 })
@@ -806,7 +929,7 @@ fn a_deletion_alone_carries_the_context_that_follows_it() {
         &patch,
         &[HunkSelection {
             hunk: 0,
-            lines: Some(1..=1),
+            lines: Some(vec![1..=1]),
         }],
     )
     .expect("the deletion is buildable");
@@ -821,7 +944,7 @@ fn a_deletion_alone_carries_the_context_that_follows_it() {
         &patch,
         &[HunkSelection {
             hunk: 0,
-            lines: Some(2..=2),
+            lines: Some(vec![2..=2]),
         }],
     )
     .expect("the addition is buildable");
@@ -841,15 +964,15 @@ fn selections_out_of_order_and_repeated_still_build_one_hunk() {
         &[
             HunkSelection {
                 hunk: 0,
-                lines: Some(2..=2),
+                lines: Some(vec![2..=2]),
             },
             HunkSelection {
                 hunk: 0,
-                lines: Some(1..=1),
+                lines: Some(vec![1..=1]),
             },
             HunkSelection {
                 hunk: 0,
-                lines: Some(1..=1),
+                lines: Some(vec![1..=1]),
             },
         ],
     )
@@ -859,5 +982,60 @@ fn selections_out_of_order_and_repeated_still_build_one_hunk() {
         built,
         "diff --git a/sample.txt b/sample.txt\n--- a/sample.txt\n+++ b/sample.txt\n\
          @@ -2,2 +2,2 @@\n-b\n+B\n c\n"
+    );
+}
+
+#[test]
+fn a_split_row_selects_its_two_lines_and_leaves_the_gap_alone() {
+    // The split layout pairs the k-th deletion of a run with the k-th addition
+    // of the run that follows it, so one visual row there selects two lines that
+    // are far apart inside the hunk: the rest of the deletion run and the start
+    // of the addition run sit between them. Staging that row must touch exactly
+    // the two lines and nothing in the gap.
+    let fixture = Fixture::new();
+    fixture.write("f.txt", "keep\nb1\nb2\nb3\ntail\n");
+    fixture.commit("f.txt");
+    fixture.write("f.txt", "keep\nn1\nn2\nn3\ntail\n");
+    let mut patches = parse(&fixture.diff("f.txt"));
+    let patch = patches.remove(0);
+
+    let lines = &patch.hunks[0].lines;
+    let dels: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.kind == LineKind::Del)
+        .map(|(index, _)| index)
+        .collect();
+    let adds: Vec<usize> = lines
+        .iter()
+        .enumerate()
+        .filter(|(_, line)| line.kind == LineKind::Add)
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(dels.len(), 3, "the run is three deletions: {lines:?}");
+    assert_eq!(adds.len(), 3, "the run is three additions: {lines:?}");
+
+    // Row 1 of the paired run: the second deletion and the second addition.
+    let left = dels[1];
+    let right = adds[1];
+    assert!(right > left + 1, "the two sides must not be neighbours");
+
+    let built = patch::build(
+        &patch,
+        &[HunkSelection {
+            hunk: 0,
+            lines: Some(vec![left..=left, right..=right]),
+        }],
+    )
+    .expect("two ranges in one hunk are buildable");
+    assert!(
+        !built.contains("-b1") && !built.contains("+n1") && !built.contains("+n3"),
+        "lines outside the row must not be in the patch:\n{built}"
+    );
+    fixture.apply_cached(&built).expect("git accepts it");
+    assert_eq!(
+        fixture.index_blob("f.txt"),
+        b"keep\nb1\nb3\nn2\ntail\n",
+        "only the row's two lines may change, patch:\n{built}"
     );
 }

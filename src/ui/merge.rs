@@ -18,6 +18,7 @@ use ratatui::widgets::{Block as Widget, Borders, Paragraph};
 use crate::app::Resolver;
 use crate::merge::{Choice, Conflict};
 use crate::term::theme::Theme;
+use crate::ui::layout::{GUTTER, divider};
 
 /// How many shared lines are drawn above a conflict. Three is enough to place
 /// it in the function around it without pushing the next block off screen.
@@ -82,9 +83,22 @@ pub fn draw(frame: &mut Frame, resolver: &Resolver, theme: &Theme, area: Rect) {
     } else {
         &[Side::Ours, Side::Base, Side::Theirs]
     };
-    let columns = Layout::horizontal(sides.iter().map(|_| Constraint::Fill(1))).split(body);
+    let mut constraints = Vec::with_capacity(sides.len() * 2 - 1);
+    for (index, _) in sides.iter().enumerate() {
+        if index > 0 {
+            constraints.push(Constraint::Length(GUTTER));
+        }
+        constraints.push(Constraint::Fill(1));
+    }
+    let columns = Layout::horizontal(constraints).split(body);
+    let mut column = 0;
     for (index, side) in sides.iter().enumerate() {
-        draw_side(frame, columns[index], *side, resolver, theme);
+        if index > 0 {
+            divider(frame, columns[column], false, theme);
+            column += 1;
+        }
+        draw_side(frame, columns[column], *side, resolver, theme);
+        column += 1;
     }
 
     let keys = if resolver.unresolved() == 0 {

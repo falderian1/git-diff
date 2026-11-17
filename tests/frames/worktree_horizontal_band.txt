@@ -1,0 +1,40 @@
+repo  main
+3 staged  1 changes  0 conflicts  1 untracked
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+▌ files
+ Staged (3)   Changes (1)   Conflicts (0)   Untracked (1)
+M Cargo.toml │ M README.md │ R src/core.rs │ M Cargo.toml │ ? notes.txt │
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+  patch
+
+  Select a file and press enter to see its diff.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+repo │ 1 changes(4)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(0)
+Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f1 help

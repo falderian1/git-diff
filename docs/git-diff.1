@@ -12,6 +12,12 @@ git-diff-tui \- VS Code style Git SCM in the terminal
 .IR KEYS ]]
 .RB [ \-\-layout
 .IR flat | tree ]
+.RB [ \-\-structure
+.IR classic | section\-rail | horizontal\-band | stacked\-workbench ]
+.RB [ \-\-chrome
+.IR ledger | breadcrumb | signal\-deck ]
+.RB [ \-\-frame\-style
+.IR tight | line | air | heavy ]
 .RB [ \-\-color
 .IR auto | always | never ]
 .RB [ \-\-no-syntax ]
@@ -49,7 +55,7 @@ It shells out to
 .BR git (1)
 for everything, so rename detection, path quoting, CRLF handling and merge
 behaviour are git's own. It needs a terminal; there is no server and no daemon,
-and the only thing it keeps between runs is the five settings in SETTINGS below.
+and the only thing it keeps between runs is the eight settings in SETTINGS below.
 .SH OPTIONS
 .TP
 .I PATH
@@ -99,6 +105,42 @@ Shape of the file list for this run, overriding the settings file.
 groups files under their directories, where a row folds with
 .BR enter .
 .TP
+.BI \-\-structure " classic|section-rail|horizontal-band|stacked-workbench"
+How the file lists sit around the patch for this run, overriding the settings
+file.
+.B classic
+is one list beside the patch;
+.B section\-rail
+puts the buckets in a rail with one bucket's files in the column;
+.B horizontal\-band
+puts file chips in a band above a full-width patch; and
+.B stacked\-workbench
+keeps unstaged and staged lists in two permanent panes sharing one cursor.
+The flat/tree setting is independent of all four.
+.TP
+.BI \-\-chrome " ledger|breadcrumb|signal-deck"
+How the header and footer present places for this run, overriding the settings
+file.
+.B ledger
+is a ruled manifest with the repository and every place, its digit and its
+count;
+.B breadcrumb
+ends a repo/branch path in the current place and lists the full switcher; and
+.B signal\-deck
+draws five pressed keycaps with counts.
+.TP
+.BI \-\-frame\-style " tight|line|air|heavy"
+How the header, body and footer are held apart for this run, overriding the
+settings file.
+.B tight
+uses no air and no rule;
+.B line
+uses one dim rule;
+.B air
+adds a blank row above the rule; and
+.B heavy
+uses an accented double rule.
+.TP
 .BI \-\-color " auto|always|never"
 Colour policy for this run, overriding the settings file.
 .B auto
@@ -124,22 +166,45 @@ opens the settings as a small opaque popup, where
 (or
 .BR left / right )
 changes the value under the cursor, and the list and patch around the popup
-update at once: file list (flat or tree), diff pane (split
-or inline), colour policy, syntax colouring and file watching. A change applies
+update at once: file list (flat or tree), file layout (classic,
+section-rail, horizontal-band or stacked-workbench), chrome (ledger,
+crumb or keys), frame gaps (tight, line, air or heavy), diff pane (split
+or inline), colour policy, palette, syntax colouring and file watching. A change applies
 at once and is written at once to
 .IR $XDG_CONFIG_HOME/git-diff/config.toml
 (or
 .IR ~/.config/git-diff/config.toml ),
-so it survives a restart. Each pane opens with a one-line strip, and the strip
+so it survives a restart. The header carries identity and status only; the
+chosen chrome draws place navigation on its own footer line. Each pane opens
+with a one-line strip, and the strip
 of the pane that owns the keys carries a blue block and a bright title while the
-others stay dim; the divider is heavy while the list has the keys. The
-file is TOML with five keys:
+others stay dim. The chosen frame style separates the header, body and footer;
+the default adds a blank row and a dim rule. Panes inside the body are held
+apart by a three-cell gutter of air, rule and air; the rule is heavy while the
+list has the keys. The
+file is TOML with nine keys:
 .BR layout ,
+.BR structure ,
+.BR chrome ,
+.BR frame_style ,
 .BR diff_layout ,
 .BR color ,
+.BR palette ,
 .B syntax
 and
 .BR watch .
+An older file without
+.B structure
+loads as
+.BR classic ,
+and one without
+.B chrome
+loads as
+.BR ledger ,
+and one without
+.B frame_style
+loads as
+.BR air .
 A broken file is a warning in the footer and the defaults, never a refusal to
 start.
 .TP

@@ -1,40 +1,40 @@
 repo  main
-1 changes  2 history  3 branches  4 stash  5 merge   0 staged  0 changes  0 conflicts  0 untracked
-▌ files                                 │  patch
-Working tree clean.                     │
-                                        │  Select a file and press enter to see its diff.
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
-                                        │
+0 staged  0 changes  0 conflicts  0 untracked
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+▌ files                                  │   patch
+Working tree clean.                      │
+                                         │   Select a file and press enter to see its diff.
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+                                         │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+repo │ 1 changes(0)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(0)
 q quit  r refresh  c commit (nothing staged)

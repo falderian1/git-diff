@@ -4,13 +4,15 @@
 //! mutability, so the headless `--frame` path and the interactive loop drive
 //! exactly the same code.
 
+use std::collections::BTreeSet;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use crate::branches::{Branches, Section};
-use crate::cli::{Cli, Layout};
+use crate::cli::{Cli, Layout, WorktreeStructure};
 use crate::config::{self, Config, Setting};
 use crate::diff::patch::HunkSelection;
-use crate::diff::unified::{FilePatch, LineKind};
+use crate::diff::unified::{Change, FilePatch, LineKind};
 use crate::diff::view::{self, Layout as DiffLayout, Model, Row as DiffRow};
 use crate::editor;
 use crate::git::Repo;
@@ -54,6 +56,37 @@ pub enum Focus {
     Diff,
     /// The commit inspector: its own pane, with its own keys, in the history place.
     Inspector,
+}
+
+/// Which of the file panes owns the keys while `focus` is `Worktree`. This
+/// stays separate from `Focus` so the footer keeps the same keys for every
+/// structure: a bucket rail or a band is still, to the key map, the worktree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreePane {
+    /// The ordinary file column (classic, and the file column of the rail).
+    Files,
+    /// The bucket rail of `section-rail`.
+    Bucket,
+    /// The chip band of `horizontal-band`.
+    Band,
+}
+
+/// Scroll window of one file pane, written by the renderer and read by the key
+/// handler so each pane keeps its own place in a long list.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct PaneScroll {
+    pub offset: usize,
+    pub height: usize,
+}
+
+/// Where a file pane was drawn and which visible line maps to which `app.rows`
+/// index. A click is a `(column, row)` pair, so the draw pass records what the
+/// last frame put where. Unlike the old single area, a structure can have
+/// several file panes on screen at once.
+#[derive(Debug, Clone)]
+pub struct HitArea {
+    pub area: ratatui::layout::Rect,
+    pub rows: Vec<(u16, usize)>,
 }
 
 /// One path in one section. The same file can appear twice (staged and
@@ -733,15 +766,26 @@ pub struct App {
     pub blame: Option<Vec<crate::git::log::BlameLine>>,
     /// The path the blame above belongs to, for the popup title.
     pub blame_path: String,
-    /// Where the file list was drawn, and which row each visible line is. A
-    /// click is a `(column, row)` pair, so the draw pass records what the last
-    /// frame put where.
-    pub hit_list: Option<ratatui::layout::Rect>,
-    /// `(line offset inside the list area, row index)` for the rows on screen.
-    pub hit_rows: Vec<(u16, usize)>,
+    /// File panes drawn in the last frame, each with its own click map.
+    pub hit_lists: Vec<HitArea>,
+    /// Where the bucket rail was drawn, and which section each line selects.
+    pub hit_buckets: Vec<(ratatui::layout::Rect, Group)>,
     /// Where the patch pane was drawn, for click-to-focus.
     pub hit_diff: Option<ratatui::layout::Rect>,
     pub layout: Layout,
+    /// How the file lists sit around the patch.
+    pub structure: WorktreeStructure,
+    /// Which file pane owns the keys (a sub-focus of `Focus::Worktree`).
+    pub worktree_pane: WorktreePane,
+    /// Selected bucket in `section-rail`.
+    pub bucket_cursor: usize,
+    /// First chip column shown in `horizontal-band`'s band.
+    pub band_offset: usize,
+    /// Per-pane scroll windows for the structures that draw more than one list.
+    pub section_scroll: PaneScroll,
+    pub bucket_scroll: PaneScroll,
+    pub stacked_changes_scroll: PaneScroll,
+    pub stacked_staged_scroll: PaneScroll,
     /// Directories the user closed in the tree layout, keyed by
     /// `"{group}\u{1f}{path}"` so the same directory can be open in one section
     /// and closed in another.
@@ -903,10 +947,22 @@ impl App {
             hidden: None,
             blame: None,
             blame_path: String::new(),
-            hit_list: None,
-            hit_rows: Vec::new(),
+            hit_lists: Vec::new(),
+            hit_buckets: Vec::new(),
             hit_diff: None,
             layout: config.layout,
+            structure: config.structure,
+            worktree_pane: match config.structure {
+                WorktreeStructure::SectionRail => WorktreePane::Bucket,
+                WorktreeStructure::HorizontalBand => WorktreePane::Band,
+                _ => WorktreePane::Files,
+            },
+            bucket_cursor: 0,
+            band_offset: 0,
+            section_scroll: PaneScroll::default(),
+            bucket_scroll: PaneScroll::default(),
+            stacked_changes_scroll: PaneScroll::default(),
+            stacked_staged_scroll: PaneScroll::default(),
             counts: Counts::default(),
             rows: Vec::new(),
             selected: 0,
@@ -1206,6 +1262,26 @@ impl App {
     fn apply_settings(&mut self) {
         if self.layout != self.config.layout {
             self.layout = self.config.layout;
+            self.rebuild();
+        }
+        if self.structure != self.config.structure {
+            self.structure = self.config.structure;
+            // A structure owns its own scroll windows and hit map; none of it
+            // carries over to a different arrangement of panes.
+            self.worktree_pane = match self.structure {
+                WorktreeStructure::SectionRail => WorktreePane::Bucket,
+                WorktreeStructure::HorizontalBand => WorktreePane::Band,
+                _ => WorktreePane::Files,
+            };
+            self.bucket_cursor = 0;
+            self.band_offset = 0;
+            self.section_scroll = PaneScroll::default();
+            self.bucket_scroll = PaneScroll::default();
+            self.stacked_changes_scroll = PaneScroll::default();
+            self.stacked_staged_scroll = PaneScroll::default();
+            self.hit_lists.clear();
+            self.hit_buckets.clear();
+            self.zoomed = false;
             self.rebuild();
         }
         if self.diff_layout != self.config.diff_layout {
@@ -1551,7 +1627,22 @@ impl App {
         self.rows = rows;
 
         // A filter that hides everything should not leave some other file's
-        // patch on screen pretending to be the selection.
+        // patch on screen pretending to be the selection. The same goes for a
+        // bucket or a band whose rows all disappeared.
+        let band_len = self
+            .rows
+            .iter()
+            .filter(|row| matches!(row, Row::Entry { .. }))
+            .count();
+        self.band_offset = self.band_offset.min(band_len.saturating_sub(1));
+        if self.structure == WorktreeStructure::SectionRail
+            && self
+                .section_positions()
+                .iter()
+                .all(|position| matches!(self.rows[*position], Row::Header { .. }))
+        {
+            self.diff = None;
+        }
         if self.rows.is_empty() && self.filtering_list() {
             self.diff = None;
         }
@@ -1591,14 +1682,123 @@ impl App {
         self.list_offset = self.list_offset.min(self.selected);
     }
 
+    /// Keep the cursor on screen in whichever pane currently owns it.
     pub fn keep_cursor_visible(&mut self) {
-        let height = self.list_height.max(1);
-        if self.selected < self.list_offset {
-            self.list_offset = self.selected;
-        } else if self.selected >= self.list_offset + height {
-            self.list_offset = self.selected + 1 - height;
+        match self.structure {
+            WorktreeStructure::Classic | WorktreeStructure::HorizontalBand => {
+                let height = self.list_height.max(1);
+                if self.selected < self.list_offset {
+                    self.list_offset = self.selected;
+                } else if self.selected >= self.list_offset + height {
+                    self.list_offset = self.selected + 1 - height;
+                }
+                self.list_offset = self.list_offset.min(self.rows.len().saturating_sub(height));
+            }
+            WorktreeStructure::SectionRail => {
+                let positions = self.section_positions();
+                keep_pane_cursor_visible(&mut self.section_scroll, &positions, self.selected);
+            }
+            WorktreeStructure::StackedWorkbench => {
+                if self.group_at(self.selected) == Some(Group::Staged) {
+                    let positions = self.stacked_positions(Group::Staged);
+                    keep_pane_cursor_visible(
+                        &mut self.stacked_staged_scroll,
+                        &positions,
+                        self.selected,
+                    );
+                } else {
+                    let positions = self.other_positions();
+                    keep_pane_cursor_visible(
+                        &mut self.stacked_changes_scroll,
+                        &positions,
+                        self.selected,
+                    );
+                }
+            }
         }
-        self.list_offset = self.list_offset.min(self.rows.len().saturating_sub(height));
+    }
+
+    /// Rows shown in the section-rail file pane: one bucket, header included.
+    pub fn section_positions(&self) -> Vec<usize> {
+        let group = Group::ALL
+            .get(self.bucket_cursor)
+            .copied()
+            .unwrap_or(Group::Staged);
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| self.group_at(*position) == Some(group))
+            .map(|(position, _)| position)
+            .collect()
+    }
+
+    /// Rows of one group in the stacked workbench (the staged half).
+    pub fn stacked_positions(&self, group: Group) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| self.group_at(*position) == Some(group))
+            .map(|(position, _)| position)
+            .collect()
+    }
+
+    /// Rows of the stacked workbench's other half: everything not staged.
+    pub fn other_positions(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| self.group_at(*position) != Some(Group::Staged))
+            .map(|(position, _)| position)
+            .collect()
+    }
+
+    /// Pick the first real file of the selected bucket, so a bucket click or a
+    /// `j/k` in the rail has a file to preview. An empty bucket clears the patch.
+    pub fn select_bucket_first(&mut self) {
+        let positions = self.section_positions();
+        let first = positions
+            .iter()
+            .copied()
+            .find(|position| !matches!(self.rows[*position], Row::Header { .. }));
+        match first {
+            Some(position) => {
+                self.selected = position;
+                self.keep_cursor_visible();
+                self.queue_preview();
+            }
+            None => self.diff = None,
+        }
+    }
+
+    /// Move the bucket selection in `section-rail`, skipping no bucket: empty
+    /// ones are listed too, and say so when chosen.
+    pub fn move_bucket(&mut self, delta: isize) {
+        let next =
+            (self.bucket_cursor as isize + delta).clamp(0, Group::ALL.len() as isize - 1) as usize;
+        if next != self.bucket_cursor {
+            self.bucket_cursor = next;
+            self.select_bucket_first();
+        }
+    }
+
+    /// Keep the band scrolled far enough that `h/l` reveals the chip under the
+    /// cursor. The renderer does the final clamping against the real width.
+    fn scroll_band_to_cursor(&mut self) {
+        let positions: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, Row::Entry { .. }))
+            .map(|(position, _)| position)
+            .collect();
+        if let Some(position) = positions.iter().position(|row| *row == self.selected) {
+            if position < self.band_offset {
+                self.band_offset = position;
+            } else if position >= self.band_offset + 8 {
+                self.band_offset = position + 1 - 8;
+            }
+            self.band_offset = self.band_offset.min(positions.len().saturating_sub(1));
+        }
     }
 
     /// The collapsed directories of one group, as plain paths: the tree builder
@@ -2020,6 +2220,60 @@ impl App {
         if self.filtering {
             return self.handle_filter_key(key);
         }
+        // A structure's own pane takes these keys before the ordinary list
+        // does: `j/k` in the bucket rail picks a bucket, and `h/l` in the band
+        // walks the chips sideways. Plain keys only — control combinations are
+        // global motions and must still reach their usual handlers.
+        if !ctrl
+            && self.structure == WorktreeStructure::SectionRail
+            && self.worktree_pane == WorktreePane::Bucket
+        {
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => {
+                    self.move_bucket(1);
+                    return true;
+                }
+                KeyCode::Char('k') | KeyCode::Up => {
+                    self.move_bucket(-1);
+                    return true;
+                }
+                KeyCode::Char('g') | KeyCode::Home => {
+                    self.bucket_cursor = 0;
+                    self.select_bucket_first();
+                    return true;
+                }
+                KeyCode::Char('G') | KeyCode::End => {
+                    self.bucket_cursor = Group::ALL.len() - 1;
+                    self.select_bucket_first();
+                    return true;
+                }
+                KeyCode::Tab
+                | KeyCode::BackTab
+                | KeyCode::Enter
+                | KeyCode::Char('l')
+                | KeyCode::Right => {
+                    self.worktree_pane = WorktreePane::Files;
+                    self.keep_cursor_visible();
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        if !ctrl && self.structure == WorktreeStructure::HorizontalBand {
+            match key.code {
+                KeyCode::Char('l') | KeyCode::Right => {
+                    self.move_selection(1);
+                    self.scroll_band_to_cursor();
+                    return true;
+                }
+                KeyCode::Char('h') | KeyCode::Left => {
+                    self.move_selection(-1);
+                    self.scroll_band_to_cursor();
+                    return true;
+                }
+                _ => {}
+            }
+        }
         match key.code {
             // `/` narrows the list, like `/` in the patch searches what is on
             // the right. It keeps whatever was typed so it can be amended.
@@ -2184,7 +2438,13 @@ impl App {
                 self.diff_previous_hunk()
             }
             KeyCode::Char('q') => self.request_quit(),
-            KeyCode::Tab | KeyCode::BackTab => self.focus = Focus::Worktree,
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.focus = Focus::Worktree;
+                if self.structure == WorktreeStructure::SectionRail {
+                    self.worktree_pane = WorktreePane::Files;
+                    self.keep_cursor_visible();
+                }
+            }
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
                 // Esc leaves line-selection mode before it leaves the pane: one
                 // key, one level back.
@@ -2542,29 +2802,54 @@ impl App {
         let mut unstage = Vec::new();
         let mut unmerged = None;
         for mark in marks {
-            // `git add` on an unmerged path drops the conflict entries and
-            // stages the file with its `<<<<<<<` markers in place — a bogus
-            // "resolution". Resolving is M5's job.
-            if self
+            let entry = self
                 .snapshot
                 .entries
                 .iter()
-                .any(|entry| entry.path == mark.path && entry.kind == Kind::Unmerged)
-            {
+                .find(|entry| entry.path == mark.path);
+            // `git add` on an unmerged path drops the conflict entries and
+            // stages the file with its `<<<<<<<` markers in place — a bogus
+            // "resolution". Resolving is M5's job.
+            if entry.is_some_and(|entry| entry.kind == Kind::Unmerged) {
                 unmerged = Some(mark.path.clone());
                 continue;
             }
+            // A rename is one change with two paths: staging only the new one
+            // records an addition and leaves the old deletion behind, and
+            // unstaging only the new one leaves a staged deletion of the old
+            // path, so the next commit deletes the file. Both travel together.
+            let orig = entry.and_then(|entry| entry.orig_path.clone());
             let target = if mark.group == Group::Staged {
                 &mut unstage
             } else {
                 &mut stage
             };
-            if !target.contains(&mark.path) {
-                target.push(mark.path);
+            for path in std::iter::once(mark.path).chain(orig) {
+                if !target.contains(&path) {
+                    target.push(path);
+                }
             }
         }
+        // One path can be marked in two sections at once (`MM`, `AM`). Running
+        // `add` and then `restore --staged` on it is not "both": the last one
+        // wins, and for an `AM` entry that drops it from the index. Neither is
+        // what the person meant, so it is dropped from both lists.
+        let mut both = Vec::new();
+        stage.retain(|path| {
+            if unstage.contains(path) {
+                both.push(path.clone());
+                false
+            } else {
+                true
+            }
+        });
+        unstage.retain(|path| !both.contains(path));
         if let Some(path) = unmerged {
             self.notice = Some(format!("{path} is unmerged — resolve it first"));
+        } else if let Some(path) = both.first() {
+            self.notice = Some(format!(
+                "{path} is marked in both sections, so it was left alone"
+            ));
         }
         if stage.is_empty() && unstage.is_empty() {
             self.notice
@@ -2839,9 +3124,8 @@ impl App {
                 typed: String::new(),
             };
         }
-        // One file is one decision: a plain yes or no. Batches keep the
-        // heavier confirmations below, where a single name no longer proves
-        // what the answer is about.
+        // One file is one decision: a plain yes or no. Only a delete of
+        // untracked files keeps a heavier confirmation below.
         let (verb, tracked, untracked) = match &pending {
             Pending::Discard { tracked, untracked } => ("discard", tracked, untracked),
             Pending::DeleteFiles { tracked, untracked } => ("delete", tracked, untracked),
@@ -2850,7 +3134,9 @@ impl App {
         if !verb.is_empty() && tracked.len() + untracked.len() == 1 {
             let only = tracked.first().or_else(|| untracked.first());
             let what = only.map(String::as_str).unwrap_or("this file").to_owned();
-            let lost = if untracked.is_empty() {
+            // A discard keeps an undo copy of the untracked bytes, so only the
+            // delete prompt has to warn.
+            let lost = if untracked.is_empty() || verb == "discard" {
                 ""
             } else {
                 " (untracked — not recoverable)"
@@ -2858,9 +3144,13 @@ impl App {
             let hint = format!("{verb} {what}{lost}? y yes · n no");
             return Confirm::YesNo { pending, hint };
         }
-        if let Some(first) = untracked.first() {
-            // Deleting several untracked files is not made safe by typing one of
-            // their names, so a batch asks for the verb instead.
+        // A discard is a `y` whatever the batch holds: `u` puts the lines and
+        // the untracked bytes back.
+        if verb == "delete"
+            && let Some(first) = untracked.first()
+        {
+            // Removing files from disk leaves no copy behind, so a batch asks
+            // for the verb instead of one of the names.
             let expected = if untracked.len() > 1 {
                 verb.to_owned()
             } else {
@@ -3012,6 +3302,7 @@ impl App {
                 self.submit(Op::DeleteFiles(paths));
             }
             Pending::DiscardPatch { patch } => {
+                self.end_line_selection();
                 self.submit(Op::ApplyWorktree {
                     patch,
                     reverse: true,
@@ -3145,10 +3436,14 @@ impl App {
         }
     }
 
-    /// Row range → one inclusive line range per hunk it touches.
+    /// Row range → the hunk line indexes it covers, coalesced into ranges.
+    ///
+    /// The two lines of a split row are rarely neighbours inside the hunk (see
+    /// [`HunkSelection::lines`]), so one `min..max` per hunk would take the
+    /// lines in between as well.
     fn selections_between(diff: &DiffState, from: usize, to: usize) -> Vec<HunkSelection> {
         let (start, end) = if from <= to { (from, to) } else { (to, from) };
-        let mut hunks: Vec<(usize, usize, usize)> = Vec::new();
+        let mut hunks: Vec<(usize, BTreeSet<usize>)> = Vec::new();
         for row in diff.model.rows.iter().take(end + 1).skip(start) {
             let DiffRow::Line { left, right } = row else {
                 continue;
@@ -3158,20 +3453,19 @@ impl App {
                     continue;
                 }
                 let (hunk, line) = side.source;
-                match hunks.iter_mut().find(|(index, ..)| *index == hunk) {
+                match hunks.iter_mut().find(|(index, _)| *index == hunk) {
                     Some(entry) => {
-                        entry.1 = entry.1.min(line);
-                        entry.2 = entry.2.max(line);
+                        entry.1.insert(line);
                     }
-                    None => hunks.push((hunk, line, line)),
+                    None => hunks.push((hunk, BTreeSet::from([line]))),
                 }
             }
         }
         hunks
             .into_iter()
-            .map(|(hunk, first, last)| HunkSelection {
+            .map(|(hunk, lines)| HunkSelection {
                 hunk,
-                lines: Some(first..=last),
+                lines: Some(coalesce(&lines)),
             })
             .collect()
     }
@@ -3213,25 +3507,58 @@ impl App {
         self.apply_selections(&selections);
     }
 
+    /// End a line selection: the rows it covered are about to move or vanish, so
+    /// the anchor goes and the cursor lands on the top row that was picked
+    /// instead of drifting down over rows nobody touched.
+    fn end_line_selection(&mut self) {
+        let Some(diff) = self.diff.as_mut() else {
+            return;
+        };
+        let top = diff
+            .visual
+            .take()
+            .map_or(diff.row, |anchor| anchor.min(diff.row));
+        diff.row = top;
+        diff.offset = diff.offset.min(top);
+    }
+
     fn apply_selections(&mut self, selections: &[HunkSelection]) {
         let Some(diff) = self.diff.as_ref() else {
             return;
         };
-        let (patch_text, reverse, label) = match crate::diff::patch::build(&diff.patch, selections)
-        {
-            Ok(text) => (
-                text,
-                diff.staged,
-                if diff.staged { "unstage" } else { "stage" },
-            ),
+        // Reversing a `new file` patch is a deletion, and git refuses a deletion
+        // that would leave content behind, so a partial unstage of a new file is
+        // not expressible at all. The whole entry goes back instead.
+        if diff.staged && diff.patch.change == Some(Change::Added) {
+            let path = diff
+                .patch
+                .new_path
+                .clone()
+                .or_else(|| diff.patch.old_path.clone());
+            let Some(path) = path else {
+                self.notice = Some("this file has no path".to_owned());
+                return;
+            };
+            self.end_line_selection();
+            self.notice = Some(format!("{path} is new, so the whole file was unstaged"));
+            self.submit(Op::Unstage(vec![path]));
+            return;
+        }
+        let built = if diff.staged {
+            crate::diff::patch::build_reverse(&diff.patch, selections)
+        } else {
+            crate::diff::patch::build(&diff.patch, selections)
+        };
+        let patch_text = match built {
+            Ok(text) => text,
             Err(err) => {
                 self.notice = Some(err.to_string());
                 return;
             }
         };
-        if let Some(diff) = self.diff.as_mut() {
-            diff.visual = None;
-        }
+        let reverse = diff.staged;
+        let label = if reverse { "unstage" } else { "stage" };
+        self.end_line_selection();
         // Set before submitting: in headless mode the write already ran and
         // reported its own result by the time `submit` returns.
         self.notice = Some(format!("{label}d the selection"));
@@ -3260,7 +3587,7 @@ impl App {
             self.notice = Some("no lines selected".to_owned());
             return;
         }
-        let patch_text = match crate::diff::patch::build(&diff.patch, &selections) {
+        let patch_text = match crate::diff::patch::build_reverse(&diff.patch, &selections) {
             Ok(text) => text,
             Err(err) => {
                 self.notice = Some(err.to_string());
@@ -4603,7 +4930,16 @@ impl App {
                         true
                     }
                     Place::Changes => {
-                        self.move_selection(step);
+                        if self.structure == WorktreeStructure::SectionRail
+                            && self.worktree_pane == WorktreePane::Bucket
+                        {
+                            self.move_bucket(if down { 3 } else { -3 });
+                        } else if self.structure == WorktreeStructure::HorizontalBand {
+                            self.move_selection(step);
+                            self.scroll_band_to_cursor();
+                        } else {
+                            self.move_selection(step);
+                        }
                         true
                     }
                     Place::History => {
@@ -4641,27 +4977,50 @@ impl App {
                 && row >= area.y
                 && row < area.y + area.height
         };
-        if let Some(area) = self.hit_list
-            && inside(area)
-        {
-            let line = row - area.y;
-            let row_index = self
-                .hit_rows
-                .iter()
-                .rev()
-                .find(|(offset, _)| *offset <= line)
-                .map(|(_, index)| *index);
-            if let Some(index) = row_index {
-                let already = self.selected == index;
-                self.selected = index.min(self.rows.len().saturating_sub(1));
-                self.focus = Focus::Worktree;
-                self.keep_cursor_visible();
-                if already {
-                    self.open_selected();
+        if self.structure == WorktreeStructure::SectionRail {
+            for (area, group) in &self.hit_buckets {
+                if inside(*area) {
+                    self.bucket_cursor = Group::ALL
+                        .iter()
+                        .position(|candidate| *candidate == *group)
+                        .unwrap_or(0);
+                    self.worktree_pane = WorktreePane::Bucket;
+                    self.focus = Focus::Worktree;
+                    self.select_bucket_first();
+                    return true;
                 }
-                return true;
             }
-            return false;
+        }
+        for hit in &self.hit_lists {
+            if inside(hit.area) {
+                let line = row - hit.area.y;
+                let row_index = hit
+                    .rows
+                    .iter()
+                    .rev()
+                    .find(|(offset, _)| *offset <= line)
+                    .map(|(_, index)| *index);
+                if let Some(index) = row_index {
+                    let already = self.selected == index;
+                    self.selected = index.min(self.rows.len().saturating_sub(1));
+                    self.focus = Focus::Worktree;
+                    self.worktree_pane = WorktreePane::Files;
+                    if self.structure == WorktreeStructure::SectionRail {
+                        self.bucket_cursor = self
+                            .group_at(self.selected)
+                            .and_then(|group| {
+                                Group::ALL.iter().position(|candidate| *candidate == group)
+                            })
+                            .unwrap_or(self.bucket_cursor);
+                    }
+                    self.keep_cursor_visible();
+                    if already {
+                        self.open_selected();
+                    }
+                    return true;
+                }
+                return false;
+            }
         }
         if let Some(area) = self.hit_diff
             && inside(area)
@@ -4896,6 +5255,41 @@ fn matches_filter(pattern: &str, entry: &Entry) -> bool {
     pattern
         .split_whitespace()
         .all(|word| path.contains(word) || old.contains(word))
+}
+
+/// Sorted line indexes → the runs of consecutive lines they form: `{2, 3, 4,
+/// 9}` becomes `[2..=4, 9..=9]`.
+fn coalesce(lines: &BTreeSet<usize>) -> Vec<std::ops::RangeInclusive<usize>> {
+    let mut ranges: Vec<std::ops::RangeInclusive<usize>> = Vec::new();
+    for &line in lines {
+        match ranges.last_mut() {
+            Some(last) if *last.end() + 1 == line => {
+                let start = *last.start();
+                *last = start..=line;
+            }
+            _ => ranges.push(line..=line),
+        }
+    }
+    ranges
+}
+
+/// Scroll a pane the least it can while keeping `cursor` (an `app.rows` index)
+/// on screen. `positions` is that pane's slice of `app.rows`.
+fn keep_pane_cursor_visible(scroll: &mut PaneScroll, positions: &[usize], cursor: usize) {
+    // Before the first frame no pane has been measured; scrolling now would
+    // hide the rows the renderer is about to show. The draw pass owns it.
+    if scroll.height == 0 {
+        scroll.offset = 0;
+        return;
+    }
+    let height = scroll.height.max(1);
+    let cursor = positions.iter().position(|row| *row == cursor).unwrap_or(0);
+    if cursor < scroll.offset {
+        scroll.offset = cursor;
+    } else if cursor >= scroll.offset + height {
+        scroll.offset = cursor + 1 - height;
+    }
+    scroll.offset = scroll.offset.min(positions.len().saturating_sub(height));
 }
 
 fn belongs(entry: &Entry, group: Group) -> bool {

@@ -1,0 +1,91 @@
+/* Shared baseline. The tab bar, command line, settings access and diff view
+   are frozen components: identical markup and styling in all three variants. */
+
+:root{
+  --bg:#1e1e1e;
+  --panel:#252526;
+  --panel-2:#2d2d30;
+  --panel-3:#333336;
+  --border:#3c3c3c;
+  --text:#d4d4d4;
+  --muted:#8a8a8a;
+  --accent:#3a8fd8;
+  --on-accent:#151515;
+  --add:#4ec9a0;
+  --del:#f07171;
+  --conflict:#c586c0;
+  --add-bg:rgba(78,201,160,.12);
+  --del-bg:rgba(240,113,113,.12);
+  --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:#141414;color:var(--text);font:13px/1.5 var(--mono);padding:28px 20px 44px;display:flex;flex-direction:column;align-items:center;gap:18px}
+.intro{width:100%;max-width:1160px;display:flex;flex-wrap:wrap;align-items:baseline;gap:8px 18px;border-bottom:1px solid var(--border);padding-bottom:12px}
+.intro .tag{font-size:11px;color:var(--accent);border:1px solid var(--border);padding:4px 8px}
+.intro h1{font-size:20px;font-weight:600;margin:0}
+.intro .thesis{font-size:12px;color:var(--muted);max-width:620px}
+
+.frame{width:100%;max-width:1160px;border:1px solid var(--border);background:rgba(30,30,30,.5);box-shadow:0 22px 50px rgba(0,0,0,.4);display:flex;flex-direction:column}
+
+/* FROZEN: repository line */
+.topline{display:flex;align-items:center;gap:16px;padding:7px 12px;background:var(--panel);border-bottom:1px solid var(--border);font-size:12px}
+.topline .repo{font-weight:600}
+.topline .git{color:var(--accent)}
+
+/* FROZEN: place tabs, shortcuts and section counts */
+.tabs{display:flex;flex-wrap:wrap;align-items:center;gap:0;background:var(--bg);border-bottom:1px solid var(--border);font-size:11.5px}
+.tabs .tab{padding:7px 12px;border-right:1px solid var(--border);color:var(--muted);white-space:nowrap}
+.tabs .tab.on{background:var(--panel-3);color:var(--text)}
+.tabs .counts{margin-left:auto;padding:7px 12px;color:var(--muted);white-space:nowrap}
+.tabs .counts b{color:var(--text);font-weight:500}
+
+/* FROZEN: command line */
+.cmdline{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;border-top:1px solid var(--border);background:var(--panel);padding:9px 12px;font-size:11px;color:var(--muted)}
+.cmdline b{color:var(--text);font-weight:500}
+.cmdline .file{margin-left:auto;color:var(--accent)}
+.cmdline .settings{color:var(--muted)}
+
+/* FROZEN: split diff view */
+.diffview{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--bg)}
+.diffhead{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:8px 12px;border-bottom:1px solid var(--border);background:var(--panel);font-size:11.5px;white-space:nowrap}
+.diffhead .name{color:var(--text)}
+.diffhead .name em{color:var(--accent);font-style:normal}
+.diffhead .mode{color:var(--muted)}
+.diffbody{display:grid;grid-template-columns:1fr 1fr;min-height:0;overflow:hidden}
+.diffbody > .side:first-child{border-right:1px solid var(--border)}
+.side{min-width:0;overflow:hidden;padding:5px 0}
+.dline{display:grid;grid-template-columns:38px 12px 1fr;align-items:start;min-height:21px;font-size:11.5px;position:relative}
+.dline .num{text-align:right;padding-right:8px;color:var(--muted);font-size:10.5px;user-select:none;opacity:.75}
+.dline .sig{text-align:center;color:var(--muted);user-select:none;opacity:.75}
+.dline .code{white-space:pre;overflow:hidden;padding-right:8px}
+.dline.add{background:var(--add-bg)}
+.dline.add .sig{color:var(--add);opacity:1}
+.dline.del{background:var(--del-bg)}
+.dline.del .sig{color:var(--del);opacity:1}
+.dline.cursor::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--accent)}
+.dline.cursor .num{color:var(--accent);font-weight:600;opacity:1}
+.kw{color:#c586c0}.fn{color:#dcdcaa}.st{color:#ce9178}.cm{color:var(--muted)}
+.wa{background:rgba(78,201,160,.25)}
+.wd{background:rgba(240,113,113,.25)}
+
+/* Shared file-row look, used only by the redesigned navigation structures */
+.frow{display:flex;align-items:center;gap:8px;padding:5px 10px;font-size:11.5px;white-space:nowrap}
+.frow .letter{width:12px;color:var(--muted)}
+.frow .path{overflow:hidden;text-overflow:ellipsis}
+.frow .stat{margin-left:auto;color:var(--muted);font-size:10.5px}
+.frow .letter.m{color:var(--del)}.frow .letter.a{color:var(--add)}.frow .letter.u{color:var(--conflict)}
+.frow.on{background:var(--panel-3)}
+.frow.on .path{color:var(--text)}
+.grouphead{display:flex;justify-content:space-between;padding:8px 10px 5px;font-size:10.5px;color:var(--muted)}
+.grouphead b{color:var(--text);font-weight:500}
+
+.note{width:100%;max-width:1160px;border-top:1px solid var(--border);padding-top:12px;font-size:11px;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px 22px}
+.note b{color:var(--text);font-weight:500}
+
+@media(max-width:640px){
+  body{padding:16px 10px 32px}
+  .diffbody{grid-template-columns:1fr}
+  .diffbody > .side:first-child{border-right:0;border-bottom:1px solid var(--border)}
+  .tabs .counts{margin-left:0;width:100%}
+}

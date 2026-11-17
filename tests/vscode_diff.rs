@@ -82,6 +82,9 @@ impl Cells {
             frame: true,
             keys: keys.map(str::to_owned),
             layout: Some(Layout::Flat),
+            structure: None,
+            chrome: None,
+            frame_style: None,
             color: Some(ColorMode::Always),
             no_syntax: true,
             config: None,
@@ -143,15 +146,15 @@ impl Cells {
             .join("\n")
     }
 
-    /// Where the diff pane's content starts on this row: right after the sidebar
-    /// divider (light `│`, or heavy `┃` while the list owns the keys) and its
-    /// one-column margin.
+    /// Where the diff pane's numbers start on this row: past the sidebar
+    /// divider (light `│`, or heavy `┃` while the list owns the keys), the
+    /// three-cell gutter and the one-column cursor margin.
     fn pane_start(&self, y: usize) -> usize {
         self.rows[y]
             .iter()
             .position(|(symbol, _, _)| *symbol == '│' || *symbol == '┃')
             .unwrap_or_else(|| panic!("no sidebar divider: {}", self.text(y)))
-            + 2
+            + 3
     }
 
     /// First column at or after `from` where `needle` starts, matched cell by

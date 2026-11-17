@@ -188,9 +188,44 @@ fn sections(app: &App) -> Vec<(&'static str, &'static [Binding])> {
     out
 }
 
+/// One sentence about the worktree structure in use, so `?` can explain the
+/// extra panes without a second settings screen.
+fn structure_note(app: &App) -> &'static str {
+    match app.config.structure {
+        crate::cli::WorktreeStructure::Classic => {
+            "file layout: classic — one list beside the patch"
+        }
+        crate::cli::WorktreeStructure::SectionRail => {
+            "file layout: rail — j/k picks a bucket; Tab cycles rail, files, patch"
+        }
+        crate::cli::WorktreeStructure::HorizontalBand => {
+            "file layout: band — h/l scrolls the chips; j/k moves the file"
+        }
+        crate::cli::WorktreeStructure::StackedWorkbench => {
+            "file layout: stacked — unstaged above, staged below, one cursor"
+        }
+    }
+}
+
+/// One sentence about the chrome in use, so `?` names the footer being drawn.
+fn chrome_note(app: &App) -> &'static str {
+    match app.config.chrome {
+        crate::cli::Chrome::Ledger => "chrome: ledger — repo and every place in the footer",
+        crate::cli::Chrome::Breadcrumb => {
+            "chrome: breadcrumb — repo / branch / place, then switcher"
+        }
+        crate::cli::Chrome::SignalDeck => "chrome: signal deck — five pressed place keys",
+    }
+}
+
 /// Build the lines once, so scrolling and drawing agree on what a row is.
 fn lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
+    if app.place == Place::Changes {
+        out.push(Line::from(Span::styled(structure_note(app), theme.dim)));
+        out.push(Line::from(Span::styled(chrome_note(app), theme.dim)));
+        out.push(Line::default());
+    }
     for (index, (title, bindings)) in sections(app).into_iter().enumerate() {
         if index > 0 {
             out.push(Line::default());
@@ -286,8 +321,10 @@ pub fn body_height(app: &App) -> usize {
         .iter()
         .map(|(_, bindings)| bindings.len() + 1)
         .sum();
-    // One blank line between sections, one fewer than there are sections.
-    rows + sections.len().saturating_sub(1)
+    // One blank line between sections, one fewer than there are sections. The
+    // structure and chrome notes add themselves and a blank line on the changes
+    // screen.
+    rows + sections.len().saturating_sub(1) + if app.place == Place::Changes { 3 } else { 0 }
 }
 
 /// Clamp a scroll offset to what is actually scrollable, so `G` at the bottom

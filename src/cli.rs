@@ -14,6 +14,54 @@ pub enum Layout {
     Tree,
 }
 
+/// How the changes pane arranges its file lists around the patch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorktreeStructure {
+    /// One file list beside the patch, as before.
+    #[default]
+    Classic,
+    /// Buckets in a narrow rail; the list shows only the chosen bucket.
+    SectionRail,
+    /// File chips in a band above a full-width patch.
+    HorizontalBand,
+    /// Two permanent lists — unstaged above, staged below — one cursor.
+    StackedWorkbench,
+}
+
+/// How the header and footer present places and status.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Chrome {
+    /// Ruled manifest with every place, its digit and its count.
+    #[default]
+    Ledger,
+    /// Path ending in the current place, followed by the full switcher.
+    Breadcrumb,
+    /// Five pressed keycaps with counts.
+    #[serde(rename = "signal-deck")]
+    SignalDeck,
+}
+
+/// How the header, body and footer are held apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum FrameStyle {
+    /// No air and no rule: the three regions touch, as they used to.
+    Tight,
+    /// One dim rule between regions, with no blank row.
+    #[value(name = "line")]
+    #[serde(rename = "line")]
+    Hairline,
+    /// A blank row of air, then a dim rule.
+    #[default]
+    #[value(name = "air")]
+    #[serde(rename = "air")]
+    Spaced,
+    /// A blank row of air, then a heavy accented rule.
+    Heavy,
+}
+
 /// Colour policy, `git --color` style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -56,6 +104,18 @@ pub struct Cli {
     /// Initial layout, overriding the settings file.
     #[arg(long, value_enum, value_name = "LAYOUT")]
     pub layout: Option<Layout>,
+
+    /// Worktree structure, overriding the settings file.
+    #[arg(long, value_enum, value_name = "STRUCTURE")]
+    pub structure: Option<WorktreeStructure>,
+
+    /// Header and footer chrome, overriding the settings file.
+    #[arg(long, value_enum, value_name = "CHROME")]
+    pub chrome: Option<Chrome>,
+
+    /// Separator style between header, body and footer.
+    #[arg(long, value_enum, value_name = "STYLE")]
+    pub frame_style: Option<FrameStyle>,
 
     /// Colour policy, overriding the settings file.
     #[arg(long, value_enum, value_name = "WHEN")]

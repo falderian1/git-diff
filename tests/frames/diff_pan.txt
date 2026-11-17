@@ -1,40 +1,40 @@
 repo  main
-1 changes  2 history  3 branches  4 stash  5 merge   0 staged  1 changes  0 conflicts  0 untracked
-  files                 │ ▌ wide.txt (Working Tree)                                                  col 16 +1 -1 split
- ▎ Changes (1)   +1 -1  │ ▌1- short                                    │▌1+ ghijabcdefghijabcdefghijabcdefghijabcdefg▌
-▌  M wide.txt     +1 -1 │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
-                        │
+0 staged  1 changes  0 conflicts  0 untracked
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  files                  │  ▌ wide.txt (Working Tree)                                                col 16 +1 -1 split
+ ▎ Changes (1)   +1 -1   │  ▌1- short                                   │▌1+ ghijabcdefghijabcdefghijabcdefghijabcdef▌
+▌  M wide.txt     +1 -1  │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+                         │
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+repo │ 1 changes(1)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(0)
 wide.txt   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  | layout  / find

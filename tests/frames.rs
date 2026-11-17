@@ -13,8 +13,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use git_diff::cli::{Cli, ColorMode, Layout};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use git_diff::app::{App, Group, Row, WorktreePane};
+use git_diff::cli::{Chrome, Cli, ColorMode, FrameStyle, Layout, WorktreeStructure};
 use git_diff::git::Repo;
 
 struct Fixture {
@@ -267,12 +268,51 @@ fn render(root: &Path, keys: Option<&str>) -> String {
     render_with(root, keys, |_| {})
 }
 
+fn render_structure(root: &Path, structure: WorktreeStructure, keys: Option<&str>) -> String {
+    render_with(root, keys, |cli| {
+        cli.structure = Some(structure);
+    })
+}
+
+fn render_chrome(root: &Path, chrome: Chrome) -> String {
+    render_with(root, None, |cli| {
+        cli.chrome = Some(chrome);
+    })
+}
+
+fn render_frame_style(root: &Path, frame_style: FrameStyle) -> String {
+    render_with(root, None, |cli| {
+        cli.frame_style = Some(frame_style);
+    })
+}
+
+fn app_with_structure(root: &Path, structure: WorktreeStructure) -> App {
+    let cli = Cli {
+        path: root.to_path_buf(),
+        frame: true,
+        keys: None,
+        layout: Some(Layout::Flat),
+        structure: Some(structure),
+        chrome: None,
+        frame_style: None,
+        color: Some(ColorMode::Never),
+        no_syntax: false,
+        config: None,
+        no_config: true,
+    };
+    let repo = Repo::discover(root).expect("fixture should be a repository");
+    App::new(repo, &cli).expect("app")
+}
+
 fn render_with(root: &Path, keys: Option<&str>, adjust: impl FnOnce(&mut Cli)) -> String {
     let mut cli = Cli {
         path: root.to_path_buf(),
         frame: true,
         keys: keys.map(str::to_owned),
         layout: Some(Layout::Flat),
+        structure: None,
+        chrome: None,
+        frame_style: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
@@ -360,6 +400,196 @@ fn clean_worktree_renders_an_empty_state() {
         "wrong empty state:\n{frame}"
     );
     assert_snapshot("worktree_clean.txt", &frame);
+}
+
+#[test]
+fn section_rail_narrows_the_files_to_one_bucket() {
+    let fixture = busy_repo();
+    let frame = render_structure(&fixture.root, WorktreeStructure::SectionRail, None);
+    assert!(frame.contains("buckets"), "missing bucket rail:\n{frame}");
+    assert!(frame.contains("Staged 3 files"), "missing counts:\n{frame}");
+    assert!(
+        frame.contains("Cargo.toml"),
+        "missing selected file:\n{frame}"
+    );
+    assert_snapshot("worktree_section_rail.txt", &frame);
+}
+
+#[test]
+fn horizontal_band_puts_files_above_the_patch() {
+    let fixture = busy_repo();
+    let frame = render_structure(&fixture.root, WorktreeStructure::HorizontalBand, None);
+    assert!(
+        frame.contains("Staged (3)"),
+        "missing inline group labels:\n{frame}"
+    );
+    assert!(frame.contains("notes.txt"), "missing chips:\n{frame}");
+    assert_snapshot("worktree_horizontal_band.txt", &frame);
+}
+
+#[test]
+fn horizontal_band_wraps_into_two_rows_on_a_narrow_terminal() {
+    let fixture = busy_repo();
+    let mut app = app_with_structure(&fixture.root, WorktreeStructure::HorizontalBand);
+    let backend = ratatui::backend::TestBackend::new(70, 30);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    let rows: std::collections::BTreeSet<u16> = app
+        .hit_lists
+        .iter()
+        .flat_map(|hit| hit.rows.iter().map(move |_| hit.area.y))
+        .collect();
+    assert!(rows.len() >= 2, "the band should wrap: {rows:?}");
+}
+
+#[test]
+fn stacked_workbench_has_two_permanent_file_panes() {
+    let fixture = busy_repo();
+    let frame = render_structure(&fixture.root, WorktreeStructure::StackedWorkbench, None);
+    assert!(frame.contains("staged"), "missing staged pane:\n{frame}");
+    assert!(frame.contains("changes"), "missing changes pane:\n{frame}");
+    assert!(
+        frame.contains("c commit"),
+        "missing composer hint:\n{frame}"
+    );
+    assert_snapshot("worktree_stacked_workbench.txt", &frame);
+}
+
+#[test]
+fn section_rail_jk_moves_buckets_and_tab_cycles_the_panes() {
+    let fixture = busy_repo();
+    let mut app = app_with_structure(&fixture.root, WorktreeStructure::SectionRail);
+    assert_eq!(app.bucket_cursor, 0);
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(app.bucket_cursor, 1);
+    assert_eq!(app.group_at(app.selected), Some(Group::Changes));
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.worktree_pane, WorktreePane::Files);
+    let before = app.selected;
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_ne!(app.selected, before, "j should still move the file cursor");
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.focus, git_diff::app::Focus::Diff);
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(app.focus, git_diff::app::Focus::Worktree);
+    assert_eq!(app.worktree_pane, WorktreePane::Files);
+}
+
+#[test]
+fn horizontal_band_hl_walks_the_chips_without_changing_focus() {
+    let fixture = busy_repo();
+    let mut app = app_with_structure(&fixture.root, WorktreeStructure::HorizontalBand);
+    let before = app.selected;
+    app.handle_key(key(KeyCode::Char('l')));
+    assert_ne!(app.selected, before);
+    assert_eq!(app.focus, git_diff::app::Focus::Worktree);
+    app.handle_key(key(KeyCode::Char('h')));
+    assert_eq!(app.selected, before);
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_ne!(app.selected, before, "j/k still moves the file cursor");
+}
+
+#[test]
+fn stacked_workbench_shares_one_cursor_and_resolves_group_actions() {
+    let fixture = busy_repo();
+    let app = app_with_structure(&fixture.root, WorktreeStructure::StackedWorkbench);
+    assert_eq!(app.group_at(app.selected), Some(Group::Staged));
+    assert!(!app.stacked_positions(Group::Staged).is_empty());
+    assert!(!app.other_positions().is_empty());
+    let marks = app.selection();
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].group, Group::Staged);
+}
+
+#[test]
+fn filter_and_marks_survive_a_structure_switch() {
+    let fixture = busy_repo();
+    let mut app = app_with_structure(&fixture.root, WorktreeStructure::Classic);
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('c')));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('m')));
+    assert!(!app.filter.is_empty() && !app.marked.is_empty());
+    // `,` opens settings; `G` reaches frame gaps, two `k`s step back to file
+    // layout; space cycles it once, from classic to the rail.
+    app.handle_key(key(KeyCode::Char(',')));
+    app.handle_key(key(KeyCode::Char('G')));
+    app.handle_key(key(KeyCode::Char('k')));
+    app.handle_key(key(KeyCode::Char('k')));
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(app.structure, WorktreeStructure::SectionRail);
+    assert_eq!(app.filter, "c");
+    assert!(!app.marked.is_empty());
+}
+
+#[test]
+fn a_click_selects_the_row_in_the_pane_under_the_pointer() {
+    let fixture = busy_repo();
+    let mut app = app_with_structure(&fixture.root, WorktreeStructure::SectionRail);
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+
+    let (area, line, target) = app
+        .hit_lists
+        .iter()
+        .flat_map(|hit| {
+            hit.rows
+                .iter()
+                .map(move |(line, row)| (hit.area, *line, *row))
+        })
+        .find(|(_, _, row)| matches!(app.rows[*row], Row::Entry { .. }))
+        .expect("a visible file row");
+    app.handle_mouse(MouseEvent {
+        column: area.x + 1,
+        row: area.y + line,
+        kind: MouseEventKind::Down(MouseButton::Left),
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.selected, target);
+}
+
+#[test]
+fn the_settings_popup_shows_the_chrome_row() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("comma,G"));
+    assert!(
+        frame.contains("chrome") && frame.contains("ledger"),
+        "the chrome row should be visible:\n{frame}"
+    );
+    assert_snapshot("settings_chrome.txt", &frame);
+}
+
+#[test]
+fn each_chrome_style_draws_a_different_place_navigation() {
+    let fixture = busy_repo();
+    let ledger = render_chrome(&fixture.root, Chrome::Ledger);
+    let breadcrumb = render_chrome(&fixture.root, Chrome::Breadcrumb);
+    let signal = render_chrome(&fixture.root, Chrome::SignalDeck);
+    assert!(ledger.contains("1 changes"), "ledger:\n{ledger}");
+    assert!(breadcrumb.contains(" / "), "breadcrumb:\n{breadcrumb}");
+    assert!(signal.contains("[1 changes"), "signal deck:\n{signal}");
+    assert_snapshot("chrome_ledger.txt", &ledger);
+    assert_snapshot("chrome_breadcrumb.txt", &breadcrumb);
+    assert_snapshot("chrome_signal_deck.txt", &signal);
+}
+
+#[test]
+fn frame_styles_change_the_header_body_footer_gaps() {
+    let fixture = busy_repo();
+    for (style, golden) in [
+        (FrameStyle::Tight, "frame_tight.txt"),
+        (FrameStyle::Hairline, "frame_hairline.txt"),
+        (FrameStyle::Spaced, "frame_spaced.txt"),
+        (FrameStyle::Heavy, "frame_heavy.txt"),
+    ] {
+        let frame = render_frame_style(&fixture.root, style);
+        assert_snapshot(golden, &frame);
+    }
 }
 
 #[test]
@@ -788,8 +1018,11 @@ fn z_zooms_the_list_when_no_patch_is_open() {
     let frame = render(&fixture.root, Some("z"));
 
     assert!(frame.contains("Staged (3)"), "the list is there:\n{frame}");
+    let divider_in_body = frame
+        .lines()
+        .any(|line| line.contains('│') && !line.contains("1 changes("));
     assert!(
-        !frame.contains('│'),
+        !divider_in_body,
         "the full-width list has no divider:\n{frame}"
     );
 }
@@ -1030,6 +1263,9 @@ fn settings_are_written_to_the_file_they_came_from() {
         frame: false,
         keys: None,
         layout: None,
+        structure: None,
+        chrome: None,
+        frame_style: None,
         color: None,
         no_syntax: false,
         config: Some(path.clone()),
@@ -1059,6 +1295,9 @@ fn a_broken_settings_file_warns_instead_of_refusing_to_start() {
         // the thing under test.
         keys: None,
         layout: None,
+        structure: None,
+        chrome: None,
+        frame_style: None,
         color: None,
         no_syntax: false,
         config: Some(path),
@@ -1211,6 +1450,26 @@ fn staging_an_untracked_file_moves_it_into_the_staged_section() {
 }
 
 #[test]
+fn a_partial_unstage_of_a_new_file_unstages_the_whole_file() {
+    let fixture = busy_repo();
+    // Stage the untracked file, open its staged diff, ask for one hunk back:
+    // reversing a `new file` patch is a deletion git refuses to apply, so the
+    // entry goes back to the working tree as a whole. The filter keeps the row
+    // under the cursor once it moves into the staged section.
+    let frame = render(&fixture.root, Some("/,n,o,t,e,s,enter,space,l,space"));
+    let status = git_out(&fixture.root, &["status", "--porcelain", "--", "notes.txt"]);
+    assert_eq!(
+        status.trim(),
+        "?? notes.txt",
+        "the whole entry has to go back instead of half of it:\n{frame}"
+    );
+    assert!(
+        frame.contains("is new, so the whole file was unstaged"),
+        "the person has to be told what happened:\n{frame}"
+    );
+}
+
+#[test]
 fn marking_several_files_stages_all_of_them() {
     let fixture = busy_repo();
     // `G` selects the untracked file, `m` marks it, `K` extends the range up to
@@ -1245,6 +1504,131 @@ fn space_in_the_diff_stages_the_hunk_under_the_cursor() {
     assert!(
         git_out(&fixture.root, &["diff", "--cached", "--", "Cargo.toml"]).contains("0.2.0"),
         "the worktree content must be what got staged"
+    );
+}
+
+/// One file whose middle is rewritten line for line with the same number of
+/// lines, so the split layout pairs a deletion with an addition on every row.
+fn replaced_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(
+        &root,
+        "words.txt",
+        "one\ntwo\nthree\nfour\nfive\nsix\nseven\n",
+    );
+    git(&root, &["add", "words.txt"]);
+    git(&root, &["commit", "-m", "initial"]);
+    write(&root, "words.txt", "one\nB1\nB2\nB3\nB4\nB5\nseven\n");
+    Fixture { _temp: temp, root }
+}
+
+/// A tracked file with three comment lines added to the middle of it.
+///
+/// The whole change is one insertion-only hunk, which is the shape that used to
+/// break a partial undo: the lines between the selection and the context line
+/// below it are additions, so a patch that drops them stops matching the file.
+fn comments_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(&root, "words.txt", "one\ntwo\nthree\n");
+    git(&root, &["add", "words.txt"]);
+    git(&root, &["commit", "-m", "initial"]);
+    write(&root, "words.txt", "one\n// c1\n// c2\n// c3\ntwo\nthree\n");
+    Fixture { _temp: temp, root }
+}
+
+#[test]
+fn a_split_row_stages_only_the_two_lines_it_shows() {
+    let fixture = replaced_repo();
+    // The middle of the file is a five-for-five rewrite, so the split layout
+    // shows deletion `k` next to addition `k`. Selecting the first of those
+    // rows must stage exactly those two lines: the four lines between them in
+    // the hunk belong to other rows and were never picked.
+    let frame = render(&fixture.root, Some("l,j,j,v,space"));
+    // The picked row shows `three` against `B2`, and the four lines between
+    // those two inside the hunk belong to rows nobody touched.
+    assert_eq!(
+        git_out(&fixture.root, &["show", ":0:words.txt"]),
+        "one\ntwo\nfour\nfive\nsix\nB2\nseven\n",
+        "only the picked row may reach the index:\n{frame}"
+    );
+}
+
+/// A repo whose only change is a rename the index has not seen yet.
+fn renamed_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("could not create temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("could not create repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(&root, "src/lib.rs", "pub fn one() {}\n");
+    git(&root, &["add", "src/lib.rs"]);
+    git(&root, &["commit", "-m", "initial"]);
+    // Moved with the filesystem, so the index still holds the old path.
+    fs::rename(root.join("src/lib.rs"), root.join("src/core.rs")).expect("could not rename");
+    Fixture { _temp: temp, root }
+}
+
+#[test]
+fn staging_both_halves_of_a_rename_records_one_rename() {
+    let fixture = renamed_repo();
+    // git never pairs an untracked file with a deleted one, so a working-tree
+    // rename reaches the app as two rows: the deletion in Changes and the new
+    // path in Untracked. Marking both is what turns them back into a rename.
+    let frame = render(&fixture.root, Some("m,j,m,space"));
+    let status = git_out(&fixture.root, &["status", "--porcelain"]);
+    assert_eq!(
+        status.trim(),
+        "R  src/lib.rs -> src/core.rs",
+        "both halves have to be staged together:\n{frame}"
+    );
+}
+
+#[test]
+fn unstaging_a_rename_puts_both_paths_back() {
+    let fixture = busy_repo();
+    // The rename is the only entry matching `core`; `space` unstages it.
+    let frame = render(&fixture.root, Some("/,c,o,r,e,enter,space"));
+    let status = git_out(&fixture.root, &["status", "--porcelain"]);
+    assert!(
+        !status.contains("D  src/lib.rs"),
+        "unstaging a rename must not leave the old path deleted in the index:\n\
+         {status}\n{frame}"
+    );
+    assert!(
+        status.contains(" D src/lib.rs") && status.contains("?? src/core.rs"),
+        "the rename must go back to being an unstaged one:\n{status}\n{frame}"
+    );
+}
+
+#[test]
+fn a_path_marked_in_both_sections_is_not_staged() {
+    let fixture = busy_repo();
+    // Cargo.toml is `MM`, so it sits in Changes and in Staged at once; marking
+    // both rows must not run `add` and `restore --staged` against each other.
+    let frame = render(&fixture.root, Some("/,c,a,r,g,o,enter,m,j,m,space"));
+    let status = git_out(
+        &fixture.root,
+        &["status", "--porcelain", "--", "Cargo.toml"],
+    );
+    assert_eq!(
+        status.trim(),
+        "MM Cargo.toml",
+        "the index must stay exactly where it was:\n{frame}"
+    );
+    assert!(
+        frame.contains("marked in both sections"),
+        "the person has to be told why nothing was staged:\n{frame}"
     );
 }
 
@@ -1532,6 +1916,23 @@ fn s_stages_the_whole_section_under_the_cursor() {
 }
 
 #[test]
+fn x_in_the_untracked_section_asks_for_a_plain_yes_or_no() {
+    let fixture = busy_repo();
+    // The section holds one untracked file: a discard is undoable, so the
+    // question stays the same as for a tracked one instead of asking for the
+    // name to be typed.
+    let frame = render(&fixture.root, Some("G,X"));
+    assert!(
+        frame.contains("discard notes.txt? y yes"),
+        "a section discard is a yes or no:\n{frame}"
+    );
+    assert!(
+        !frame.contains("type the"),
+        "nothing has to be typed here:\n{frame}"
+    );
+}
+
+#[test]
 fn x_discards_the_whole_section_after_a_yes() {
     let fixture = busy_repo();
     let frame = render(&fixture.root, Some("j,j,j,X"));
@@ -1620,19 +2021,32 @@ fn a_mark_lands_on_one_row_of_a_file_listed_twice() {
 }
 
 #[test]
-fn discarding_several_untracked_files_asks_for_the_verb() {
+fn discarding_several_untracked_files_asks_for_a_yes_or_no() {
     let fixture = busy_repo();
     write(&fixture.root, "second.txt", "more\n");
 
-    // Marks both untracked files, then asks to discard them. One file's name is
-    // not proof that the user means the batch, so the word itself is required.
+    // Marks both untracked files, then asks to discard them. `u` keeps a copy of
+    // both, so the batch is one answer like a single file is.
     let frame = render(&fixture.root, Some("G,m,K,x"));
     assert!(
-        frame.contains("discard 2 files") && frame.contains("type discard"),
-        "the prompt must name the action and ask for the verb:\n{frame}"
+        frame.contains("discard 2 files") && frame.contains("y yes"),
+        "the prompt must name the action and offer a yes:\n{frame}"
     );
     assert!(fixture.root.join("notes.txt").exists());
     assert!(fixture.root.join("second.txt").exists());
+}
+
+#[test]
+fn a_mixed_batch_of_tracked_and_untracked_files_asks_for_a_yes_or_no() {
+    let fixture = busy_repo();
+    // Two files, only one of them untracked: still one yes, not a file name.
+    let frame = render(&fixture.root, Some("G,m,g,g,m,x"));
+    assert!(
+        frame.contains("discard 2 files") && frame.contains("y yes"),
+        "a mixed batch is one yes, not a typed file name:\n{frame}"
+    );
+    assert!(!frame.contains("type notes.txt"));
+    assert!(fixture.root.join("notes.txt").exists());
 }
 
 #[test]
@@ -2133,7 +2547,7 @@ fn marking_a_directory_marks_every_file_under_it() {
 }
 
 #[test]
-fn discarding_a_directory_of_untracked_files_asks_for_the_verb() {
+fn discarding_a_directory_of_untracked_files_asks_for_a_yes_or_no() {
     let temp = tempfile::tempdir().expect("could not create temp dir");
     let root = temp.path().join("repo");
     fs::create_dir_all(&root).expect("could not create repo dir");
@@ -2148,8 +2562,8 @@ fn discarding_a_directory_of_untracked_files_asks_for_the_verb() {
 
     let frame = render(&root, Some("t,x"));
     assert!(
-        frame.contains("discard 2 files") || frame.contains("type discard"),
-        "a batch of untracked files needs the verb:\n{frame}"
+        frame.contains("discard 2 files") && frame.contains("y yes"),
+        "a batch of untracked files is still one yes:\n{frame}"
     );
     assert!(root.join("scratch/a.txt").exists());
 }
@@ -2350,4 +2764,62 @@ fn f1_opens_the_reference_even_while_typing_a_commit() {
     // `?` is text in a message, so it must stay in the subject line.
     let typed = render(&fixture.root, Some("c,?"));
     assert!(!typed.contains("EVERYWHERE"), "{typed}");
+}
+
+#[test]
+fn discarding_selected_lines_takes_out_only_those_lines() {
+    let fixture = comments_repo();
+    // Three added lines, the first two selected with `v` and a `j`: `d` throws
+    // them away, `y` says yes.
+    let frame = render(&fixture.root, Some("l,j,v,j,d,y"));
+    assert!(
+        frame.contains("discarded hunk"),
+        "the selection must go through:\n{frame}"
+    );
+    assert!(
+        !frame.contains("lines: space stage"),
+        "the selection has to end with it:\n{frame}"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("words.txt")).expect("the file is still there"),
+        "one\n// c3\ntwo\nthree\n",
+        "the third line was not selected and must stay\n{frame}"
+    );
+}
+
+#[test]
+fn backing_out_of_a_discard_keeps_the_selection() {
+    let fixture = comments_repo();
+    let frame = render(&fixture.root, Some("l,j,v,j,d,n"));
+    assert!(
+        frame.contains("lines: space stage"),
+        "no means no, and the selection stays:\n{frame}"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("words.txt")).expect("the file is still there"),
+        "one\n// c1\n// c2\n// c3\ntwo\nthree\n",
+        "nothing may be discarded\n{frame}"
+    );
+}
+
+#[test]
+fn discarding_a_selected_deletion_brings_the_line_back() {
+    let fixture = comments_repo();
+    // The worktree lost a line the base still has: walk to that row in the patch
+    // pane and throw the deletion away, and the line comes back on its own.
+    write(&fixture.root, "words.txt", "one\n// c3\ntwo\n");
+    let frame = render(&fixture.root, Some("l,j,j,j,v,d,y"));
+    assert!(
+        frame.contains("discarded hunk"),
+        "the selection must go through:\n{frame}"
+    );
+    assert!(
+        !frame.contains("lines: space stage"),
+        "the selection has to end with it:\n{frame}"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("words.txt")).expect("the file is still there"),
+        "one\n// c3\ntwo\nthree\n",
+        "only the selected deletion may be undone\n{frame}"
+    );
 }

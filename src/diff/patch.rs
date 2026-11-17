@@ -22,12 +22,17 @@ use std::ops::RangeInclusive;
 
 use super::unified::{Change, FilePatch, Hunk, Line, LineKind};
 
-/// One hunk to include, optionally narrowed to a contiguous inclusive range of
-/// line indexes into `Hunk::lines`.
+/// One hunk to include, optionally narrowed to the line indexes into
+/// `Hunk::lines` the person selected.
+///
+/// More than one range is normal: a split row carries a line of the old side
+/// *and* a line of the new side, and a replacement walks the del-run and the
+/// add-run in parallel, so row `k` of a 5×5 replacement is line `k` and `k + 5`.
+/// Folding both into one `min..max` would rewrite everything between them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HunkSelection {
     pub hunk: usize,
-    pub lines: Option<RangeInclusive<usize>>,
+    pub lines: Option<Vec<RangeInclusive<usize>>>,
 }
 
 #[derive(Debug)]
@@ -121,36 +126,77 @@ struct Rendered {
 
 /// Choose the lines of `hunk` that go into the patch, in file order.
 ///
-/// `start..=end` is the selection. It is widened forward until the next context
-/// line because `git apply` treats a hunk without trailing context as anchored
-/// at the end of the file (`match_end = !unidiff_zero && !trailing` in
-/// apply.c), so a slice cut out of the middle of a file is only applicable when
-/// at least one context line follows its last change. Widening does not change
-/// what gets applied: an unselected addition is simply left out (dropping an
-/// added line keeps both sides adjacent), and an unselected deletion becomes
-/// context, which is exactly what it is for the file that is not changing.
-fn render_plan(hunk: &Hunk, start: usize, end: usize) -> Vec<Rendered> {
+/// `ranges` are the selected line indexes; everything between them is filled in
+/// as context, because a patch cannot express two disconnected slices of one
+/// hunk. Filling rewrites nothing: of the two sides of an unselected change,
+/// only the one the patch starts from is kept, and it is kept as context.
+///
+/// The selection is also widened forward until the next line the patch starts
+/// from, because `git apply` treats a hunk without trailing context as anchored
+/// at the end of the file (`match_end = !unidiff_zero && !trailing` in apply.c),
+/// so a slice cut out of the middle of a file is only applicable when at least
+/// one line of the patched file follows its last change.
+fn render_plan(hunk: &Hunk, ranges: &[RangeInclusive<usize>], reverse: bool) -> Vec<Rendered> {
+    let selected = |index: usize| ranges.iter().any(|range| range.contains(&index));
+    let first = ranges.iter().map(|range| *range.start()).min().unwrap_or(0);
+    let end = ranges.iter().map(|range| *range.end()).max().unwrap_or(0);
+
     let mut plan = Vec::new();
-    for index in start..=end {
-        let marker = match hunk.lines[index].kind {
-            LineKind::Context => ' ',
-            LineKind::Del => '-',
-            LineKind::Add => '+',
-            // A marker line on its own carries no content; the emit loop below
-            // re-attaches the markers that still apply to the truncated hunk.
-            LineKind::NoNewline => continue,
+    for index in first..=end {
+        let kind = hunk.lines[index].kind;
+        let marker = if selected(index) {
+            match kind {
+                LineKind::Context => ' ',
+                LineKind::Del => '-',
+                LineKind::Add => '+',
+                // A marker line on its own carries no content; the emit loop
+                // below re-attaches the markers that still apply to the
+                // truncated hunk.
+                LineKind::NoNewline => continue,
+            }
+        } else {
+            // Unselected: a line that is not changing anyway, so it keeps its
+            // place on both sides. Which of the two changes that is depends on
+            // the direction the patch will run in. Applied forwards, it turns
+            // the content the diff was taken against into what is on disk: an
+            // unselected deletion stays, an unselected addition is not there
+            // yet. Applied in reverse the sides trade places, so the addition
+            // stays and the line the deletion removed is the one that is gone.
+            match kind {
+                LineKind::Context => ' ',
+                LineKind::Del if reverse => continue,
+                LineKind::Add if !reverse => continue,
+                LineKind::Del | LineKind::Add => ' ',
+                LineKind::NoNewline => continue,
+            }
         };
         plan.push(Rendered { index, marker });
     }
 
     let mut index = end + 1;
     while let Some(line) = hunk.lines.get(index) {
-        match line.kind {
-            LineKind::Add | LineKind::NoNewline => index += 1,
-            LineKind::Del | LineKind::Context => {
-                plan.push(Rendered { index, marker: ' ' });
-                break;
-            }
+        let present = match line.kind {
+            LineKind::Context => true,
+            LineKind::Del => !reverse,
+            LineKind::Add => reverse,
+            LineKind::NoNewline => false,
+        };
+        if present {
+            plan.push(Rendered { index, marker: ' ' });
+            break;
+        }
+        index += 1;
+    }
+
+    // A patch that runs in reverse starts from the file on disk, and git refuses
+    // a hunk that has no line of that file at all to match against. A slice that
+    // ends up without one borrows the nearest line above it that the file has.
+    if reverse && !plan.iter().any(|item| side_of(item.marker, false)) {
+        let before = (0..first)
+            .rev()
+            .find(|index| on_new_side(hunk.lines[*index].kind));
+        if let Some(index) = before {
+            plan.insert(0, Rendered { index, marker: ' ' });
         }
     }
 
@@ -172,7 +218,37 @@ fn side_of(marker: char, old_side: bool) -> bool {
 /// the preceding lines instead of trusting a number keeps hand-written hunks
 /// (whose lines carry no numbers) working, and at the top of the file the count
 /// runs out at zero, which is where `@@ -0,0 …` comes from.
-fn side_start(hunk: &Hunk, plan: &[Rendered], hunk_start: u32, old_side: bool) -> u32 {
+fn side_start(
+    hunk: &Hunk,
+    plan: &[Rendered],
+    hunk_start: u32,
+    old_side: bool,
+    reverse: bool,
+) -> u32 {
+    // A patch that will be applied in reverse is numbered against the file on
+    // disk on its new side, so its old side is the result: the file as it is,
+    // minus the additions the patch takes out and plus the deletions it brings
+    // back. Within one hunk both of those are counted line by line.
+    if reverse && old_side {
+        let Some(position) = plan.iter().position(|item| side_of(item.marker, true)) else {
+            return hunk_start;
+        };
+        // The result is the file on disk minus the lines the patch takes out and
+        // plus the ones it brings back, so the number is the position the line
+        // has on disk, counted only over the lines that survive.
+        let index = plan[position].index;
+        let base = hunk.new_start.saturating_sub(1);
+        let kept = hunk.lines[..index]
+            .iter()
+            .filter(|line| line.kind == LineKind::Context)
+            .count() as u32;
+        let restored = plan[..position]
+            .iter()
+            .filter(|item| item.marker == '-')
+            .count() as u32;
+        return base.saturating_add(kept).saturating_add(restored) + 1;
+    }
+
     let number_of = |line: &Line| {
         if old_side { line.old_no } else { line.new_no }
     };
@@ -239,13 +315,13 @@ fn glues_lines(hunk: &Hunk, plan: &[Rendered]) -> bool {
         })
 }
 
-/// Render one hunk, header included, for the inclusive line range `start..=end`.
+/// Render one hunk, header included, for the selected line `ranges`.
 ///
 /// `None` means the slice would not change the file (a selected addition that
 /// only repeats a line the unselected deletion would have removed, for
 /// instance). git rejects such a hunk outright, so it is dropped instead.
-fn render_hunk(hunk: &Hunk, start: usize, end: usize) -> Option<String> {
-    let plan = render_plan(hunk, start, end);
+fn render_hunk(hunk: &Hunk, ranges: &[RangeInclusive<usize>], reverse: bool) -> Option<String> {
+    let plan = render_plan(hunk, ranges, reverse);
     let old_len = plan
         .iter()
         .filter(|item| side_of(item.marker, true))
@@ -254,8 +330,8 @@ fn render_hunk(hunk: &Hunk, start: usize, end: usize) -> Option<String> {
         .iter()
         .filter(|item| side_of(item.marker, false))
         .count() as u32;
-    let old_start = side_start(hunk, &plan, hunk.old_start, true);
-    let new_start = side_start(hunk, &plan, hunk.new_start, false);
+    let old_start = side_start(hunk, &plan, hunk.old_start, true, reverse);
+    let new_start = side_start(hunk, &plan, hunk.new_start, false, reverse);
 
     let texts = |skip: char| -> Vec<&str> {
         plan.iter()
@@ -318,6 +394,27 @@ fn render_hunk(hunk: &Hunk, start: usize, end: usize) -> Option<String> {
 /// Build a patch that applies only the selected hunks/line ranges to the
 /// content the diff was taken against. Selections may be in any order.
 pub fn build(patch: &FilePatch, selections: &[HunkSelection]) -> Result<String, BuildError> {
+    assemble(patch, selections, false)
+}
+
+/// Build the patch that undoes the selection.
+///
+/// It is still a plain patch from the content the diff was taken against to the
+/// content on disk; what changes is which of the two sides an unselected change
+/// is kept on. `git apply --reverse` then puts back what the selection took out
+/// and takes out what it put back.
+pub fn build_reverse(
+    patch: &FilePatch,
+    selections: &[HunkSelection],
+) -> Result<String, BuildError> {
+    assemble(patch, selections, true)
+}
+
+fn assemble(
+    patch: &FilePatch,
+    selections: &[HunkSelection],
+    reverse: bool,
+) -> Result<String, BuildError> {
     if patch.binary {
         return Err(BuildError::Binary);
     }
@@ -325,62 +422,70 @@ pub fn build(patch: &FilePatch, selections: &[HunkSelection]) -> Result<String, 
         return Err(BuildError::Empty);
     }
 
-    // Selections are merged per hunk: two selections inside one hunk still have
-    // to travel as a single contiguous hunk (a patch cannot express two
-    // disconnected slices of one hunk without inventing extra context), so the
-    // smallest range covering both is what the person sees applied. The UI
-    // produces one selection per hunk anyway — a click selects the whole hunk,
-    // a drag selects one range — so merging only settles the edge case of
-    // overlapping gestures and keeps the geometry honest.
-    let mut spans: Vec<Option<(usize, usize)>> = vec![None; patch.hunks.len()];
+    // Selections are collected per hunk into the line ranges they cover: two
+    // selections inside one hunk still travel as a single contiguous hunk (a
+    // patch cannot express two disconnected slices of one hunk without filling
+    // the gap with context), so the ranges are kept as they are and the gap is
+    // rendered as context. Overlapping gestures simply select a line twice.
+    let mut spans: Vec<Option<Vec<RangeInclusive<usize>>>> = vec![None; patch.hunks.len()];
     for selection in selections {
         let hunk = patch
             .hunks
             .get(selection.hunk)
             .ok_or(BuildError::NoSuchHunk(selection.hunk))?;
-        let span = match &selection.lines {
+        let ranges = match &selection.lines {
             None => {
                 if hunk.lines.is_empty() {
-                    None
+                    Vec::new()
                 } else {
-                    Some((0, hunk.lines.len() - 1))
+                    // `once` rather than `vec![0..=..]`: a single range in a
+                    // literal reads like a mistake to clippy, and here the
+                    // vector is the point.
+                    std::iter::once(0..=hunk.lines.len() - 1).collect()
                 }
             }
-            Some(range) => {
-                let (start, end) = (*range.start(), *range.end());
-                if start > end || end >= hunk.lines.len() {
-                    return Err(BuildError::BadRange {
-                        hunk: selection.hunk,
-                        lines: hunk.lines.len(),
-                    });
-                }
-                Some((start, end))
-            }
+            Some(ranges) => ranges.clone(),
         };
-        if let Some((start, end)) = span {
-            let slot = &mut spans[selection.hunk];
-            *slot = Some(match *slot {
-                Some((known_start, known_end)) => (known_start.min(start), known_end.max(end)),
-                None => (start, end),
+        if ranges
+            .iter()
+            .any(|range| range.start() > range.end() || *range.end() >= hunk.lines.len())
+        {
+            return Err(BuildError::BadRange {
+                hunk: selection.hunk,
+                lines: hunk.lines.len(),
             });
         }
+        if ranges.is_empty() {
+            continue;
+        }
+        spans[selection.hunk]
+            .get_or_insert_with(Vec::new)
+            .extend(ranges);
     }
 
     let mut rendered: Vec<String> = Vec::new();
     for (index, hunk) in patch.hunks.iter().enumerate() {
-        let Some((start, end)) = spans[index] else {
+        let Some(ranges) = spans[index].as_ref() else {
             continue;
         };
         // Context-only selections are a no-op for git, and a patch made of them
-        // would either be rejected or rewrite nothing.
-        let changes = hunk.lines[start..=end]
+        // would either be rejected or rewrite nothing. They are dropped range by
+        // range rather than span by span: a split-view drag selects the lines of
+        // both sides of a context row, and that on its own changes nothing.
+        let ranges: Vec<RangeInclusive<usize>> = ranges
             .iter()
-            .any(|line| matches!(line.kind, LineKind::Add | LineKind::Del));
-        if !changes {
+            .filter(|range| {
+                hunk.lines[*range.start()..=*range.end()]
+                    .iter()
+                    .any(|line| matches!(line.kind, LineKind::Add | LineKind::Del))
+            })
+            .cloned()
+            .collect();
+        if ranges.is_empty() {
             continue;
         }
-        if let Some(hunk) = render_hunk(hunk, start, end) {
-            rendered.push(hunk);
+        if let Some(hunk_text) = render_hunk(hunk, &ranges, reverse) {
+            rendered.push(hunk_text);
         }
     }
     if rendered.is_empty() {
@@ -401,8 +506,10 @@ pub fn build(patch: &FilePatch, selections: &[HunkSelection]) -> Result<String, 
     // Neither `--- /dev/null` nor `+++ /dev/null` is enough for git on its own:
     // a header whose two names differ is read as a rename (`dev/null => path`),
     // so the creation has to be announced explicitly, with the mode git picked —
-    // an executable or a symlink must not come back as a plain file.
-    let added = patch.change == Some(Change::Added);
+    // an executable or a symlink must not come back as a plain file. A patch
+    // applied in reverse creates nothing, though: it takes lines out of a file
+    // that is already on disk, so it is named like any other patch.
+    let added = patch.change == Some(Change::Added) && !reverse;
     if added {
         let mode = patch.mode.as_deref().unwrap_or("100644");
         out.push_str(&format!("new file mode {mode}\n"));

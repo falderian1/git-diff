@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Structure 03 — stacked workbench</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .v3-shell{display:grid;grid-template-columns:268px minmax(0,1fr);min-height:500px;flex:1}
+  .v3-left{border-right:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;min-width:0}
+  .v3-pane{display:flex;flex-direction:column;min-height:0}
+  .v3-pane.changes{flex:1.2}
+  .v3-pane.staged{flex:1;border-top:1px solid var(--border)}
+  .v3-pane .grouphead{background:var(--panel-2);border-bottom:1px solid var(--border);padding:7px 10px}
+  .v3-pane .list{padding:4px 0;overflow:hidden}
+  .v3-pane.staged .list{flex:1}
+  .v3-compose{border-top:1px solid var(--border);padding:9px}
+  .v3-compose input{width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);font:11px var(--mono);padding:6px}
+  .v3-compose input:focus{outline:1px solid var(--accent);outline-offset:1px}
+  .v3-compose button{width:100%;margin-top:6px;background:var(--accent);color:var(--on-accent);border:0;font:600 11px var(--mono);padding:7px;cursor:pointer}
+  @media(max-width:760px){.v3-shell{grid-template-columns:1fr}.v3-left{border-right:0;border-bottom:1px solid var(--border)}.v3-pane.changes,.v3-pane.staged{min-height:140px}}
+</style>
+</head>
+<body>
+  <div class="intro">
+    <span class="tag">Structure 03</span>
+    <h1>Stacked workbench</h1>
+    <span class="thesis">Changes and staged files live in two permanent panes, so staging is visible without switching sections. The diff view, tabs and command line are unchanged.</span>
+  </div>
+
+  <div class="frame">
+    <div class="topline"><span class="repo">repo</span><span>main</span><span class="git">git-diff</span></div>
+    <nav class="tabs" aria-label="Places">
+      <span class="tab on">1 changes</span><span class="tab">2 history</span><span class="tab">3 branches</span><span class="tab">4 stash</span><span class="tab">5 merge</span>
+      <span class="counts"><b>3</b> staged &nbsp; <b>1</b> changes &nbsp; <b>0</b> conflicts &nbsp; <b>1</b> untracked</span>
+    </nav>
+
+    <div class="v3-shell">
+      <div class="v3-left">
+        <section class="v3-pane changes" aria-label="Changes">
+          <div class="grouphead"><span>Changes</span><b>1</b></div>
+          <div class="list">
+            <div class="frow on"><span class="letter m">M</span><span class="path">Cargo.toml</span><span class="stat">+1 −1</span></div>
+          </div>
+        </section>
+        <section class="v3-pane staged" aria-label="Staged">
+          <div class="grouphead"><span>Staged</span><b>3</b></div>
+          <div class="list">
+            <div class="frow"><span class="letter m">M</span><span class="path">Cargo.toml</span><span class="stat">+1</span></div>
+            <div class="frow"><span class="letter m">M</span><span class="path">README.md</span><span class="stat">+1</span></div>
+            <div class="frow"><span class="letter">R</span><span class="path">src/core.rs</span><span class="stat">R</span></div>
+          </div>
+          <div class="v3-compose">
+            <input aria-label="Commit message" placeholder="Message (Ctrl+Enter to commit)">
+            <button type="button">Commit</button>
+          </div>
+        </section>
+      </div>
+
+      <section class="diffview" aria-label="Diff view">
+        <div class="diffhead"><span class="name"><em>Cargo.toml</em> (Working Tree)</span><span class="mode">+1 −1 split</span></div>
+        <div class="diffbody">
+          <div class="side" aria-label="Original">
+            <div class="dline"><span class="num">1</span><span class="sig"> </span><span class="code">[package]</span></div>
+            <div class="dline"><span class="num">2</span><span class="sig"> </span><span class="code">name = <span class="st">"demo"</span></span></div>
+            <div class="dline del"><span class="num">3</span><span class="sig">−</span><span class="code">version = <span class="st">"0.1.0"</span></span></div>
+            <div class="dline"><span class="num">4</span><span class="sig"> </span><span class="code">edition = <span class="st">"2021"</span></span></div>
+            <div class="dline"><span class="num">5</span><span class="sig"> </span><span class="code">license = <span class="st">"MIT"</span></span></div>
+            <div class="dline"><span class="num">6</span><span class="sig"> </span><span class="code">description = <span class="st">"demo crate"</span></span></div>
+            <div class="dline"><span class="num">7</span><span class="sig"> </span><span class="code"></span></div>
+            <div class="dline"><span class="num">8</span><span class="sig"> </span><span class="code">[dependencies]</span></div>
+            <div class="dline"><span class="num">9</span><span class="sig"> </span><span class="code">serde = <span class="st">"1"</span></span></div>
+          </div>
+          <div class="side" aria-label="Modified">
+            <div class="dline"><span class="num">1</span><span class="sig"> </span><span class="code">[package]</span></div>
+            <div class="dline"><span class="num">2</span><span class="sig"> </span><span class="code">name = <span class="st">"demo"</span></span></div>
+            <div class="dline add cursor"><span class="num">3</span><span class="sig">+</span><span class="code">version = <span class="wa">"0.2.0"</span></span></div>
+            <div class="dline"><span class="num">4</span><span class="sig"> </span><span class="code">edition = <span class="st">"2021"</span></span></div>
+            <div class="dline"><span class="num">5</span><span class="sig"> </span><span class="code">license = <span class="st">"MIT"</span></span></div>
+            <div class="dline"><span class="num">6</span><span class="sig"> </span><span class="code">description = <span class="st">"demo crate"</span></span></div>
+            <div class="dline"><span class="num">7</span><span class="sig"> </span><span class="code"></span></div>
+            <div class="dline"><span class="num">8</span><span class="sig"> </span><span class="code">[dependencies]</span></div>
+            <div class="dline"><span class="num">9</span><span class="sig"> </span><span class="code">serde = <span class="st">"1"</span></span></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="cmdline">
+      <span class="file">Cargo.toml</span>
+      <span><b>q</b> quit</span><span><b>space</b> stage</span><span><b>tab</b> diff</span><span><b>z</b> zoom</span>
+      <span><b>m</b> mark</span><span><b>x</b> discard</span><span><b>c</b> commit</span><span><b>/</b> filter</span>
+      <span class="settings"><b>f1</b> settings</span>
+    </div>
+  </div>
+
+  <div class="note"><span><b>Changed</b> file list split into two permanent panes</span><span><b>Frozen</b> tabs, command line, settings access, diff view</span></div>
+</body>
+</html>

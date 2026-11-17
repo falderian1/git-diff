@@ -6,7 +6,6 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
@@ -14,6 +13,7 @@ use crate::app::App;
 use crate::history::{History, Inspector, relative, short, timestamp};
 use crate::term::theme::Theme;
 use crate::ui::diff as diffpane;
+use crate::ui::layout::{GUTTER, divider};
 
 /// Column widths of the non-subject blocks on a list row.
 const AUTHOR_WIDTH: usize = 14;
@@ -306,10 +306,10 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let left_width = (area.width / 3)
         .clamp(26, 46)
-        .min(area.width.saturating_sub(12));
+        .min(area.width.saturating_sub(12 + GUTTER));
     let columns = Layout::horizontal([
         Constraint::Length(left_width),
-        Constraint::Length(1),
+        Constraint::Length(GUTTER),
         Constraint::Min(10),
     ])
     .split(body);
@@ -325,20 +325,7 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     // The divider only speaks for the file column: heavy and accented while it
     // owns the keys, plain otherwise. The patch says the same thing with the bar
     // in its own header.
-    let divider = if on_files {
-        ratatui::widgets::Block::new()
-            .borders(ratatui::widgets::Borders::LEFT)
-            .border_set(symbols::border::Set {
-                vertical_left: "┃",
-                ..symbols::border::PLAIN
-            })
-            .border_style(theme.title)
-    } else {
-        ratatui::widgets::Block::new()
-            .borders(ratatui::widgets::Borders::LEFT)
-            .border_style(theme.dim)
-    };
-    frame.render_widget(divider, columns[1]);
+    divider(frame, columns[1], on_files, &theme);
     diffpane::draw_patch(
         frame,
         inspector.patch.as_mut(),

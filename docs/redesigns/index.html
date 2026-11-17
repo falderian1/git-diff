@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git-diff — structure studies</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .wrap{width:100%;max-width:1040px}
+  header{border-bottom:1px solid var(--border);padding-bottom:18px;margin-bottom:8px}
+  header h1{font-size:20px;font-weight:600;margin:0 0 8px}
+  header p{color:var(--muted);max-width:660px;margin:0;font-size:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:14px;margin-top:24px}
+  a.card{display:block;text-decoration:none;color:inherit;border:1px solid var(--border);background:var(--panel);padding:18px;transition:border-color .2s}
+  a.card:hover,a.card:focus-visible{border-color:var(--accent);outline:none}
+  a.card .tag{font-size:10px;color:var(--accent)}
+  a.card h2{font-size:16px;margin:7px 0 8px}
+  a.card p{font-size:11.5px;color:var(--muted);margin:0}
+  .mini{display:grid;gap:4px;height:44px;margin-top:16px}
+  .mini i{display:block;background:var(--border)}
+  .m1{grid-template-columns:24px 44px 1fr}.m1 i{height:100%}
+  .m2{grid-template-rows:18px 1fr}.m2 i:first-child{height:14px}
+  .m3{grid-template-columns:54px 1fr}.m3 i:first-child{height:100%}
+  .foot{margin-top:28px;border-top:1px solid var(--border);padding-top:14px;font-size:11px;color:var(--muted)}
+  .foot b{color:var(--text);font-weight:500}
+  @media(prefers-reduced-motion:reduce){a.card{transition:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>git-diff — structure studies</h1>
+    <p>Three ways to arrange the worktree navigation. The place tabs, command line, settings access and split diff view are frozen and identical in every study.</p>
+  </header>
+
+  <div class="grid">
+    <a class="card" href="01-section-rail.html">
+      <span class="tag">Study 01</span>
+      <h2>Section rail</h2>
+      <p>Buckets become a navigation column. The file column shows only the selected bucket, beside the unchanged diff view.</p>
+      <div class="mini m1"><i></i><i></i><i></i></div>
+    </a>
+    <a class="card" href="02-horizontal-band.html">
+      <span class="tag">Study 02</span>
+      <h2>Horizontal band</h2>
+      <p>The file list rotates above the patch with buckets as inline group labels. The diff view keeps its form and gains full width.</p>
+      <div class="mini m2"><i></i><i></i></div>
+    </a>
+    <a class="card" href="03-stacked-workbench.html">
+      <span class="tag">Study 03</span>
+      <h2>Stacked workbench</h2>
+      <p>Changes and staged files sit in two permanent panes, so staging is always visible without switching sections.</p>
+      <div class="mini m3"><i></i><i></i></div>
+    </a>
+  </div>
+
+  <div class="foot"><b>Frozen across all studies</b>: place tabs with counts, bottom command line with key hints, F1 settings entry, and the split diff view with gutters, line numbers and word emphasis.</div>
+</div>
+</body>
+</html>

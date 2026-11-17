@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Structure 01 — section rail</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .v1-shell{display:grid;grid-template-columns:140px 232px minmax(0,1fr);min-height:500px;flex:1}
+  .v1-buckets{border-right:1px solid var(--border);background:var(--panel);padding:10px 0}
+  .v1-bucket{display:block;width:100%;text-align:left;padding:10px 12px;border:0;border-left:3px solid transparent;background:transparent;color:var(--muted);font:11.5px var(--mono);cursor:pointer}
+  .v1-bucket b{display:block;color:var(--text);font-size:12px;font-weight:500;margin-bottom:3px}
+  .v1-bucket.on{background:var(--panel-2);border-left-color:var(--accent)}
+  .v1-bucket.on b{color:var(--accent)}
+  .v1-bucket:hover:not(.on){background:var(--panel-2)}
+  .v1-files{border-right:1px solid var(--border);background:var(--panel);display:flex;flex-direction:column;min-width:0}
+  .v1-files .v1-list{flex:1;overflow:hidden;padding:4px 0}
+  .v1-compose{border-top:1px solid var(--border);padding:10px}
+  .v1-compose input{width:100%;background:var(--bg);border:1px solid var(--border);color:var(--text);font:11px var(--mono);padding:7px}
+  .v1-compose input:focus{outline:1px solid var(--accent);outline-offset:1px}
+  .v1-compose button{width:100%;margin-top:7px;background:var(--accent);color:var(--on-accent);border:0;font:600 11px var(--mono);padding:8px;cursor:pointer}
+  @media(max-width:900px){.v1-shell{grid-template-columns:120px minmax(0,1fr)}.v1-files{border-right:0}}
+  @media(max-width:640px){.v1-shell{grid-template-columns:1fr}.v1-buckets{display:flex;border-right:0;border-bottom:1px solid var(--border);padding:0}.v1-bucket{flex:1;text-align:center;border-left:0;border-bottom:3px solid transparent}.v1-bucket.on{border-left:0;border-bottom-color:var(--accent)}}
+</style>
+</head>
+<body>
+  <div class="intro">
+    <span class="tag">Structure 01</span>
+    <h1>Section rail</h1>
+    <span class="thesis">Buckets become a navigation column of their own. The file list shows only the chosen bucket; tabs, command line, settings and the diff view stay untouched.</span>
+  </div>
+
+  <div class="frame">
+    <div class="topline"><span class="repo">repo</span><span>main</span><span class="git">git-diff</span></div>
+    <nav class="tabs" aria-label="Places">
+      <span class="tab on">1 changes</span><span class="tab">2 history</span><span class="tab">3 branches</span><span class="tab">4 stash</span><span class="tab">5 merge</span>
+      <span class="counts"><b>3</b> staged &nbsp; <b>1</b> changes &nbsp; <b>0</b> conflicts &nbsp; <b>1</b> untracked</span>
+    </nav>
+
+    <div class="v1-shell">
+      <nav class="v1-buckets" aria-label="Change buckets">
+        <button class="v1-bucket" type="button"><b>Staged</b>3 files</button>
+        <button class="v1-bucket on" type="button"><b>Changes</b>1 file</button>
+        <button class="v1-bucket" type="button"><b>Conflicts</b>none</button>
+        <button class="v1-bucket" type="button"><b>Untracked</b>1 file</button>
+      </nav>
+
+      <div class="v1-files">
+        <div class="v1-list">
+          <div class="grouphead"><span>Changes</span><b>1</b></div>
+          <div class="frow on"><span class="letter m">M</span><span class="path">Cargo.toml</span><span class="stat">+1 −1</span></div>
+        </div>
+        <div class="v1-compose">
+          <input aria-label="Commit message" placeholder="Message (Ctrl+Enter to commit)">
+          <button type="button">Commit</button>
+        </div>
+      </div>
+
+      <section class="diffview" aria-label="Diff view">
+        <div class="diffhead"><span class="name"><em>Cargo.toml</em> (Working Tree)</span><span class="mode">+1 −1 split</span></div>
+        <div class="diffbody">
+          <div class="side" aria-label="Original">
+            <div class="dline"><span class="num">1</span><span class="sig"> </span><span class="code">[package]</span></div>
+            <div class="dline"><span class="num">2</span><span class="sig"> </span><span class="code">name = <span class="st">"demo"</span></span></div>
+            <div class="dline del"><span class="num">3</span><span class="sig">−</span><span class="code">version = <span class="st">"0.1.0"</span></span></div>
+            <div class="dline"><span class="num">4</span><span class="sig"> </span><span class="code">edition = <span class="st">"2021"</span></span></div>
+            <div class="dline"><span class="num">5</span><span class="sig"> </span><span class="code">license = <span class="st">"MIT"</span></span></div>
+            <div class="dline"><span class="num">6</span><span class="sig"> </span><span class="code">description = <span class="st">"demo crate"</span></span></div>
+            <div class="dline"><span class="num">7</span><span class="sig"> </span><span class="code"></span></div>
+            <div class="dline"><span class="num">8</span><span class="sig"> </span><span class="code">[dependencies]</span></div>
+            <div class="dline"><span class="num">9</span><span class="sig"> </span><span class="code">serde = <span class="st">"1"</span></span></div>
+          </div>
+          <div class="side" aria-label="Modified">
+            <div class="dline"><span class="num">1</span><span class="sig"> </span><span class="code">[package]</span></div>
+            <div class="dline"><span class="num">2</span><span class="sig"> </span><span class="code">name = <span class="st">"demo"</span></span></div>
+            <div class="dline add cursor"><span class="num">3</span><span class="sig">+</span><span class="code">version = <span class="wa">"0.2.0"</span></span></div>
+            <div class="dline"><span class="num">4</span><span class="sig"> </span><span class="code">edition = <span class="st">"2021"</span></span></div>
+            <div class="dline"><span class="num">5</span><span class="sig"> </span><span class="code">license = <span class="st">"MIT"</span></span></div>
+            <div class="dline"><span class="num">6</span><span class="sig"> </span><span class="code">description = <span class="st">"demo crate"</span></span></div>
+            <div class="dline"><span class="num">7</span><span class="sig"> </span><span class="code"></span></div>
+            <div class="dline"><span class="num">8</span><span class="sig"> </span><span class="code">[dependencies]</span></div>
+            <div class="dline"><span class="num">9</span><span class="sig"> </span><span class="code">serde = <span class="st">"1"</span></span></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <div class="cmdline">
+      <span class="file">Cargo.toml</span>
+      <span><b>q</b> quit</span><span><b>space</b> stage</span><span><b>tab</b> diff</span><span><b>z</b> zoom</span>
+      <span><b>m</b> mark</span><span><b>x</b> discard</span><span><b>c</b> commit</span><span><b>/</b> filter</span>
+      <span class="settings"><b>f1</b> settings</span>
+    </div>
+  </div>
+
+  <div class="note"><span><b>Changed</b> bucket rail added; file list narrowed to one bucket</span><span><b>Frozen</b> tabs, command line, settings access, diff view</span></div>
+</body>
+</html>

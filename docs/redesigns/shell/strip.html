@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strip — full app snapshot</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+
+.shell-head{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border);font-size:12px}
+.shell-head .repo{font-weight:600}
+.shell-head .branch{color:var(--accent)}
+.shell-head .counts{display:flex;gap:12px;color:var(--muted);font-size:10.5px;font-variant-numeric:tabular-nums}
+.shell-head .counts b{font-weight:500;color:var(--text)}
+.shell-head .job{margin-left:auto;color:var(--muted);font-size:10.5px}
+.shell-head .where,.shell-head .filter,.shell-head .pos{margin-left:auto;color:var(--accent);font-size:10.5px;font-variant-numeric:tabular-nums}
+.shell-foot{display:flex;align-items:center;gap:18px;flex-wrap:wrap;padding:8px 12px;background:var(--panel);border-top:1px solid var(--border);font-size:11px}
+.places{display:flex;gap:13px;flex-wrap:wrap;color:var(--muted)}
+.places i{font-style:normal;color:var(--border);margin-right:4px}
+.places .on{color:var(--text);border-bottom:1px solid var(--accent)}
+.places .on i{color:var(--accent)}
+.keys{margin-left:auto;display:flex;gap:12px;flex-wrap:wrap;color:var(--muted);font-size:10.5px}
+.keys b{font-weight:400;color:var(--text)}
+.keys .place{color:var(--accent)}
+.file-list{padding:8px 0}
+.grouphead{display:flex;justify-content:space-between;padding:8px 10px 4px;font-size:10.5px;color:var(--muted)}
+.grouphead b{color:var(--text);font-weight:500}
+.shell-title{display:flex;align-items:center;gap:8px;padding:8px 10px;border-bottom:1px solid var(--border);font-size:11px;color:var(--text)}
+.shell-title .tail{margin-left:auto;color:var(--muted);font-size:10px}
+@media(max-width:820px){.shell-head .counts{margin-left:0;width:100%}.keys{margin-left:0;width:100%}}
+
+.strip .work{display:grid;grid-template-rows:auto minmax(0,1fr)}
+.strip .file-list{border-bottom:1px solid var(--border);padding:7px 10px;display:flex;gap:6px;overflow:hidden}
+.strip .frow{padding:4px 8px;border:1px solid var(--border);flex:0 0 auto}
+.strip .frow.on{border-color:var(--accent)}
+
+</style>
+</head>
+<body>
+  <header class="intro">
+    <span class="tag">Full app snapshot</span>
+    <h1>Strip</h1>
+    <span class="thesis">The diff view stays exactly as it is. Files move into a horizontal strip above the patch, with the filter in the header.</span>
+    <nav class="studies" aria-label="Shell studies">
+      <a href="manifest.html">Manifest</a>
+      <a href="rail.html">Rail</a>
+      <a href="strip.html" aria-current="page">Strip</a>
+      <a href="index.html">Index</a>
+      <a href="dock.html">Dock</a>
+    </nav>
+  </header>
+
+  <div class="frame shell strip">
+    <div class="shell-head"><span class="repo">git-diff</span><span class="branch">main ↑2 ↓1</span><span class="filter">/ Cargo</span>
+      <div class="counts"><span><b>3</b> staged</span><span><b>1</b> changes</span><span><b>0</b> conflicts</span><span><b>1</b> untracked</span></div></div>
+    <div class="work">
+      <nav class="file-list" aria-label="Files">
+        <div class="frow"><span class="letter a">M</span><span class="path">Cargo.toml</span><span class="stat">+1</span></div>
+        <div class="frow"><span class="letter a">M</span><span class="path">README.md</span><span class="stat">+1</span></div>
+        <div class="frow"><span class="letter a">R</span><span class="path">src/core.rs</span><span class="stat">R</span></div>
+        <div class="frow on"><span class="letter">M</span><span class="path">Cargo.toml</span><span class="stat">+1 −1</span></div>
+        <div class="frow"><span class="letter u">?</span><span class="path">notes.txt</span><span class="stat">+1</span></div>
+      </nav>
+      <section class="diffview" aria-label="Diff view">
+        <div class="diffhead"><span class="name"><em>Cargo.toml</em> (Working Tree)</span><span class="mode">+1 −1 split</span></div>
+        <div class="diffbody">
+          <div class="side" aria-label="Original">
+            <div class="dline"><span class="num">1</span><span class="sig"> </span><span class="code">[package]</span></div>
+            <div class="dline"><span class="num">2</span><span class="sig"> </span><span class="code">name = <span class="st">"demo"</span></span></div>
+            <div class="dline del"><span class="num">3</span><span class="sig">−</span><span class="code">version = <span class="st">"0.1.0"</span></span></div>
+            <div class="dline"><span class="num">4</span><span class="sig"> </span><span class="code">edition = <span class="st">"2021"</span></span></div>
+            <div class="dline"><span class="num">5</span><span class="sig"> </span><span class="code">license = <span class="st">"MIT"</span></span></div>
+            <div class="dline"><span class="num">6</span><span class="sig"> </span><span class="code">description = <span class="st">"demo crate"</span></span></div>
+            <div class="dline"><span class="num">7</span><span class="sig"> </span><span class="code"></span></div>
+            <div class="dline"><span class="num">8</span><span class="sig"> </span><span class="code">[dependencies]</span></div>
+            <div class="dline"><span class="num">9</span><span class="sig"> </span><span class="code">serde = <span class="st">"1"</span></span></div>
+          </div>
+          <div class="side" aria-label="Modified">
+            <div class="dline"><span class="num">1</span><span class="sig"> </span><span class="code">[package]</span></div>
+            <div class="dline"><span class="num">2</span><span class="sig"> </span><span class="code">name = <span class="st">"demo"</span></span></div>
+            <div class="dline add cursor"><span class="num">3</span><span class="sig">+</span><span class="code">version = <span class="wa">"0.2.0"</span></span></div>
+            <div class="dline"><span class="num">4</span><span class="sig"> </span><span class="code">edition = <span class="st">"2021"</span></span></div>
+            <div class="dline"><span class="num">5</span><span class="sig"> </span><span class="code">license = <span class="st">"MIT"</span></span></div>
+            <div class="dline"><span class="num">6</span><span class="sig"> </span><span class="code">description = <span class="st">"demo crate"</span></span></div>
+            <div class="dline"><span class="num">7</span><span class="sig"> </span><span class="code"></span></div>
+            <div class="dline"><span class="num">8</span><span class="sig"> </span><span class="code">[dependencies]</span></div>
+            <div class="dline"><span class="num">9</span><span class="sig"> </span><span class="code">serde = <span class="st">"1"</span></span></div>
+          </div>
+        </div>
+      </section>
+    </div>
+    <div class="shell-foot">
+      <nav class="places" aria-label="Places"><span class="on"><i>1</i>changes</span><span><i>2</i>history</span><span><i>3</i>branches</span><span><i>4</i>stash</span><span><i>5</i>merge</span></nav>
+      <div class="keys"><span class="place"><b>1–5</b> place</span><span><b>space</b> stage</span><span><b>tab</b> patch</span><span><b>f1 ?</b> more</span></div>
+    </div>
+  </div>
+
+  <footer class="note">
+    <span><b>Frozen</b> the side-by-side diff is the unchanged component from <code>base.css</code>.</span>
+    <span><b>Rebuilt</b> filter header, horizontal file strip and ruled place footer</span>
+  </footer>
+</body>
+</html>

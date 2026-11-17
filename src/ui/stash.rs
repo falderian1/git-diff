@@ -14,6 +14,7 @@ use crate::history::relative;
 use crate::stash::Stash;
 use crate::term::theme::Theme;
 use crate::ui::diff as diffpane;
+use crate::ui::layout::{GUTTER, divider};
 
 /// Width of the right-hand date block on a stash row.
 const DATE_WIDTH: usize = 10;
@@ -184,10 +185,10 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
     // already expects a patch to be: a narrow list, a divider, the diff.
     let width = (area.width / 4)
         .clamp(24, 34)
-        .min(area.width.saturating_sub(32));
+        .min(area.width.saturating_sub(32 + GUTTER));
     let [list, divider_area, patch] = Layout::horizontal([
         Constraint::Length(width),
-        Constraint::Length(1),
+        Constraint::Length(GUTTER),
         Constraint::Min(10),
     ])
     .areas(area);
@@ -243,18 +244,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     frame.render_widget(Paragraph::new(lines), list);
 
-    let divider = ratatui::widgets::Block::new()
-        .borders(ratatui::widgets::Borders::LEFT)
-        .border_set(if on_files {
-            ratatui::symbols::border::Set {
-                vertical_left: "┃",
-                ..ratatui::symbols::border::PLAIN
-            }
-        } else {
-            ratatui::symbols::border::PLAIN
-        })
-        .border_style(if on_files { theme.title } else { theme.dim });
-    frame.render_widget(divider, divider_area);
+    divider(frame, divider_area, on_files, theme);
 
     let theme_owned = app.theme;
     let on_patch = app.focus == crate::app::Focus::Diff;

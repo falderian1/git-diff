@@ -1,40 +1,40 @@
 repo  main  origin/main
-1 changes  2 history  3 branches  4 stash  5 merge   2 stashes
-▌ stash@{0}                   ┃   notes.txt ·  stash@{0}                                                       +1 split
- notes.txt +1                 ┃ ▌1+ scratch                                                                           ▌
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
-                              ┃
+2 stashes
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+▌ stash@{0}                    ┃    notes.txt ·  stash@{0}                                                     +1 split
+ notes.txt +1                  ┃  ▌1+ scratch                                                                         ▌
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+                               ┃
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+repo │ 1 changes(0)  2 history(0)  3 branches(0)  4 stash(2)  5 merge(0)
 stash@{0}   esc list  j/k file  | layout  q quit

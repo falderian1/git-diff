@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chrome study — Breadcrumb</title>
+<style>
+:root{
+  --ink:#10191f;--surface:#18242b;--line:#31434c;
+  --chalk:#e5e2d8;--ash:#93a0a4;--brass:#d7a84a;
+  --tide:#6ea8a0;--ember:#c96f62;--iris:#9a86c4;--sky:#7ea8bd;
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Code",Menlo,Consolas,monospace;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--ink);color:var(--chalk);font:13px/1.55 var(--mono);padding:34px 22px 48px;display:flex;justify-content:center}
+.page{width:100%;max-width:114ch}
+.intro{border-bottom:1px solid var(--line);padding-bottom:18px;margin-bottom:26px}
+.kicker{font-size:11px;color:var(--brass);margin:0 0 7px;letter-spacing:.08em}
+.intro h1{font:400 clamp(28px,5vw,40px)/1.05 var(--serif);letter-spacing:-.02em;margin:0 0 9px}
+.thesis{margin:0;max-width:68ch;color:var(--ash);font-size:12.5px}
+.studies{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:17px;font-size:11px}
+.studies a{color:var(--ash);text-decoration:none;border-bottom:1px solid transparent}
+.studies a:hover,.studies a:focus-visible{color:var(--chalk);border-color:var(--brass);outline:none}
+.studies a[aria-current]{color:var(--brass)}
+.term{border:1px solid var(--line);background:var(--ink)}
+.head{display:flex;align-items:baseline;gap:13px;flex-wrap:wrap;padding:8px 13px;background:var(--surface);border-bottom:1px solid var(--line)}
+.head .repo{font-weight:600}
+.head .branch{color:var(--brass)}
+.head .job{margin-left:auto;color:var(--ash);font-size:10.5px}
+.head .counts{display:flex;gap:11px;color:var(--ash);font-size:10.5px;font-variant-numeric:tabular-nums}
+.head .counts b{font-weight:500}
+.head .counts .s b{color:var(--tide)}
+.head .counts .c b{color:var(--ember)}
+.head .counts .f b{color:var(--iris)}
+.head .counts .u b{color:var(--sky)}
+.stage{display:grid;grid-template-columns:minmax(0,32%) minmax(0,68%);min-height:340px;color:var(--ash)}
+.files{border-right:1px solid var(--line);padding:8px 0}
+.file{padding:5px 12px;display:flex;gap:9px;font-size:11.5px;white-space:nowrap}
+.file .letter{width:11px;color:var(--ember)}
+.file .letter.a{color:var(--tide)}
+.file .letter.u{color:var(--sky)}
+.file .stat{margin-left:auto;color:var(--line);font-variant-numeric:tabular-nums}
+.file.on{background:var(--surface);color:var(--chalk);box-shadow:inset 3px 0 var(--brass)}
+.patch{padding:8px 0;overflow:hidden}
+.patch .title{padding:0 12px 7px;border-bottom:1px solid var(--line);color:var(--chalk);font-size:11.5px}
+.patch .title span{color:var(--brass)}
+.pl{display:grid;grid-template-columns:36px 14px 1fr;font-size:11.5px;min-height:22px;align-items:center}
+.pl .n{text-align:right;color:var(--line);padding-right:9px;font-size:10.5px}
+.pl .s{text-align:center;color:var(--line)}
+.pl.add{background:rgba(110,168,160,.09)}
+.pl.add .s{color:var(--tide)}
+.pl.del{background:rgba(201,111,98,.09)}
+.pl.del .s{color:var(--ember)}
+.foot{border-top:1px solid var(--line);background:var(--surface);padding:8px 13px;color:var(--ash);font-size:11px}
+.keys{display:flex;gap:12px;flex-wrap:wrap;font-size:10.5px;color:var(--ash)}
+.keys b{font-weight:400;color:var(--chalk)}
+.keys .place{color:var(--brass)}
+.note{border-top:1px solid var(--line);margin-top:26px;padding-top:14px;display:flex;flex-wrap:wrap;gap:6px 28px;font-size:11px;color:var(--ash)}
+.note b{font-weight:500;color:var(--chalk)}
+@media(max-width:760px){
+  body{padding:20px 12px 34px}
+  .head .counts{margin-left:0;width:100%}
+  .stage{grid-template-columns:1fr}
+  .files{border-right:0;border-bottom:1px solid var(--line)}
+}
+
+.foot{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
+.crumb{display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:10.5px}
+.crumb .sep{color:var(--line)}
+.crumb .here{color:var(--brass)}
+.crumb .pos{color:var(--ash);font-variant-numeric:tabular-nums}
+.switcher{display:flex;gap:11px;flex-wrap:wrap;font-size:10.5px}
+.switcher i{font-style:normal;color:var(--line);margin-right:4px}
+.switcher .on{color:var(--chalk);border-bottom:1px solid var(--brass);padding-bottom:1px}
+.switcher .on i{color:var(--brass)}
+.foot>.keys{margin-left:auto}
+@media(max-width:760px){.foot>.keys{margin-left:0;width:100%}}
+
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="intro">
+    <p class="kicker">Chrome study</p>
+    <h1>Breadcrumb</h1>
+    <p class="thesis">The footer keeps context and navigation together: a path ending in the current place, followed by the full five-place switcher. No destination is hidden behind a key you have to guess.</p>
+    <nav class="studies" aria-label="Chrome studies">
+      <a href="ledger.html">Ledger</a>
+      <a href="breadcrumb.html" aria-current="page">Breadcrumb</a>
+      <a href="signal-deck.html">Signal deck</a>
+    </nav>
+  </header>
+  <section class="term" aria-label="Breadcrumb header and footer preview">
+    <div class="head">
+      <span class="repo">git-diff</span><span class="branch">main ↑2 ↓1</span>
+      <div class="counts" aria-label="Section counts">
+        <span class="s"><b>3</b> staged</span><span class="c"><b>1</b> changes</span>
+        <span class="f"><b>0</b> conflicts</span><span class="u"><b>1</b> untracked</span>
+      </div>
+      <span class="job">… indexing 3 files</span>
+    </div>
+    <div class="stage">
+      <div class="files">
+        <div class="file"><span class="letter">M</span><span>README.md</span><span class="stat">+1</span></div>
+        <div class="file on"><span class="letter">M</span><span>Cargo.toml</span><span class="stat">+1 −1</span></div>
+        <div class="file"><span class="letter a">R</span><span>src/core.rs</span><span class="stat">R</span></div>
+        <div class="file"><span class="letter u">?</span><span>notes.txt</span><span class="stat">+1</span></div>
+      </div>
+      <div class="patch">
+        <div class="title"><span>Cargo.toml</span> &nbsp;working tree</div>
+        <div class="pl"><span class="n">1</span><span class="s"> </span><span>[package]</span></div>
+        <div class="pl"><span class="n">2</span><span class="s"> </span><span>name = "demo"</span></div>
+        <div class="pl del"><span class="n">3</span><span class="s">−</span><span>version = "0.1.0"</span></div>
+        <div class="pl add"><span class="n">3</span><span class="s">+</span><span>version = "0.2.0"</span></div>
+        <div class="pl"><span class="n">4</span><span class="s"> </span><span>edition = "2021"</span></div>
+      </div>
+    </div>
+    <div class="foot">
+<div class="crumb"><span>git-diff</span><span class="sep">/</span><span>main</span><span class="sep">/</span><span class="here">changes</span><span class="pos">1/5</span></div>
+<nav class="switcher" aria-label="Places">
+  <span class="on"><i>1</i>changes</span><span><i>2</i>history</span>
+  <span><i>3</i>branches</span><span><i>4</i>stash</span><span><i>5</i>merge</span>
+</nav>
+<div class="keys"><span class="place"><b>1–5</b> place</span><span><b>space</b> stage</span><span><b>tab</b> patch</span><span><b>f1 ?</b> more</span></div>
+</div>
+  </section>
+  <footer class="note">
+    <span><b>Usable</b> all five places, their digits and their state stay visible in the footer.</span>
+    <span><b>Minimal</b> the header remains identity and status only.</span>
+  </footer>
+</main>
+</body>
+</html>

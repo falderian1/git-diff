@@ -1,5 +1,7 @@
 repo  main  origin/main
-1 changes  2 history  3 branches  4 stash  5 merge   2 local  2 remote  1 tag
+2 local  2 remote  1 tag
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
  local:2  remotes:2  tags:1   / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  m/b merge  ?
 ▌ ● main  89b15f8
     feature ↑1 ↓0  90ddd3e
@@ -33,8 +35,6 @@ repo  main  origin/main
 
 
 
-
-
-
-
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+repo │ 1 changes(0)  2 history(0)  3 branches(2)  4 stash(0)  5 merge(0)
 main   enter checkout  n new  R rename  d delete  u upstream  m merge  b rebase  f fetch  p push  l pull
