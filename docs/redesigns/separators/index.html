@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Separator and focus studies</title>
+<style>
+:root{
+  --bg:#101519; --panel:#192228; --rule:#303e46;
+  --text:#dfe4e1; --dim:#849398; --focus:#a9c6d1;
+  --mono:"IBM Plex Mono","JetBrains Mono",ui-monospace,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--text);font:13px/1.6 var(--mono);padding:36px 20px 56px;display:flex;justify-content:center}
+.page{width:100%;max-width:104ch}
+header{border-bottom:1px solid var(--rule);padding-bottom:20px;margin-bottom:28px}
+h1{font:500 clamp(27px,4.8vw,40px)/1.1 var(--mono);letter-spacing:-.035em;margin:0 0 10px}
+.intro{margin:0;color:var(--dim);max-width:66ch;font-size:12.5px}
+.intro b{color:var(--text);font-weight:500}
+.rule{display:grid;grid-template-columns:2.5ch 1fr;gap:14px;padding:15px 0;border-bottom:1px solid var(--rule);align-items:baseline}
+.rule .sig{color:var(--focus);font-size:12px}
+.rule h2{font-size:15px;font-weight:500;margin:0 0 4px}
+.rule h2 a{color:var(--text);text-decoration:none;border-bottom:1px solid transparent}
+.rule h2 a:hover,.rule h2 a:focus-visible{border-bottom-color:var(--focus);outline:none}
+.rule p{margin:0;color:var(--dim);font-size:12px;max-width:70ch}
+.rule .sig.add{color:#74b59a}.rule .sig.del{color:#cf8379}.rule .sig.warn{color:#c9a86a}
+footer{margin-top:28px;color:var(--dim);font-size:11.5px;max-width:76ch}
+footer b{color:var(--text);font-weight:500}
+footer a{color:var(--focus)}
+@media(max-width:640px){body{padding:18px 12px 36px}.rule{grid-template-columns:1fr;gap:2px}}
+</style>
+</head>
+<body>
+<main class="page">
+  <header>
+    <h1>Separator and focus studies</h1>
+    <p class="intro">Five ways to answer one question in a terminal Git client: which pane owns the keys. Each study replaces the current heavier border with a different signal drawn from the vocabulary of diffs, gutters and shells. Open a study to see both focus states in the same frame.</p>
+  </header>
+
+  <div class="rule"><span class="sig">▌</span><div><h2><a href="gutter-carry.html">Gutter carry</a></h2><p>Focus widens and lights the line numbers of the active pane. The divider stays quiet. Best when the terminal strips colour, because width carries the signal.</p></div></div>
+  <div class="rule"><span class="sig add">█</span><div><h2><a href="hunk-ruler.html">Hunk ruler</a></h2><p>The divider becomes an overview ruler for the focused pane. Dots are context, solid cells are changes. Best when the reader wants to know where the edits are without looking away.</p></div></div>
+  <div class="rule"><span class="sig del">+</span><div><h2><a href="patch-seam.html">Patch seam</a></h2><p>The divider carries the focused pane's patch signs in order, with a bracket in the active header. Best when the seam should report content, not just ownership.</p></div></div>
+  <div class="rule"><span class="sig">┌</span><div><h2><a href="only-corners.html">Only corners</a></h2><p>Four corner cells and one pointer replace the box. Best when diff washes make a full border illegible and every column of width matters.</p></div></div>
+  <div class="rule"><span class="sig warn">❯</span><div><h2><a href="prompt-caret.html">Prompt caret</a></h2><p>The active pane borrows the shell's caret in its title and on its current row; the idle pane drops back. Best for readers who already read terminal prompts as focus markers.</p></div></div>
+
+  <footer><b>Shared ground.</b> Every study uses one monospace family, left aligned text, a single accent, and two rendered states of the same repository. There are no gradients, cards or decorative labels. Responsive rules stack the panes and turn the divider horizontal on narrow screens.</footer>
+</main>
+</body>
+</html>

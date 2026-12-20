@@ -1,0 +1,362 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git-diff — redesigns v3</title>
+<style>
+  :root{
+    --frame:#bfc2ba;
+    --frame-ink:#1b2529;
+    --frame-dim:#596367;
+    --t-bg:#0f1320;
+    --t-panel:#151a2a;
+    --t-bar:#1b2236;
+    --t-line:#2a3350;
+    --t-text:#ddd9ce;
+    --t-muted:#8d93a8;
+    --t-faint:#596178;
+    --t-signal:#8f9dff;
+    --t-add:#6fcb92;
+    --t-del:#ff837c;
+    --l-paper:#efeee8;
+    --l-sheet:#f8f7f2;
+    --l-ink:#17232b;
+    --l-muted:#56646a;
+    --l-faint:#8e9899;
+    --l-rule:#c9cdc5;
+    --l-focus:#2348e0;
+    --l-add:#0d6b4e;
+    --l-del:#a12d3b;
+    --mono:"CaskaydiaCove Nerd Font Mono","Cascadia Code","Noto Sans Mono","JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{background:var(--frame);color:var(--frame-ink);font:12px/1.6 var(--mono);-webkit-font-smoothing:antialiased}
+  a{color:inherit;text-decoration:none}
+  a:focus-visible{outline:2px solid currentColor;outline-offset:3px}
+
+  .top{
+    max-width:1360px;margin:0 auto;padding:18px 24px 16px;
+    display:flex;align-items:baseline;gap:16px;flex-wrap:wrap;
+  }
+  .top .mark{font-weight:700;color:#11191c}
+  .top .sub{color:var(--frame-dim)}
+  .top .note{margin-left:auto;color:var(--frame-dim);font-size:11px}
+
+  .split{max-width:1360px;margin:0 auto;padding:0 24px 26px;display:grid;grid-template-columns:1fr 1fr;gap:1px;background:var(--frame)}
+  .half{position:relative;display:flex;flex-direction:column;min-height:640px;padding:30px 32px 28px}
+  .half.dark{background:var(--t-bg);color:var(--t-text)}
+  .half.light{background:var(--l-sheet);color:var(--l-ink)}
+
+  .kicker{font-size:11px;letter-spacing:.01em}
+  .dark .kicker{color:var(--t-signal)}
+  .light .kicker{color:var(--l-focus)}
+  h1{margin:6px 0 8px;font-size:32px;line-height:1.1;font-weight:700;letter-spacing:-.04em}
+  .thesis{margin:0;max-width:46ch;font-size:13px;line-height:1.65}
+  .dark .thesis{color:var(--t-muted)}
+  .light .thesis{color:var(--l-muted)}
+  .thesis b{font-weight:600}
+  .dark .thesis b{color:var(--t-text)}
+  .light .thesis b{color:var(--l-ink)}
+
+  /* mini wireframes: pure blocks, one glance at the composition */
+  .preview{margin:24px 0 22px;padding:14px;min-height:176px;display:flex;flex-direction:column;font-size:9.5px;line-height:1.4}
+  .dark .preview{background:var(--t-panel);border:1px solid var(--t-line)}
+  .light .preview{background:var(--l-paper);border:1px solid var(--l-rule)}
+
+  .mini-ticker{flex:1;display:flex;min-height:126px}
+  .mt-rail{width:24px;flex:none;background:var(--t-bg);display:flex;flex-direction:column;align-items:center;gap:5px;padding:8px 0;color:var(--t-faint);font-weight:700;font-size:8px}
+  .mt-rail .on{color:var(--t-signal);box-shadow:inset 2px 0 var(--t-signal);width:100%;text-align:center;padding:1px 0;background:var(--t-bar)}
+  .mt-rail .gap{height:4px}
+  .mt-main{flex:1;min-width:0;display:flex;flex-direction:column}
+  .mt-head{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px 6px;color:var(--t-muted);font-size:8px}
+  .mt-head b{color:var(--t-text);font-size:10px}
+  .mt-diff{flex:1;background:var(--t-bg);display:flex;flex-direction:column}
+  .mt-bar{display:flex;align-items:center;gap:6px;padding:3px 9px;background:var(--t-bar);color:var(--t-signal);font-size:8px}
+  .mt-bar span{color:var(--t-faint)}
+  .mt-row{display:grid;grid-template-columns:1fr 1fr;height:9px;gap:1px;background:var(--t-line)}
+  .mt-row i{display:block;background:var(--t-bg)}
+  .mt-row i.d{background:#2c1b26}
+  .mt-row i.a{background:#14282a}
+  .mt-row i.w{background:var(--t-signal);height:3px;align-self:center;width:30%}
+  .mt-foot{display:flex;align-items:center;gap:8px;padding:5px 8px;background:var(--t-panel);border-top:1px solid var(--t-line);font-size:8px;color:var(--t-faint)}
+  .mt-foot b{background:var(--t-signal);color:var(--t-bg);padding:1px 5px;font-weight:700}
+  .mt-foot .rt{margin-left:auto}
+
+  .mini-lens{flex:1;display:flex;flex-direction:column;padding:2px 16px 0}
+  .ml-kick{color:var(--l-faint);font-size:8px}
+  .ml-title{display:flex;justify-content:space-between;align-items:baseline;margin-top:4px;color:var(--l-ink);font-size:13px;font-weight:700;letter-spacing:-.02em}
+  .ml-title span{color:var(--l-faint);font-size:8px;font-weight:400}
+  .ml-track{display:flex;align-items:center;gap:4px;margin-top:11px;padding-top:7px;border-top:1px solid var(--l-rule);font-size:8px;color:var(--l-faint)}
+  .ml-track .fill{width:26px;height:4px;background:var(--l-focus)}
+  .ml-track i{display:block;width:11px;height:4px;background:var(--l-rule)}
+  .ml-track i.o{background:transparent;box-shadow:inset 0 0 0 1px var(--l-rule)}
+  .ml-track em{margin-left:auto;font-style:normal}
+  .ml-card{margin-top:10px;flex:1;background:var(--l-sheet);border-top:1px solid var(--l-rule);border-bottom:1px solid var(--l-rule);box-shadow:inset 2px 0 var(--l-focus)}
+  .ml-h{padding:5px 9px;color:var(--l-focus);font-size:8px;font-weight:700;border-bottom:1px solid #dfe1da;background:#f3f2ec}
+  .ml-line{display:flex;align-items:center;gap:6px;padding:0 9px;height:9px}
+  .ml-line span{color:var(--l-faint);font-size:7px;width:12px;text-align:right;flex:none}
+  .ml-line i{display:block;height:3px;flex:none}
+  .ml-line.d{background:#f6e3e4}
+  .ml-line.a{background:#e4f0e9}
+  .ml-line.d i{background:#d99aa3;width:44%}
+  .ml-line.a i{background:#8ac8ad;width:58%}
+  .ml-line.c i{background:#c3c9c1;width:32%}
+  .ml-line.c i.long{width:66%}
+  .ml-foot{display:flex;align-items:center;gap:14px;padding:6px 12px;border-top:1px solid var(--l-rule);font-size:8px;color:var(--l-faint)}
+  .ml-foot b{color:var(--l-ink);border-bottom:2px solid var(--l-focus);padding-bottom:3px}
+  .ml-foot .rt{margin-left:auto}
+
+  .points{list-style:none;margin:0 0 20px;padding:0;display:grid;gap:7px}
+  .points li{position:relative;padding-left:16px;font-size:12px;line-height:1.6}
+  .points li::before{content:"—";position:absolute;left:0}
+  .dark .points li{color:var(--t-muted)}
+  .light .points li{color:var(--l-muted)}
+  .dark .points li b{color:var(--t-text);font-weight:600}
+  .light .points li b{color:var(--l-ink);font-weight:600}
+
+  .half-foot{margin-top:auto;display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;padding-top:16px}
+  .dark .half-foot{border-top:1px solid var(--t-line)}
+  .light .half-foot{border-top:1px solid var(--l-rule)}
+  .sw{display:flex;gap:5px;align-items:center}
+  .sw i{display:block;width:12px;height:12px}
+  .dark .sw i{border:1px solid var(--t-line)}
+  .light .sw i{border:1px solid var(--l-rule)}
+  .open{display:inline-flex;align-items:baseline;gap:8px;font-size:12px;font-weight:700;white-space:nowrap}
+  .dark .open{color:var(--t-signal)}
+  .light .open{color:var(--l-focus)}
+  .open kbd{font:inherit;font-weight:400;font-size:10px;opacity:.7}
+  .open:hover{text-decoration:underline;text-underline-offset:4px}
+
+  .extra{
+    max-width:1360px;margin:0 auto 26px;padding:0 24px;
+  }
+  .extra-inner{
+    background:#1d2021;color:#ebdbb2;display:grid;grid-template-columns:1.15fr 1fr;gap:0;
+    border:1px solid #3c3836;
+  }
+  .extra-copy{padding:26px 30px 24px}
+  .extra-copy .kicker{color:#fe8019;font-size:11px}
+  .extra-copy h2{margin:6px 0 8px;font-size:26px;line-height:1.15;font-weight:700;letter-spacing:-.035em;color:#fbf1c7}
+  .extra-copy p{margin:0 0 12px;color:#a89984;font-size:12px;line-height:1.65;max-width:58ch}
+  .extra-copy p b{color:#ebdbb2;font-weight:600}
+  .extra-tags{display:flex;flex-wrap:wrap;gap:6px}
+  .extra-tags span{padding:2px 7px;background:#32302f;color:#d5c4a1;font-size:10px;white-space:nowrap}
+  .extra-side{padding:24px 28px 22px;border-left:1px solid #3c3836;display:flex;flex-direction:column}
+  .scm-mini{flex:1;background:#282828;border:1px solid #3c3836;display:flex;min-height:170px}
+  .sm-act{width:26px;flex:none;background:#1d2021;border-right:1px solid #3c3836;padding:9px 0;display:flex;flex-direction:column;align-items:center;gap:10px}
+  .sm-act i{display:block;width:8px;height:8px;border:1px solid #665c54}
+  .sm-act i.on{background:#fe8019;border-color:#fe8019}
+  .sm-side{width:38%;flex:none;background:#1d2021;border-right:1px solid #3c3836;padding:9px 10px;display:flex;flex-direction:column;gap:6px}
+  .sm-side .sh{color:#a89984;font-size:7px;letter-spacing:.05em}
+  .sm-side .sm-line{display:flex;justify-content:space-between;color:#ebdbb2;font-size:8px;padding:1px 3px}
+  .sm-side .sm-line.sel{background:#504945;box-shadow:inset 2px 0 #fe8019}
+  .sm-side .sm-line.m{color:#fabd2f}
+  .sm-side .sm-line.a{color:#8ec07c}
+  .sm-side .sm-sec{color:#a89984;font-size:7px;margin-top:5px;letter-spacing:.04em}
+  .sm-side .sm-msg{background:#32302f;border:1px solid #504945;color:#928374;font-size:7px;padding:5px 6px;white-space:nowrap;overflow:hidden}
+  .sm-side .sm-btn{background:#fe8019;color:#1d2021;font-size:8px;font-weight:700;text-align:center;padding:4px 0}
+  .sm-ed{flex:1;min-width:0;background:#282828;display:flex;flex-direction:column}
+  .sm-tabs{display:flex;background:#1d2021;border-bottom:1px solid #3c3836;font-size:7px;white-space:nowrap;overflow:hidden}
+  .sm-tabs b{color:#fbf1c7;font-weight:600;padding:5px 7px;border-top:2px solid #fe8019;background:#282828}
+  .sm-tabs span{color:#928374;padding:6px 7px 5px}
+  .sm-diff{flex:1;padding:8px 0 0;display:flex;flex-direction:column;gap:0}
+  .sm-hunk{height:8px;background:#3c3836;margin-bottom:3px}
+  .sm-d{height:8px;display:flex;align-items:center;padding-left:14px}
+  .sm-d::before{content:"";display:block;height:3px;width:46%;background:#665c54}
+  .sm-d.r{background:#3c1f1e}.sm-d.r::before{background:#fb4934;width:38%}
+  .sm-d.g{background:#32361a}.sm-d.g::before{background:#b8bb26;width:55%}
+  .sm-d.k::before{background:#fabd2f;width:22%}
+  .extra-foot{margin-top:14px;display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+  .extra-foot .sw i{border-color:#3c3836}
+  .extra .open{color:#fe8019}
+  .extra .open:hover{color:#fbf1c7}
+
+  .bottom{
+    max-width:1360px;margin:0 auto;padding:0 24px 40px;
+    display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:18px 36px;color:var(--frame-dim);font-size:11.5px;line-height:1.65;
+  }
+  .bottom b{color:#10181b;font-weight:700}
+  .bottom p{margin:0}
+  .bottom .file{color:#10181b}
+
+  @media (max-width:900px){
+    .split{grid-template-columns:1fr}
+    .half{min-height:0;padding:24px 22px 22px}
+    .top{padding:16px 16px 14px}
+    .top .note{display:none}
+    .split{padding:0 12px 18px}
+    .extra{padding:0 12px;margin-bottom:18px}
+    .extra-inner{grid-template-columns:1fr}
+    .extra-copy{padding:22px 20px 18px}
+    .extra-side{border-left:0;border-top:1px solid #3c3836;padding:18px 20px 18px}
+    .bottom{grid-template-columns:1fr;padding:0 18px 32px;gap:12px}
+  }
+  @media (prefers-reduced-motion:reduce){*{transition:none !important;animation:none !important}}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <span class="mark">git-diff</span>
+  <span class="sub">redesign study v3 — two clean-sheet TUI directions plus a VS Code Source Control translation</span>
+  <span class="note">all self-contained · colour from terminal palettes, not VS Code web hexes · <a href="03-vscode-scm.html" style="border-bottom-color:#596367;color:#1b2529">03 VS Code</a></span>
+</header>
+
+<main class="split">
+  <section class="half dark" aria-labelledby="ticker-title">
+    <div class="kicker">redesign 01 — dense, dark, whole-file</div>
+    <h1 id="ticker-title">Ticker</h1>
+    <p class="thesis">A three-cell ticker of file status glyphs stays at the left edge.
+    The patch takes everything else. One periwinkle line marks where you are.</p>
+
+    <div class="preview" aria-hidden="true">
+      <div class="mini-ticker">
+        <div class="mt-rail">
+          <span>M</span><span>A</span><span class="gap"></span>
+          <span>M</span><span class="on">M</span><span>M</span><span>M</span><span>?</span>
+        </div>
+        <div class="mt-main">
+          <div class="mt-head"><b>src/ui/layout.rs</b><span>working &nbsp; +5 −4 &nbsp; hunk 1/2</span></div>
+          <div class="mt-diff">
+            <div class="mt-bar">▌ <span>@@ -22,9 +22,10 @@</span> fn seam_cell</div>
+            <div class="mt-row"><i class="d"></i><i class="a"></i></div>
+            <div class="mt-row"><i></i><i></i></div>
+            <div class="mt-row"><i class="w"></i><i class="w"></i></div>
+            <div class="mt-row"><i class="d"></i><i class="a"></i></div>
+            <div class="mt-row"><i></i><i></i></div>
+          </div>
+        </div>
+      </div>
+      <div class="mt-foot" style="margin-top:10px"><b>1 changes 6</b><span>2 history</span><span>3 branches</span><span>4 stash</span><span>5 merge</span><span class="rt">j/k file · n/p hunk</span></div>
+    </div>
+
+    <ul class="points">
+      <li><b>Composition:</b> status ticker + full-width split patch + bottom mode line.
+      No sidebar, no top tabs, no borders between panes.</li>
+      <li><b>Identity:</b> deep ink-blue ground, bone text, one periwinkle accent.
+      Green and red appear only on changed lines.</li>
+      <li><b>Good at:</b> keeping context in view and reading wide splits. Files are one
+      keystroke away; an overlay index is not needed.</li>
+      <li><b>Cost:</b> the ticker carries status, not filenames; recognition comes from
+      position, glyph and the always-visible path line.</li>
+    </ul>
+
+    <div class="half-foot">
+      <div class="sw" aria-label="Ticker palette">
+        <i style="background:#0f1320"></i><i style="background:#151a2a"></i><i style="background:#ddd9ce"></i><i style="background:#8f9dff"></i><i style="background:#6fcb92"></i><i style="background:#ff837c"></i>
+      </div>
+      <a class="open" href="01-ticker.html">open 01 Ticker <kbd>interactive prototype</kbd></a>
+    </div>
+  </section>
+
+  <section class="half light" aria-labelledby="lens-title">
+    <div class="kicker">redesign 02 — quiet, light, one hunk</div>
+    <h1 id="lens-title">Lens</h1>
+    <p class="thesis">The patch is a single sheet on paper. One hunk is under the eye at a time;
+    a tick track holds your place and <b>f</b> opens the index when you need to jump.</p>
+
+    <div class="preview" aria-hidden="true">
+      <div class="mini-lens">
+        <div class="ml-kick">changes / file 3 of 6 / hunk 1 of 2</div>
+        <div class="ml-title">src/ui/layout.rs <span>+5 −4</span></div>
+        <div class="ml-track"><span>hunk</span><span class="fill"></span><i></i><span class="tick-gap"></span><i></i><i class="o"></i><i class="o"></i><em>file 3 / 6</em></div>
+        <div class="ml-card">
+          <div class="ml-h">@@ -22,9 +22,10 @@ &nbsp; fn seam_cell</div>
+          <div class="ml-line d"><span>22</span><i></i></div>
+          <div class="ml-line a"><span>22</span><i></i></div>
+          <div class="ml-line c"><span>23</span><i class="long"></i></div>
+          <div class="ml-line c"><span>24</span><i></i></div>
+          <div class="ml-line d"><span>25</span><i></i></div>
+          <div class="ml-line a"><span>26</span><i></i></div>
+          <div class="ml-line c"><span>27</span><i class="long"></i></div>
+        </div>
+      </div>
+      <div class="ml-foot" style="margin-top:10px"><b>1 changes 6</b><span>2 history</span><span>3 branches</span><span>4 stash</span><span>5 merge</span><span class="rt">n/p hunk · f index</span></div>
+    </div>
+
+    <ul class="points">
+      <li><b>Composition:</b> centred reading measure + single-hunk card with a focus bar
+      + tick track + typographic bottom line. No permanent list of anything.</li>
+      <li><b>Identity:</b> cool paper sheet, blue-black ink, hairline rules, one ultramarine
+      accent and square-edged overlay sheets.</li>
+      <li><b>Good at:</b> focused reading and hunk-level staging. Every place keeps the same
+      rhythm: anchor, position track, one sheet under the eye.</li>
+      <li><b>Cost:</b> no at-a-glance overview; scanning many files means stepping with
+      <b>n / p</b> or opening <b>f</b>. Built for review, not bulk triage.</li>
+    </ul>
+
+    <div class="half-foot">
+      <div class="sw" aria-label="Lens palette">
+        <i style="background:#efeee8"></i><i style="background:#f8f7f2"></i><i style="background:#17232b"></i><i style="background:#2348e0"></i><i style="background:#0d6b4e"></i><i style="background:#a12d3b"></i>
+      </div>
+      <a class="open" href="02-lens.html">open 02 Lens <kbd>interactive prototype</kbd></a>
+    </div>
+  </section>
+</main>
+
+<section class="extra" aria-labelledby="vscode-title">
+  <div class="extra-inner">
+    <div class="extra-copy">
+      <div class="kicker">redesign 03 — familiar anatomy, terminal colour</div>
+      <h2 id="vscode-title">VS Code Source Control</h2>
+      <p>The whole Source Control view translated to a flat cell grid: activity bar with a dirty
+      badge, sidebar with branch row and docked commit box, collapsible Staged Changes / Changes,
+      extension chips, tabs, breadcrumb, split diff, overview ticks and a status bar.
+      <b>Layout from VS Code; colour 100% from the terminal</b> — Gruvbox Dark, with orange as
+      the current-thing accent instead of VS Code blue.</p>
+      <div class="extra-tags">
+        <span>activity bar</span><span>commit box in sidebar</span><span>collapsible sections</span>
+        <span>file tabs</span><span>split diff + syntax colour</span><span>all five places</span>
+      </div>
+    </div>
+    <div class="extra-side">
+      <div class="scm-mini" aria-hidden="true">
+        <div class="sm-act"><i class="on"></i><i></i><i></i><i></i><i></i></div>
+        <div class="sm-side">
+          <div class="sh">Source Control</div>
+          <div class="sm-msg">Message (ctrl+enter to commit…)</div>
+          <div class="sm-btn">✓ Commit</div>
+          <div class="sm-sec">Staged Changes · 2</div>
+          <div class="sm-line"><span>word.rs</span><span class="m">M</span></div>
+          <div class="sm-sec">Changes · 4</div>
+          <div class="sm-line sel"><span>layout.rs</span><span class="m">M</span></div>
+          <div class="sm-line"><span>vscode.md</span><span class="a">U</span></div>
+        </div>
+        <div class="sm-ed">
+          <div class="sm-tabs"><b>layout.rs (Working Tree)</b><span>word.rs (Staged)</span></div>
+          <div class="sm-diff">
+            <div class="sm-hunk"></div>
+            <div class="sm-d k"></div><div class="sm-d r"></div><div class="sm-d g"></div>
+            <div class="sm-d k"></div><div class="sm-d r"></div><div class="sm-d g"></div>
+            <div class="sm-d k"></div><div class="sm-d"></div><div class="sm-d g"></div>
+          </div>
+        </div>
+      </div>
+      <div class="extra-foot">
+        <div class="sw" aria-label="Gruvbox Dark terminal palette">
+          <i style="background:#1d2021"></i><i style="background:#282828"></i><i style="background:#3c3836"></i><i style="background:#ebdbb2"></i><i style="background:#fe8019"></i><i style="background:#b8bb26"></i><i style="background:#fb4934"></i><i style="background:#fabd2f"></i><i style="background:#83a598"></i>
+        </div>
+        <a class="open" href="03-vscode-scm.html">open 03 VS Code <kbd>interactive prototype</kbd></a>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer class="bottom">
+  <p><b>What all three share.</b> They are still plain terminal apps: a fixed cell grid,
+  keyboard first, flat palette, no gradients, shadows, rounded corners, web icons or widgets.
+  Every screen is reachable with <span class="file">1–5</span>; every prototype is one
+  self-contained HTML file with no assets and no build step. Ticker and Lens use their own
+  terminal palettes; the VS Code study uses Gruvbox Dark, not VS Code web colours.</p>
+  <p><b>Files.</b> <span class="file">01-ticker.html</span>, <span class="file">02-lens.html</span>,
+  <span class="file">03-vscode-scm.html</span> and <span class="file">README.md</span>.
+  Open any of them directly in a browser.</p>
+  <p><b>Reading the three.</b> Ticker keeps more on screen at once and gives the patch the widest
+  measure. Lens trades overview for focus, silence and a light palette. 03 borrows VS Code's
+  Source Control anatomy wholesale, then dresses it in a terminal palette.</p>
+</footer>
+
+</body>
+</html>

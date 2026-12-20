@@ -12,6 +12,7 @@ pub mod editor;
 pub mod git;
 pub mod history;
 pub mod merge;
+pub mod session;
 pub mod stash;
 pub mod syntax;
 pub mod term;
@@ -166,6 +167,7 @@ fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
         }
     }
 
+    app.save_session();
     Ok(())
 }
 

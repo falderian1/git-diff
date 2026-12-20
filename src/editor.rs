@@ -102,20 +102,35 @@ pub fn suspend_requested() -> bool {
         .unwrap_or(false)
 }
 
+/// Editors launched in the background. Kept so `reap` can collect them when
+/// they exit instead of leaving zombies for the life of the app.
+static SPAWNED: std::sync::Mutex<Vec<std::process::Child>> = std::sync::Mutex::new(Vec::new());
+
 /// Start the editor without waiting for it. Its output is discarded: anything
 /// it printed would land in the middle of the screen this app is drawing.
 pub fn spawn(argv: &[String]) -> Result<(), String> {
     let Some(program) = argv.first() else {
         return Err("no editor is configured".to_owned());
     };
-    std::process::Command::new(program)
+    let child = std::process::Command::new(program)
         .args(&argv[1..])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map(|_| ())
-        .map_err(|err| format!("could not run {program}: {err}"))
+        .map_err(|err| format!("could not run {program}: {err}"))?;
+    if let Ok(mut children) = SPAWNED.lock() {
+        children.push(child);
+    }
+    Ok(())
+}
+
+/// Collect finished background editors. Called once per tick; cheap when none
+/// are running.
+pub fn reap() {
+    if let Ok(mut children) = SPAWNED.lock() {
+        children.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+    }
 }
 
 /// The program name alone, for messages ("opened in hx").

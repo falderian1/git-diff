@@ -381,6 +381,16 @@ impl Sync {
         let _ = self.child.kill();
     }
 
+    /// Kill a still-running child on quit, so its reader threads see EOF and
+    /// do not linger with the pipes open after the app is gone.
+    fn stop(&mut self) {
+        if !self.cancelled {
+            let _ = self.child.kill();
+            self.cancelled = true;
+        }
+        self.running = false;
+    }
+
     /// Wait for termination up to `timeout`, draining events; used by tests and
     /// by headless `--frame` replay so the printed frame shows the result.
     pub fn wait(&mut self, timeout: Duration) -> Vec<Event> {
@@ -471,6 +481,12 @@ impl Sync {
         } else {
             format!("{}: {detail}", self.label)
         }
+    }
+}
+
+impl Drop for Sync {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 

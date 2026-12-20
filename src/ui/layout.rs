@@ -1,31 +1,29 @@
-//! Screen frame: a two-line header, the sidebar and diff panes, a footer.
+//! Screen frame: title bar, activity bar, the workspace and a status bar.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
-use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::{
-    App, Confirm, Focus, Group, HitArea, Overlay, PaneScroll, Place, Row, WorktreePane,
-};
-use crate::cli::{Chrome, FrameStyle, Layout as SidebarLayout, WorktreeStructure};
+use crate::app::{App, Confirm, Focus, Group, Overlay, Place, Row};
+use crate::cli::FocusStyle;
 use crate::git::jobs::JobState;
-use crate::git::status::{Counts, Head};
+use crate::git::status::Head;
 use crate::term::theme::Theme;
-use crate::ui::{branches, commit, diff, help, history, merge, settings, stash, worktree};
+use crate::ui::{branches, commit, diff, help, history, merge, palette, settings, stash, worktree};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
-/// eating the diff pane on a narrow terminal.
-fn sidebar_width(width: u16, diff_open: bool) -> u16 {
-    // The list always stays on screen — it is how you pick the next file — but
-    // a side-by-side patch needs columns, so it narrows to a reading column
-    // while a diff is open.
-    if diff_open {
-        (width / 6).clamp(24, 30).min(width.saturating_sub(48))
+/// eating the diff pane on a narrow terminal. VS Code's SCM panel does not
+/// shrink when the editor opens, so neither does this one.
+fn sidebar_width(width: u16, _diff_open: bool) -> u16 {
+    if width >= 84 {
+        (width * 33 / 100).clamp(30, 40)
+    } else if width >= 56 {
+        30
     } else {
-        (width / 3).clamp(20, 40).min(width.saturating_sub(24))
+        (width / 2).clamp(16, 30).min(width.saturating_sub(10))
     }
 }
 
@@ -33,12 +31,36 @@ fn sidebar_width(width: u16, diff_open: bool) -> u16 {
 /// pane on its left owns the keys, so focus is still visible at a glance.
 pub(crate) const GUTTER: u16 = 3;
 
-fn rule_style(owns_keys: bool, theme: &Theme) -> Style {
-    if owns_keys { theme.title } else { theme.dim }
+/// One cell of the patch seam: a sign from the focused patch, or a pointer at
+/// its cursor row that leans toward the pane holding the keys.
+fn seam_cell(app: &App, offset: usize, owns_keys: bool) -> Line<'static> {
+    let theme = &app.theme;
+    let Some(diff) = app.active_diff() else {
+        return Line::from(Span::styled("│", theme.dim));
+    };
+    if offset == diff.row.saturating_sub(diff.offset) {
+        let pointer = if owns_keys { "▐" } else { "├" };
+        return Line::from(Span::styled(pointer, theme.selected));
+    }
+    let kind = diff
+        .model
+        .rows
+        .get(diff.offset + offset)
+        .and_then(|row| match row {
+            crate::diff::view::Row::Line { left, right } => {
+                right.as_ref().or(left.as_ref()).map(|side| side.kind)
+            }
+            crate::diff::view::Row::Note(_) => None,
+        });
+    match kind {
+        Some(crate::diff::unified::LineKind::Add) => Line::from(Span::styled("+", theme.added)),
+        Some(crate::diff::unified::LineKind::Del) => Line::from(Span::styled("-", theme.deleted)),
+        _ => Line::from(Span::styled("·", theme.dim)),
+    }
 }
 
-/// A vertical divider centred in its gutter.
-pub(crate) fn divider(frame: &mut Frame, area: Rect, owns_keys: bool, theme: &Theme) {
+/// A vertical divider centred in its gutter, carrying the focused patch.
+pub(crate) fn divider(frame: &mut Frame, area: Rect, owns_keys: bool, app: &App) {
     if area.width == 0 {
         return;
     }
@@ -47,394 +69,836 @@ pub(crate) fn divider(frame: &mut Frame, area: Rect, owns_keys: bool, theme: &Th
         width: 1,
         ..area
     };
-    let block = Block::new()
-        .borders(Borders::LEFT)
-        .border_set(if owns_keys {
-            symbols::border::Set {
-                vertical_left: "┃",
-                ..symbols::border::PLAIN
-            }
-        } else {
-            symbols::border::PLAIN
-        })
-        .border_style(rule_style(owns_keys, theme));
-    frame.render_widget(block, line);
+    let cells: Vec<Line<'static>> = (0..line.height)
+        .map(|offset| seam_cell(app, offset as usize, owns_keys))
+        .collect();
+    frame.render_widget(Paragraph::new(cells), line);
 }
 
-/// A horizontal divider centred in its gutter, for panes stacked vertically.
-pub(crate) fn horizontal_divider(frame: &mut Frame, area: Rect, owns_keys: bool, theme: &Theme) {
-    if area.height == 0 {
+/// The merge place has no patch focus to report, so its columns keep a quiet
+/// rule instead of sampling a patch that does not exist.
+pub(crate) fn plain_divider(frame: &mut Frame, area: Rect, theme: &Theme) {
+    if area.width == 0 {
         return;
     }
     let line = Rect {
-        y: area.y + area.height / 2,
-        height: 1,
+        x: area.x + area.width / 2,
+        width: 1,
         ..area
     };
-    let block = Block::new()
-        .borders(Borders::TOP)
-        .border_set(if owns_keys {
-            symbols::border::Set {
-                horizontal_top: "━",
-                ..symbols::border::PLAIN
-            }
-        } else {
-            symbols::border::PLAIN
-        })
-        .border_style(rule_style(owns_keys, theme));
-    frame.render_widget(block, line);
+    let cells: Vec<Line<'static>> = (0..line.height)
+        .map(|_| Line::from(Span::styled("│", theme.dim)))
+        .collect();
+    frame.render_widget(Paragraph::new(cells), line);
 }
 
-/// A rule at the bottom of the gutter. A zero-height gutter (`tight`) draws
-/// nothing; `hairline` is one dim row, `spaced` adds air above it, and `heavy`
-/// adds air plus an accented double rule.
-fn section_rule(frame: &mut Frame, gutter: Rect, style: FrameStyle, theme: &Theme) {
-    if gutter.height == 0 {
-        return;
-    }
-    let line = Rect {
-        y: gutter.y + gutter.height - 1,
-        height: 1,
-        ..gutter
-    };
-    let block = match style {
-        FrameStyle::Heavy => Block::new()
-            .borders(Borders::TOP)
-            .border_set(symbols::border::Set {
-                horizontal_top: "━",
-                ..symbols::border::PLAIN
-            })
-            .border_style(theme.title),
-        FrameStyle::Hairline | FrameStyle::Spaced => {
-            Block::new().borders(Borders::TOP).border_style(theme.dim)
+/// The content rect inside a pane. `Border` owns one cell on every side, so
+/// the content must be drawn here and the frame around the original rect.
+pub(crate) fn pane_area(area: Rect, style: FocusStyle) -> Rect {
+    if style == FocusStyle::Border {
+        Rect {
+            x: area.x + 1,
+            y: area.y + 1,
+            width: area.width.saturating_sub(2),
+            height: area.height.saturating_sub(2),
         }
-        FrameStyle::Tight => return,
-    };
-    frame.render_widget(block, line);
+    } else {
+        area
+    }
 }
 
-/// Draw one titled file pane and hand its scroll and click map back to the
-/// caller, so several panes can share a frame without sharing scroll state.
-fn file_pane(
+/// Mark the whole pane that owns the keys. The style comes from F1 settings;
+/// `Dim` is applied to the idle pane, the other two to the active one.
+pub(crate) fn focus_treatment(
     frame: &mut Frame,
     area: Rect,
-    title: &str,
     focused: bool,
-    positions: &[usize],
-    scroll: PaneScroll,
-    app: &App,
-) -> (PaneScroll, HitArea) {
-    let [strip, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    worktree::draw_strip(frame, strip, title, focused, app);
-    let mut scroll = scroll;
-    let mut rows = Vec::new();
-    worktree::draw_rows(frame, list, app, positions, &mut scroll, &mut rows);
-    (scroll, HitArea { area: list, rows })
-}
-
-/// Dispatch the changes body to the chosen structure.
-fn draw_changes(frame: &mut Frame, body: Rect, app: &mut App) {
-    match app.structure {
-        WorktreeStructure::Classic => draw_classic(frame, body, app),
-        WorktreeStructure::SectionRail => draw_section_rail(frame, body, app),
-        WorktreeStructure::HorizontalBand => draw_horizontal_band(frame, body, app),
-        WorktreeStructure::StackedWorkbench => draw_stacked(frame, body, app),
-    }
-}
-
-/// Today's single file list beside the patch, moved here verbatim.
-fn draw_classic(frame: &mut Frame, body: Rect, app: &mut App) {
-    let width = sidebar_width(body.width, app.diff.is_some());
-    let panes = Layout::horizontal([
-        Constraint::Length(width),
-        Constraint::Length(GUTTER),
-        Constraint::Min(10),
-    ])
-    .split(body);
-
-    worktree::draw(frame, panes[0], app);
-    let list_owns_keys = app.focus == Focus::Worktree && app.diff.is_some();
-    divider(frame, panes[1], list_owns_keys, &app.theme);
-    app.hit_diff = Some(panes[2]);
-    diff::draw(frame, app, panes[2]);
-}
-
-/// Buckets in a narrow rail, one bucket's files in the column, patch unchanged.
-fn draw_section_rail(frame: &mut Frame, body: Rect, app: &mut App) {
-    let rail_width = if body.width < 80 { 12 } else { 24 };
-    let file_width = sidebar_width(
-        body.width.saturating_sub(rail_width + 2 * GUTTER),
-        app.diff.is_some(),
-    );
-    let panes = Layout::horizontal([
-        Constraint::Length(rail_width),
-        Constraint::Length(GUTTER),
-        Constraint::Length(file_width),
-        Constraint::Length(GUTTER),
-        Constraint::Min(10),
-    ])
-    .split(body);
-
-    let bucket_focused = app.focus == Focus::Worktree && app.worktree_pane == WorktreePane::Bucket;
-    let files_focused = app.focus == Focus::Worktree && app.worktree_pane != WorktreePane::Bucket;
-    draw_bucket_rail(frame, panes[0], bucket_focused, app);
-    divider(frame, panes[1], bucket_focused, &app.theme);
-
-    let positions = app.section_positions();
-    let (scroll, hits) = file_pane(
-        frame,
-        panes[2],
-        "files",
-        files_focused,
-        &positions,
-        app.section_scroll,
-        app,
-    );
-    app.section_scroll = scroll;
-    app.hit_lists.push(hits);
-
-    divider(
-        frame,
-        panes[3],
-        files_focused && app.diff.is_some(),
-        &app.theme,
-    );
-    app.hit_diff = Some(panes[4]);
-    diff::draw(frame, app, panes[4]);
-}
-
-fn draw_bucket_rail(frame: &mut Frame, area: Rect, focused: bool, app: &mut App) {
-    let [strip, list] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    worktree::draw_strip(frame, strip, "buckets", focused, app);
-    // Copy the styles out: the loop needs to write the click map back to `app`.
-    let title = app.theme.title;
-    let dim = app.theme.dim;
-    let group_style = app.theme.group;
-    let bar = app.theme.cursor_bar;
-    let counts = app.counts;
-    let cursor = app.bucket_cursor;
-    app.hit_buckets.clear();
-    for (index, group) in Group::ALL.iter().enumerate() {
-        if index as u16 >= list.height {
-            break;
+    style: FocusStyle,
+    theme: &Theme,
+) {
+    match (style, focused) {
+        (FocusStyle::Border, true) => {
+            frame.render_widget(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(theme.branch),
+                area,
+            );
         }
-        let count = group.count(counts);
-        let on = index == cursor;
-        let line = Line::from(vec![
-            Span::styled(if on { "▌" } else { " " }, bar),
-            Span::styled(format!(" {} ", group.title()), if on { title } else { dim }),
-            Span::styled(count.to_string(), if count > 0 { group_style } else { dim }),
-            Span::styled(if count == 1 { " file" } else { " files" }, dim),
-        ]);
-        let cell = Rect {
-            x: list.x,
-            y: list.y + index as u16,
-            width: list.width,
-            height: 1,
-        };
-        frame.render_widget(Paragraph::new(line), cell);
-        app.hit_buckets.push((cell, *group));
-    }
-}
-
-/// A chip band above a full-width patch, with bucket labels inline.
-fn draw_horizontal_band(frame: &mut Frame, body: Rect, app: &mut App) {
-    let band_height = if body.width < 80 { 4 } else { 3 };
-    let panes = Layout::vertical([
-        Constraint::Length(band_height),
-        Constraint::Length(GUTTER),
-        Constraint::Min(10),
-    ])
-    .split(body);
-    draw_band(frame, panes[0], app);
-    horizontal_divider(frame, panes[1], app.focus == Focus::Worktree, &app.theme);
-    app.hit_diff = Some(panes[2]);
-    diff::draw(frame, app, panes[2]);
-}
-
-fn draw_band(frame: &mut Frame, area: Rect, app: &mut App) {
-    let [strip, groups, chips] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Length(1),
-        Constraint::Min(1),
-    ])
-    .areas(area);
-    worktree::draw_strip(frame, strip, "files", app.focus == Focus::Worktree, app);
-
-    let current = app.group_at(app.selected);
-    let title = app.theme.title;
-    let dim = app.theme.dim;
-    let counts = app.counts;
-    let labels: Vec<Span<'static>> = Group::ALL
-        .iter()
-        .map(|group| {
-            Span::styled(
-                format!(" {} ({})  ", group.title(), group.count(counts)),
-                if Some(*group) == current { title } else { dim },
-            )
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(Line::from(labels)), groups);
-
-    let positions: Vec<usize> = app
-        .rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| matches!(row, Row::Entry { .. }))
-        .map(|(position, _)| position)
-        .collect();
-    app.band_offset = app.band_offset.min(positions.len().saturating_sub(1));
-
-    let selected = app.theme.selected;
-    let path_style = app.theme.path;
-    let separator = app.theme.dim;
-    // A narrow terminal gives the band two chip rows; fill them left to right,
-    // top to bottom, before giving up on the rest of the list.
-    let rows = chips.height.max(1) as usize;
-    let mut row_spans: Vec<Vec<Span<'static>>> = vec![Vec::new(); rows];
-    let mut hits = Vec::new();
-    let mut x = chips.x;
-    let mut row = 0;
-    for &position in positions.iter().skip(app.band_offset) {
-        let index = match &app.rows[position] {
-            Row::Entry { index, .. } => *index,
-            _ => continue,
-        };
-        let entry = &app.snapshot.entries[index];
-        let on = position == app.selected;
-        let chip = Span::styled(
-            format!("{} {} ", entry.indicator(), entry.path),
-            if on { selected } else { path_style },
-        );
-        let width = chip.content.chars().count() as u16 + 2;
-        if x.saturating_add(width) > chips.x + chips.width {
-            row += 1;
-            x = chips.x;
-            if row >= rows {
-                break;
+        (FocusStyle::Dim, false) => {
+            let buffer = frame.buffer_mut();
+            for y in area.y..area.y + area.height {
+                for x in area.x..area.x + area.width {
+                    if let Some(cell) = buffer.cell_mut((x, y)) {
+                        let dimmed = cell.style().add_modifier(Modifier::DIM);
+                        cell.set_style(dimmed);
+                    }
+                }
             }
         }
-        hits.push(HitArea {
-            area: Rect {
-                x,
-                y: chips.y + row as u16,
-                width,
-                height: 1,
-            },
-            rows: vec![(0, position)],
-        });
-        row_spans[row].push(chip);
-        row_spans[row].push(Span::styled("│ ", separator));
-        x = x.saturating_add(width + 2);
+        (FocusStyle::Wash, true) => {
+            let wash = theme.focus_wash;
+            let buffer = frame.buffer_mut();
+            for y in area.y..area.y + area.height {
+                for x in area.x..area.x + area.width {
+                    if let Some(cell) = buffer.cell_mut((x, y)) {
+                        cell.set_style(cell.style().patch(wash));
+                    }
+                }
+            }
+        }
+        _ => {}
     }
-    for (line, spans) in row_spans.into_iter().enumerate() {
-        let area = Rect {
-            y: chips.y + line as u16,
-            height: 1,
-            ..chips
-        };
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
-    }
-    app.hit_lists.extend(hits);
 }
 
-/// Two permanent lists — unstaged above, staged below — sharing one cursor.
-fn draw_stacked(frame: &mut Frame, body: Rect, app: &mut App) {
+/// The VS Code SCM layout: place tabs in the header (drawn by `draw`),
+/// then the SOURCE CONTROL sidebar — head, branch row, commit box, sections —
+/// beside the editor. Panels separate by tone step, not by a drawn rule.
+/// Record this frame's clickable glyphs in the classic sidebar: the `+`/`−`
+/// at each section head's right edge, and the selected row's `+`/`×`. The
+/// rows themselves already recorded their own hit map in `worktree::draw`;
+/// this only adds the narrower targets on top of it.
+fn record_action_hits(app: &mut App, list: Rect) {
+    let Some(hit) = app.hit_lists.last().cloned() else {
+        return;
+    };
+    if hit.area != list {
+        return;
+    }
+    for (dy, row_index) in &hit.rows {
+        let y = hit.area.y + dy;
+        match &app.rows[*row_index] {
+            Row::Header { group, .. } if matches!(group, Group::Staged | Group::Changes) => {
+                let x = hit.area.x + hit.area.width.saturating_sub(4);
+                app.hit_section_actions.push((
+                    Rect {
+                        x,
+                        y,
+                        width: 4.min(hit.area.width),
+                        height: 1,
+                    },
+                    *group,
+                ));
+            }
+            Row::Entry { .. } if *row_index == app.selected => {
+                let w = hit.area.width;
+                app.hit_row_stage = Some(Rect {
+                    x: hit.area.x + w.saturating_sub(5),
+                    y,
+                    width: 2.min(w),
+                    height: 1,
+                });
+                app.hit_row_discard = Some(Rect {
+                    x: hit.area.x + w.saturating_sub(3),
+                    y,
+                    width: 2.min(w),
+                    height: 1,
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The classic SCM layout: the Source Control sidebar (head, branch, commit
+/// box, sections, hints) on the left, the tabbed diff editor on the right.
+fn draw_classic(frame: &mut Frame, body: Rect, app: &mut App) {
     let width = sidebar_width(body.width, app.diff.is_some());
-    let panes = Layout::horizontal([
-        Constraint::Length(width),
-        Constraint::Length(GUTTER),
-        Constraint::Min(10),
+    let panes = Layout::horizontal([Constraint::Length(width), Constraint::Min(10)]).split(body);
+    let (sidebar, editor) = (panes[0], panes[1]);
+
+    frame.buffer_mut().set_style(sidebar, app.theme.sidebar_bg);
+
+    // Border focus style insets both panes, so its frame never eats the
+    // sidebar head or the editor tab on the perimeter row.
+    let style = app.config.focus;
+    let tree_area = pane_area(sidebar, style);
+    let patch_area = pane_area(editor, style);
+
+    let composer_open = matches!(app.overlay, Some(Overlay::Composer(_)));
+    let msg_h: u16 = if composer_open || tree_area.height >= 16 {
+        3
+    } else {
+        1
+    };
+    let head_h = 1 + 1 + msg_h + 1;
+    let [head, list, hints] = Layout::vertical([
+        Constraint::Length(head_h),
+        Constraint::Min(0),
+        Constraint::Length(1),
     ])
-    .split(body);
+    .areas(tree_area);
+    draw_sidebar_head(frame, head, app);
+    worktree::draw(frame, list, app);
+    draw_sidebar_hints(frame, hints, app);
+    record_action_hits(app, list);
 
-    draw_stacked_lists(frame, panes[0], app);
-    let list_owns_keys = app.focus == Focus::Worktree && app.diff.is_some();
-    divider(frame, panes[1], list_owns_keys, &app.theme);
-    app.hit_diff = Some(panes[2]);
-    diff::draw(frame, app, panes[2]);
-}
-
-fn draw_stacked_lists(frame: &mut Frame, area: Rect, app: &mut App) {
-    let rows = Layout::vertical([
-        Constraint::Ratio(3, 5),
-        Constraint::Length(GUTTER),
-        Constraint::Ratio(2, 5),
-    ])
-    .split(area);
-    let staged_focused =
-        app.focus == Focus::Worktree && app.group_at(app.selected) == Some(Group::Staged);
-    let changes = app.other_positions();
-    let staged = app.stacked_positions(Group::Staged);
-
-    let (scroll, hits) = file_pane(
-        frame,
-        rows[0],
-        "changes",
-        !staged_focused,
-        &changes,
-        app.stacked_changes_scroll,
-        app,
-    );
-    app.stacked_changes_scroll = scroll;
-    app.hit_lists.push(hits);
-    horizontal_divider(frame, rows[1], staged_focused, &app.theme);
-
-    let [list, compose] =
-        Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(rows[2]);
-    let (scroll, hits) = file_pane(
-        frame,
-        list,
-        "staged",
-        staged_focused,
-        &staged,
-        app.stacked_staged_scroll,
-        app,
-    );
-    app.stacked_staged_scroll = scroll;
-    app.hit_lists.push(hits);
-    // Composing stays the existing `c` overlay; this line just says where it is.
-    let hint = Line::from(Span::styled("  c commit   a amend", app.theme.dim));
-    frame.render_widget(Paragraph::new(hint), compose);
+    app.hit_diff = Some(patch_area);
+    diff::draw(frame, app, patch_area);
+    let theme = app.theme;
+    focus_treatment(frame, sidebar, app.focus == Focus::Worktree, style, &theme);
+    focus_treatment(frame, editor, app.focus != Focus::Worktree, style, &theme);
 }
 
 /// The zoomed list when no patch is open: the active file pane fills the body.
 fn draw_zoomed_list(frame: &mut Frame, body: Rect, app: &mut App) {
-    match app.structure {
-        WorktreeStructure::Classic => worktree::draw(frame, body, app),
-        WorktreeStructure::SectionRail => {
-            if app.worktree_pane == WorktreePane::Bucket {
-                draw_bucket_rail(frame, body, true, app);
+    worktree::draw(frame, body, app);
+}
+
+/// The title bar now carries the place menu as tabs: the five glyphs that
+/// used to live on the activity bar, with the dirty badge on Source Control
+/// and the settings gear at the far right. Repository, branch, command box,
+/// upstream state and the watcher share the same row.
+fn head_label(app: &App) -> String {
+    match &app.snapshot.head {
+        Head::Branch(name) => name.clone(),
+        Head::Unborn(name) => format!("{name} (no commits)"),
+        Head::Detached(oid) => format!("detached {}", crate::history::short(oid)),
+    }
+}
+
+fn place_counts(app: &App) -> [usize; 5] {
+    [
+        app.counts.staged + app.counts.changes + app.counts.conflicts + app.counts.untracked,
+        app.history.commits.len(),
+        app.branches.refs.branches.len()
+            + app.branches.refs.remotes.len()
+            + app.branches.refs.tags.len(),
+        app.stash.entries.len(),
+        app.counts.conflicts,
+    ]
+}
+
+fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = &app.theme;
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    frame.buffer_mut().set_style(area, theme.sidebar_bg);
+    let head = head_label(app);
+    let left: Vec<Span<'static>> = vec![
+        Span::styled(" ", theme.dim.patch(theme.sidebar_bg)),
+        Span::styled(
+            app.repo_name.clone(),
+            theme
+                .path
+                .add_modifier(Modifier::BOLD)
+                .patch(theme.sidebar_bg),
+        ),
+        Span::styled(" — ", theme.dim.patch(theme.sidebar_bg)),
+        Span::styled(head.clone(), theme.branch.patch(theme.sidebar_bg)),
+    ];
+
+    let mut right: Vec<Span<'static>> = Vec::new();
+    if let Some(upstream) = &app.snapshot.upstream {
+        right.push(Span::styled(
+            format!("{upstream}  "),
+            theme.dim.patch(theme.sidebar_bg),
+        ));
+    }
+    if app.snapshot.ahead > 0 {
+        right.push(Span::styled(
+            format!("↑{}  ", app.snapshot.ahead),
+            theme.ahead.patch(theme.sidebar_bg),
+        ));
+    }
+    if app.snapshot.behind > 0 {
+        right.push(Span::styled(
+            format!("↓{}  ", app.snapshot.behind),
+            theme.behind.patch(theme.sidebar_bg),
+        ));
+    }
+    if let Some(operation) = app.operation {
+        right.push(Span::styled(
+            format!(" {} ", operation.label()),
+            theme.path.add_modifier(Modifier::BOLD).patch(theme.chip_bg),
+        ));
+        right.push(Span::styled("  ", theme.dim.patch(theme.sidebar_bg)));
+    }
+    if let Some(running) = app.jobs.running() {
+        right.push(Span::styled(
+            format!("… {running}  "),
+            theme.modified.patch(theme.sidebar_bg),
+        ));
+    }
+    let queued = app
+        .jobs
+        .log()
+        .iter()
+        .filter(|job| job.state == JobState::Queued)
+        .count();
+    if queued > 0 {
+        right.push(Span::styled(
+            format!("{queued} queued  "),
+            theme.dim.patch(theme.sidebar_bg),
+        ));
+    }
+    right.push(Span::styled("● ", theme.added.patch(theme.sidebar_bg)));
+    right.push(Span::styled("watched ", theme.dim.patch(theme.sidebar_bg)));
+
+    let text_w =
+        |spans: &[Span<'_>]| -> u16 { spans.iter().map(|span| span.content.width() as u16).sum() };
+    let left_w = text_w(&left);
+    let right_w = text_w(&right);
+    let center_label = format!("{head} — {} ", app.repo_name);
+    let center_w = 3 + center_label.width() as u16;
+    let room = area.width.saturating_sub(left_w + right_w);
+
+    let mut spans = left;
+    if room >= center_w + 2 {
+        let pad = (room - center_w) / 2;
+        let tail = room - center_w - pad;
+        spans.push(Span::styled(" ".repeat(pad as usize), theme.sidebar_bg));
+        spans.push(Span::styled(" ⌕ ", theme.dim.patch(theme.input_bg)));
+        spans.push(Span::styled(center_label, theme.path.patch(theme.input_bg)));
+        if tail > 0 {
+            spans.push(Span::styled(" ".repeat(tail as usize), theme.sidebar_bg));
+        }
+    } else if room > 0 {
+        spans.push(Span::styled(" ".repeat(room as usize), theme.sidebar_bg));
+    }
+    spans.extend(right);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The strip directly under the main header: the five place tabs that used to
+/// form the left activity bar, as readable words with the dirty badge on
+/// changes and the settings gear at the far right. The active tab takes the
+/// raised tone and an accent marker, like a selected tab.
+fn draw_place_tabs(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = app.theme;
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    frame.buffer_mut().set_style(area, theme.sidebar_bg);
+    let counts = place_counts(app);
+    let places: [(Place, &str); 5] = [
+        (Place::Changes, "changes"),
+        (Place::History, "history"),
+        (Place::Branches, "branches"),
+        (Place::Stash, "stash"),
+        (Place::Merge, "merge"),
+    ];
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut x = area.x;
+    for (index, (place, label)) in places.into_iter().enumerate() {
+        let active = app.place == place;
+        let badge = if index == 0 && counts[0] > 0 {
+            if counts[0] > 999 {
+                "999".to_owned()
             } else {
-                let positions = app.section_positions();
-                let (_, hits) = file_pane(
+                counts[0].to_string()
+            }
+        } else {
+            String::new()
+        };
+        let badge_gap = if badge.is_empty() {
+            0
+        } else {
+            1 + badge.width() as u16
+        };
+        let width = 2 + label.width() as u16 + badge_gap;
+        if x < area.x + area.width {
+            app.hit_places.push((
+                Rect {
+                    x,
+                    y: area.y,
+                    width: width.min(area.x + area.width - x),
+                    height: 1,
+                },
+                place,
+            ));
+        }
+        x += width;
+        let bg = if active {
+            theme.chip_bg
+        } else {
+            theme.sidebar_bg
+        };
+        spans.push(Span::styled(" ", bg));
+        spans.push(Span::styled(
+            label,
+            if active {
+                theme.path.add_modifier(Modifier::BOLD)
+            } else {
+                theme.dim
+            }
+            .patch(bg),
+        ));
+        if !badge.is_empty() {
+            spans.push(Span::styled(" ", bg));
+        }
+        for ch in badge.chars() {
+            spans.push(Span::styled(ch.to_string(), theme.badge_bg));
+        }
+        spans.push(Span::styled(" ", bg));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+
+    let settings_active = matches!(app.overlay, Some(Overlay::Settings { .. }));
+    let gear_style = if settings_active {
+        theme.title
+    } else {
+        theme.dim
+    }
+    .patch(theme.sidebar_bg);
+    let gear_x = area.x + area.width.saturating_sub(1);
+    if let Some(cell) = frame.buffer_mut().cell_mut((gear_x, area.y)) {
+        cell.set_symbol("\u{2699}");
+        cell.set_style(gear_style);
+    }
+    app.hit_settings = Some(Rect {
+        x: area.x + area.width.saturating_sub(2),
+        y: area.y,
+        width: 2.min(area.width),
+        height: 1,
+    });
+}
+
+/// A highlighted rule along the bottom of the header bar; the active place
+/// tab's segment is drawn heavier in the accent colour.
+fn draw_header_rule(frame: &mut Frame, area: Rect, app: &App) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let theme = &app.theme;
+    let active = app
+        .hit_places
+        .iter()
+        .find(|(_, place)| *place == app.place)
+        .map(|(rect, _)| *rect);
+    let start = area.x;
+    let end = area.x.saturating_add(area.width);
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut x = start;
+    while x < end {
+        let is_active = active.is_some_and(|rect| x >= rect.x && x < rect.x + rect.width);
+        let symbol = if is_active { "━" } else { "─" };
+        let style = if is_active { theme.title } else { theme.dim };
+        spans.push(Span::styled(symbol, style));
+        x += 1;
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// One quiet strip at the bottom of the sidebar, the terminal spelling of the
+/// key hints the VS Code study puts under its file list.
+fn draw_sidebar_hints(frame: &mut Frame, area: Rect, app: &App) {
+    let theme = &app.theme;
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    frame.buffer_mut().set_style(area, theme.sidebar_bg);
+    let text = " j/k move  space stage  c commit";
+    let clipped: String = text.chars().take(area.width as usize).collect();
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(clipped, theme.faint))),
+        area,
+    );
+}
+
+/// The SOURCE CONTROL head: title with its refresh glyph, the branch with
+/// ahead/behind, then the docked commit box and its blue button. The commit
+/// box is the composer, docked: keys still go to the same overlay handler,
+/// only the rendering moved from a fullscreen modal into the sidebar.
+fn draw_sidebar_head(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = &app.theme;
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let composer = match &app.overlay {
+        Some(Overlay::Composer(composer)) => Some(composer),
+        _ => None,
+    };
+    let msg_h: u16 = if composer.is_some() || area.height >= 6 {
+        3
+    } else {
+        1
+    };
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(msg_h),
+        Constraint::Length(1),
+    ])
+    .areas(area);
+    let [title, branch, msg, button] = rows;
+
+    // Title row, with the refresh glyph at the right edge (clickable).
+    if title.height > 0 {
+        frame.buffer_mut().set_style(title, theme.sidebar_bg);
+        let mut spans = vec![
+            Span::styled(" ", theme.dim),
+            Span::styled("SOURCE CONTROL", theme.path.add_modifier(Modifier::BOLD)),
+        ];
+        if composer.is_some_and(|composer| composer.amend) {
+            spans.push(Span::styled(
+                "  AMEND",
+                theme.modified.add_modifier(Modifier::BOLD),
+            ));
+        }
+        if !app.marked.is_empty() {
+            spans.push(Span::styled(
+                format!(" · {} marked", app.marked.len()),
+                theme.dim,
+            ));
+        }
+        if app.filtering_list() {
+            let hits = app
+                .rows
+                .iter()
+                .filter(|row| matches!(row, crate::app::Row::Entry { .. }))
+                .count();
+            spans.push(Span::styled(
+                format!("  /{}  {hits}/{}", app.filter, app.snapshot.entries.len()),
+                theme.modified,
+            ));
+        }
+        if let Some(running) = app.jobs.running() {
+            spans.push(Span::styled(format!("  … {running}"), theme.modified));
+        }
+        let glyph_w = 2u16;
+        let room = (title.width as usize).saturating_sub(glyph_w as usize);
+        let used: usize = spans.iter().map(|span| span.content.width()).sum();
+        if room > used {
+            spans.push(Span::raw(" ".repeat(room - used)));
+        }
+        spans.push(Span::styled("⟳", theme.dim));
+        spans.push(Span::raw(" "));
+        frame.render_widget(Paragraph::new(Line::from(spans)), title);
+        app.hit_refresh = Some(Rect {
+            x: title.x + title.width.saturating_sub(glyph_w),
+            width: glyph_w,
+            ..title
+        });
+    }
+
+    // Branch row: the glyph, the name, upstream + ahead/behind at the right.
+    if branch.height > 0 {
+        frame.buffer_mut().set_style(branch, theme.sidebar_bg);
+        let head = match &app.snapshot.head {
+            Head::Branch(name) => name.clone(),
+            Head::Unborn(name) => format!("{name} (no commits)"),
+            Head::Detached(oid) => format!("detached {}", crate::history::short(oid)),
+        };
+        let spans = vec![
+            Span::styled(" ", theme.dim),
+            Span::styled("⎇ ", theme.branch),
+            Span::styled(head, theme.branch),
+        ];
+        let mut right: Vec<Span<'static>> = Vec::new();
+        if app.snapshot.ahead > 0 {
+            right.push(Span::styled(
+                format!("↑{} ", app.snapshot.ahead),
+                theme.ahead,
+            ));
+        }
+        if app.snapshot.behind > 0 {
+            right.push(Span::styled(
+                format!("↓{} ", app.snapshot.behind),
+                theme.behind,
+            ));
+        }
+        emit_row(frame, branch, spans, right);
+    }
+
+    // Message box: placeholder when closed, the docked composer when open.
+    if msg.height > 0 {
+        frame.buffer_mut().set_style(msg, theme.input_bg);
+        match composer {
+            Some(composer) => {
+                let subject_caret = composer.field == crate::ui::commit::Field::Subject;
+                let width = msg.width as usize;
+                // The line that owns the keys gets the focus wash across the
+                // whole row; the idle line keeps the quiet input surface.
+                let focus_line = |mut spans: Vec<Span<'static>>, active: bool| -> Line<'static> {
+                    let base = if active {
+                        theme.selected
+                    } else {
+                        theme.input_bg
+                    };
+                    if active {
+                        for span in &mut spans {
+                            if let Some(bg) = theme.selected.bg {
+                                span.style = span.style.bg(bg);
+                            }
+                            span.style = span.style.add_modifier(theme.selected.add_modifier);
+                        }
+                    }
+                    let used: usize = spans.iter().map(|span| span.content.width()).sum();
+                    if used < width {
+                        spans.push(Span::styled(" ".repeat(width - used), base));
+                    }
+                    Line::from(spans)
+                };
+                let mut lines: Vec<Line<'static>> = Vec::new();
+                let caret_style = if subject_caret {
+                    theme.title.patch(theme.input_bg)
+                } else {
+                    theme.dim.patch(theme.input_bg)
+                };
+                let count = composer.subject.chars().count();
+                let counter = format!("{count}/72");
+                let counter_style = if count > 72 {
+                    theme.deleted.patch(theme.input_bg)
+                } else {
+                    theme.faint.patch(theme.input_bg)
+                };
+                let hint = "ctrl+enter/f5";
+                let prefix = if subject_caret { "› " } else { "  " };
+                let placeholder = composer.subject.is_empty();
+                let subject = if placeholder {
+                    "Message"
+                } else {
+                    composer.subject.as_str()
+                };
+                let show_hint =
+                    2 + subject.width() + 1 + counter.width() + 1 + hint.width() <= width;
+                let right_width =
+                    counter.width() + 1 + if show_hint { hint.width() + 1 } else { 0 };
+                let limit = width.saturating_sub(2 + right_width + 1);
+                let shown = clip_text(subject, limit);
+                let subject_style = if placeholder {
+                    if subject_caret {
+                        theme.path.patch(theme.input_bg)
+                    } else {
+                        theme.faint.patch(theme.input_bg)
+                    }
+                } else {
+                    theme.path.patch(theme.input_bg)
+                };
+                let mut first = vec![
+                    Span::styled(prefix, caret_style),
+                    Span::styled(shown, subject_style),
+                ];
+                // The submit hint rides on the subject line, right-aligned, the
+                // way the closed box shows it; the char counter always stays so
+                // an over-long subject is visible before committing.
+                let used: usize = first.iter().map(|span| span.content.width()).sum();
+                let room = width.saturating_sub(used + right_width);
+                if room > 0 {
+                    first.push(Span::styled(
+                        " ".repeat(room),
+                        theme.faint.patch(theme.input_bg),
+                    ));
+                }
+                first.push(Span::styled(counter, counter_style));
+                if show_hint {
+                    first.push(Span::styled(
+                        format!(" {hint}"),
+                        theme.faint.patch(theme.input_bg),
+                    ));
+                }
+                first.push(Span::styled(" ", theme.faint.patch(theme.input_bg)));
+                lines.push(focus_line(first, subject_caret));
+                let body_lines: Vec<&str> = composer.body.lines().collect();
+                let shown = body_lines.iter().take(2).cloned().collect::<Vec<_>>();
+                for (index, text) in shown.iter().enumerate() {
+                    let caret = !subject_caret && index == 0;
+                    let caret_style = if caret {
+                        theme.title.patch(theme.input_bg)
+                    } else {
+                        theme.dim.patch(theme.input_bg)
+                    };
+                    lines.push(focus_line(
+                        vec![
+                            Span::styled(if caret { "› " } else { "  " }, caret_style),
+                            Span::styled((*text).to_owned(), theme.path.patch(theme.input_bg)),
+                        ],
+                        caret,
+                    ));
+                }
+                if !subject_caret && body_lines.is_empty() && lines.len() < msg.height as usize {
+                    lines.push(focus_line(
+                        vec![Span::styled("› ", theme.title.patch(theme.input_bg))],
+                        true,
+                    ));
+                }
+                if composer.signoff {
+                    lines.push(Line::from(Span::styled(
+                        "  signoff on",
+                        theme.faint.patch(theme.input_bg),
+                    )));
+                }
+                frame.render_widget(Paragraph::new(lines), msg);
+            }
+            None => {
+                emit_row(
                     frame,
-                    body,
-                    "files",
-                    true,
-                    &positions,
-                    app.section_scroll,
-                    app,
+                    Rect { height: 1, ..msg },
+                    vec![
+                        Span::styled(" ", theme.dim.patch(theme.input_bg)),
+                        Span::styled("Message", theme.faint.patch(theme.input_bg)),
+                    ],
+                    vec![Span::styled(
+                        "ctrl+enter/f5 ",
+                        theme.faint.patch(theme.input_bg),
+                    )],
                 );
-                app.hit_lists.push(hits);
             }
         }
-        WorktreeStructure::HorizontalBand => draw_band(frame, body, app),
-        WorktreeStructure::StackedWorkbench => {
-            let staged = app.group_at(app.selected) == Some(Group::Staged);
-            let (title, positions, scroll) = if staged {
-                (
-                    "staged",
-                    app.stacked_positions(Group::Staged),
-                    app.stacked_staged_scroll,
-                )
-            } else {
-                ("changes", app.other_positions(), app.stacked_changes_scroll)
-            };
-            let (_, hits) = file_pane(frame, body, title, true, &positions, scroll, app);
-            app.hit_lists.push(hits);
+    }
+
+    // The blue button. Always drawn, the way VS Code's is; it submits while
+    // the composer is open (ctrl+enter is the key spelling of the click).
+    if button.height > 0 {
+        frame.buffer_mut().set_style(button, theme.button_bg);
+        let label = match composer {
+            Some(composer) if composer.amend => "✓ Amend",
+            _ => "✓ Commit",
+        };
+        let summary = staged_summary(app);
+        let mut spans = vec![Span::styled(format!(" {label}"), theme.button_bg)];
+        let used = spans[0].content.width();
+        let room = (button.width as usize).saturating_sub(used + 2);
+        if !summary.is_empty() && summary.width() + 2 <= room {
+            let pad = room - summary.width() - 1;
+            spans.push(Span::styled(" ".repeat(pad), theme.button_bg));
+            spans.push(Span::styled(
+                format!("{summary} "),
+                theme.button_bg.add_modifier(Modifier::BOLD),
+            ));
+        } else {
+            spans.push(Span::styled(" ".repeat(room), theme.button_bg));
+        }
+        spans.push(Span::styled("│⌄", theme.button_bg));
+        frame.render_widget(Paragraph::new(Line::from(spans)), button);
+        app.hit_commit_menu = Some(Rect {
+            x: button.x + button.width.saturating_sub(4),
+            y: button.y,
+            width: 4.min(button.width),
+            height: 1,
+        });
+    }
+}
+
+/// `3 files +42 -17` for the Commit button: what is actually in the index,
+/// not what happens to be selected in the list.
+fn staged_summary(app: &App) -> String {
+    let files = app.counts.staged;
+    if files == 0 {
+        return String::new();
+    }
+    let mut summary = format!("{files} file{}", if files == 1 { "" } else { "s" });
+    if let Some(stat) = app.group_stat(Group::Staged) {
+        if stat.binary {
+            summary.push_str(" bin");
+        } else {
+            if stat.added > 0 {
+                summary.push_str(&format!(" +{}", stat.added));
+            }
+            if stat.removed > 0 {
+                summary.push_str(&format!(" -{}", stat.removed));
+            }
         }
     }
+    summary
+}
+
+/// Cut `text` to `width` columns, ending in an ellipsis when something was
+/// dropped. Zero width yields nothing.
+fn clip_text(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let w = ch.width().unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    if used < width {
+        out.push('…');
+    }
+    out
+}
+
+/// One line: leading spans, padding, then the right-aligned spans.
+fn emit_row(frame: &mut Frame, area: Rect, left: Vec<Span<'static>>, right: Vec<Span<'static>>) {
+    if area.height == 0 {
+        return;
+    }
+    let used: usize = left.iter().map(|span| span.content.width()).sum();
+    let right_w: usize = right.iter().map(|span| span.content.width()).sum();
+    let room = (area.width as usize).saturating_sub(used + right_w);
+    let mut spans = left;
+    if room > 0 {
+        spans.push(Span::raw(" ".repeat(room)));
+    }
+    spans.extend(right);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+/// The Commit split-button's dropdown, anchored under the button in the
+/// sidebar. Drawn after the frame (like the settings bar) so it floats over
+/// the list's top rows; item rects land in `hit_commit_items`.
+fn draw_commit_menu(frame: &mut Frame, app: &mut App, area: Rect, selected: usize) {
+    let theme = &app.theme;
+    let sidebar_x = app
+        .hit_lists
+        .first()
+        .map(|hit| hit.area.x)
+        .unwrap_or(area.x);
+    let anchor_y = app
+        .hit_commit_menu
+        .map(|rect| rect.y + 1)
+        .unwrap_or(area.y + 5);
+    let width = 26u16.min(area.width.saturating_sub(sidebar_x - area.x));
+    let height = (App::COMMIT_MENU_ITEMS.len() as u16 + 2)
+        .min(area.height.saturating_sub(anchor_y - area.y));
+    if width < 8 || height < 3 {
+        return;
+    }
+    let box_area = Rect {
+        x: sidebar_x,
+        y: anchor_y,
+        width,
+        height,
+    };
+    frame.buffer_mut().set_style(box_area, theme.panel);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(theme.dim);
+    let inner = block.inner(box_area);
+    frame.render_widget(block, box_area);
+    app.hit_commit_items.clear();
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for (index, label) in App::COMMIT_MENU_ITEMS.iter().enumerate() {
+        let row_y = inner.y + index as u16;
+        if row_y >= inner.y + inner.height {
+            break;
+        }
+        app.hit_commit_items.push((
+            Rect {
+                y: row_y,
+                height: 1,
+                ..inner
+            },
+            index,
+        ));
+        let style = if index == selected {
+            theme.path.add_modifier(Modifier::BOLD).patch(theme.chip_bg)
+        } else {
+            theme.dim.patch(theme.panel)
+        };
+        let mut spans = vec![Span::styled(format!(" {label}"), style)];
+        if index == selected {
+            let used = spans[0].content.width();
+            let room = (inner.width as usize).saturating_sub(used);
+            if room > 0 {
+                spans.push(Span::styled(" ".repeat(room), style));
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    frame.render_widget(Paragraph::new(lines), inner);
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
@@ -450,9 +914,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     };
 
     // Overlays own the whole screen: a modal that shares space with the list it
-    // is about to change invites mis-readings.
+    // is about to change invites mis-readings. The one exception is the
+    // composer in the classic Changes layout, which is docked in the sidebar
+    // like VS Code's message box instead of taking the screen.
+    let docked_composer =
+        matches!(app.overlay, Some(Overlay::Composer(_))) && app.place == Place::Changes;
     match &app.overlay {
-        Some(Overlay::Composer(composer)) => {
+        Some(Overlay::Composer(composer)) if !docked_composer => {
             // A refusal ("a commit needs a subject") must be visible without
             // closing the composer and losing what was typed, so the notice
             // takes the last line instead of the composer's footer.
@@ -470,7 +938,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 ),
                 _ => (area, None),
             };
-            commit::draw(frame, composer, &app.theme, composer_area, app.jobs.busy());
+            commit::draw(
+                frame,
+                composer,
+                &app.theme,
+                composer_area,
+                app.jobs.busy(),
+                &staged_summary(app),
+            );
             if let (Some(notice), Some(notice_area)) = (&app.notice, notice_area) {
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(notice.clone(), app.theme.modified))),
@@ -495,6 +970,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             help::draw(frame, app, area, *offset);
             return;
         }
+        Some(Overlay::Palette { query, selected }) => {
+            palette::draw(frame, app, query, *selected, area);
+            return;
+        }
         Some(Overlay::Prompt(_)) => {
             draw_prompt(frame, app, area);
             return;
@@ -507,45 +986,98 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_scope(frame, app, area);
             return;
         }
-        Some(Overlay::Confirm(_)) | Some(Overlay::Settings { .. }) | None => {}
+        Some(Overlay::Composer(_))
+        | Some(Overlay::CommitMenu { .. })
+        | Some(Overlay::Confirm(_))
+        | Some(Overlay::Settings { .. })
+        | None => {}
     }
 
     app.hit_lists.clear();
-    app.hit_buckets.clear();
+    app.hit_tabs.clear();
+    app.hit_tab_close.clear();
+    app.hit_section_actions.clear();
+    app.hit_row_stage = None;
+    app.hit_row_discard = None;
+    app.hit_commit_menu = None;
     app.hit_diff = None;
-    let gap = match app.config.frame_style {
-        FrameStyle::Tight => 0,
-        FrameStyle::Hairline => 1,
-        FrameStyle::Spaced | FrameStyle::Heavy => 2,
-    };
+    app.hit_places.clear();
+    app.hit_rows.clear();
+    app.hit_refresh = None;
+    app.hit_settings = None;
+
+    // Five rows of chrome: the main header, the place-tab strip, its bottom
+    // border rule, the working body, and the status bar.
     let chunks = Layout::vertical([
-        Constraint::Length(2),
-        Constraint::Length(gap),
-        Constraint::Min(1),
-        Constraint::Length(gap),
         Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(1),
         Constraint::Length(1),
     ])
     .split(area);
+    draw_title_bar(frame, chunks[0], app);
+    draw_place_tabs(frame, chunks[1], app);
+    draw_header_rule(frame, chunks[2], app);
 
-    frame.render_widget(Paragraph::new(header_lines(app)), chunks[0]);
-    section_rule(frame, chunks[1], app.config.frame_style, &app.theme);
-
-    let body = chunks[2];
+    let body = chunks[3];
+    let work = body;
     match app.place {
         Place::Changes if app.zoomed && app.diff.is_some() => {
-            // Zoomed: the patch takes the whole body and the list folds away.
-            // Only `z` does this — the layout never moves on its own.
-            app.hit_diff = Some(body);
-            diff::draw(frame, app, body);
+            // Zoomed: the patch takes the whole workspace and the list folds
+            // away. Only `z` does this — the layout never moves on its own.
+            app.hit_diff = Some(work);
+            diff::draw(frame, app, work);
         }
-        Place::Changes if app.zoomed => draw_zoomed_list(frame, body, app),
-        Place::Changes => draw_changes(frame, body, app),
-        Place::History => history::draw(frame, app, body),
-        Place::Branches => branches::draw(frame, app, body),
-        Place::Stash => stash::draw(frame, app, body),
+        Place::Changes if app.zoomed => draw_zoomed_list(frame, work, app),
+        Place::Changes => draw_classic(frame, work, app),
+        Place::History => {
+            history::draw(frame, app, work);
+            // The file column replaces the commit list in an open inspector, so
+            // only the plain list gets click-to-select rows.
+            if app.history.inspector.is_none() {
+                let area = Rect {
+                    y: work.y + 1,
+                    height: work.height.saturating_sub(1),
+                    ..work
+                };
+                push_row_hits(
+                    app,
+                    area,
+                    Place::History,
+                    app.history.offset,
+                    app.history.commits.len(),
+                );
+            }
+        }
+        Place::Branches => {
+            branches::draw(frame, app, work);
+            let area = Rect {
+                y: work.y + 1,
+                height: work.height.saturating_sub(1),
+                ..work
+            };
+            push_row_hits(
+                app,
+                area,
+                Place::Branches,
+                app.branches.offset,
+                app.branches.len(),
+            );
+        }
+        Place::Stash => {
+            stash::draw(frame, app, work);
+            if app.stash.peek.is_none() {
+                let area = Rect {
+                    y: work.y + 1,
+                    height: work.height.saturating_sub(1),
+                    ..work
+                };
+                push_row_hits(app, area, Place::Stash, app.stash.offset, app.stash.len());
+            }
+        }
         Place::Merge => match &app.resolver {
-            Some(resolver) => merge::draw(frame, resolver, &app.theme, body),
+            Some(resolver) => merge::draw(frame, resolver, &app.theme, work),
             None => {
                 // No conflicts to resolve is a normal, good state — say so
                 // instead of showing an empty three-column shell.
@@ -553,17 +1085,43 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     "  no conflicted files — nothing to resolve",
                     app.theme.dim,
                 )));
-                frame.render_widget(hint, body);
+                frame.render_widget(hint, work);
             }
         },
     }
 
-    section_rule(frame, chunks[3], app.config.frame_style, &app.theme);
-    frame.render_widget(Paragraph::new(chrome_line(app)), chunks[4]);
-    frame.render_widget(Paragraph::new(footer_line(app)), chunks[5]);
+    frame.buffer_mut().set_style(chunks[4], app.theme.chip_bg);
+    frame.render_widget(Paragraph::new(footer_line(app)), chunks[4]);
+
+    let commit_menu = match &app.overlay {
+        Some(Overlay::CommitMenu { selected }) => Some(*selected),
+        _ => None,
+    };
+    if let Some(selected) = commit_menu {
+        draw_commit_menu(frame, app, area, selected);
+    }
 
     if let Some(selected) = settings_bar {
         settings::draw(frame, app, &app.theme, area, selected);
+    }
+}
+
+/// Record one clickable row per line the list actually drew. Clicks use the
+/// same row indices as the key handler, so selecting and clicking agree.
+fn push_row_hits(app: &mut App, area: Rect, place: Place, offset: usize, count: usize) {
+    for line in 0..area.height {
+        let row = offset + line as usize;
+        if row < count {
+            app.hit_rows.push((
+                Rect {
+                    y: area.y + line,
+                    height: 1,
+                    ..area
+                },
+                place,
+                row,
+            ));
+        }
     }
 }
 
@@ -788,282 +1346,6 @@ fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn header_lines(app: &App) -> Vec<Line<'static>> {
-    let theme = &app.theme;
-
-    let mut first = vec![
-        Span::styled(
-            app.repo_name.clone(),
-            Style::default().add_modifier(Modifier::BOLD),
-        ),
-        Span::styled("  ", theme.dim),
-    ];
-
-    let head = match &app.snapshot.head {
-        Head::Branch(name) => name.clone(),
-        Head::Unborn(name) => format!("{name} (no commits)"),
-        Head::Detached(_) => app.snapshot.head.to_string(),
-    };
-    first.push(Span::styled(head, theme.branch));
-
-    if let Some(upstream) = &app.snapshot.upstream {
-        first.push(Span::styled(format!("  {upstream}"), theme.dim));
-        if app.snapshot.ahead > 0 {
-            first.push(Span::styled(
-                format!("  up {}", app.snapshot.ahead),
-                theme.ahead,
-            ));
-        }
-        if app.snapshot.behind > 0 {
-            first.push(Span::styled(
-                format!("  down {}", app.snapshot.behind),
-                theme.behind,
-            ));
-        }
-    }
-
-    if let Some(running) = app.jobs.running() {
-        first.push(Span::styled(format!("  … {running}"), theme.modified));
-    }
-
-    if let Some(operation) = app.operation {
-        first.push(Span::raw("  "));
-        first.push(Span::styled(
-            format!(" {} ", operation.label()),
-            Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
-        ));
-    }
-
-    vec![Line::from(first), Line::from(second_header(app))]
-}
-
-fn second_header(app: &App) -> Vec<Span<'static>> {
-    let theme = &app.theme;
-    let mut spans = Vec::new();
-
-    if app.place == Place::Branches {
-        let branches = &app.branches;
-        spans.push(Span::styled(
-            format!(
-                "{} local  {} remote  {} tag",
-                branches.refs.branches.len(),
-                branches.refs.remotes.len(),
-                branches.refs.tags.len()
-            ),
-            theme.dim,
-        ));
-        if let Some(sync) = &app.sync {
-            spans.push(Span::styled(
-                format!("  ⟳ {}", sync.label()),
-                theme.modified.add_modifier(Modifier::BOLD),
-            ));
-        }
-        return spans;
-    }
-
-    if app.place == Place::Stash {
-        spans.push(Span::styled(
-            format!(
-                "{} stash{}",
-                app.stash.len(),
-                if app.stash.len() == 1 { "" } else { "es" }
-            ),
-            theme.dim,
-        ));
-        return spans;
-    }
-
-    if app.place == Place::Merge {
-        let (count, unresolved) = match &app.resolver {
-            Some(resolver) => (resolver.conflicts(), resolver.unresolved()),
-            None => (0, 0),
-        };
-        spans.push(Span::styled(
-            format!("{count} conflict{}", if count == 1 { "" } else { "s" }),
-            theme.dim,
-        ));
-        if unresolved > 0 {
-            spans.push(Span::styled(
-                format!("  {unresolved} unresolved"),
-                theme.conflict.add_modifier(Modifier::BOLD),
-            ));
-        } else if count > 0 {
-            spans.push(Span::styled("  all resolved", theme.added));
-        }
-        if let Some(operation) = app.operation {
-            spans.push(Span::styled(
-                format!("  {}", operation.label().to_lowercase()),
-                theme.conflict,
-            ));
-        }
-        return spans;
-    }
-
-    if app.place == Place::History {
-        spans.push(Span::styled(
-            format!(
-                "{} commit{}",
-                app.history.commits.len(),
-                if app.history.commits.len() == 1 {
-                    ""
-                } else {
-                    "s"
-                }
-            ),
-            theme.dim,
-        ));
-        if app.history.filtered() {
-            spans.push(Span::styled("  filtered", theme.modified));
-        }
-        return spans;
-    }
-
-    let counts: Counts = app.counts;
-    let cells = [
-        (counts.staged, "staged", theme.added),
-        (counts.changes, "changes", theme.modified),
-        (counts.conflicts, "conflicts", theme.conflict),
-        (counts.untracked, "untracked", theme.untracked),
-    ];
-
-    for (index, (count, label, style)) in cells.into_iter().enumerate() {
-        if index > 0 {
-            spans.push(Span::styled("  ", theme.dim));
-        }
-        spans.push(Span::styled(
-            format!("{count} {label}"),
-            if count == 0 { theme.dim } else { style },
-        ));
-    }
-
-    if app.filtering_list() {
-        let hits = app
-            .rows
-            .iter()
-            .filter(|row| matches!(row, crate::app::Row::Entry { .. }))
-            .count();
-        spans.push(Span::styled(
-            format!("  /{}  {hits}/{}", app.filter, app.snapshot.entries.len()),
-            theme.modified,
-        ));
-    }
-
-    if !app.marked.is_empty() {
-        spans.push(Span::styled(
-            format!("  {} marked", app.marked.len()),
-            theme.selected,
-        ));
-    }
-
-    if app.layout == SidebarLayout::Tree {
-        spans.push(Span::styled("  tree", theme.dim));
-    }
-
-    spans
-}
-
-fn place_count(app: &App, place: Place) -> usize {
-    match place {
-        Place::Changes => app.snapshot.entries.len(),
-        Place::History => app.history.commits.len(),
-        Place::Branches => app.branches.refs.branches.len(),
-        Place::Stash => app.stash.len(),
-        Place::Merge => app.counts.conflicts,
-    }
-}
-
-fn chrome_line(app: &App) -> Line<'static> {
-    let theme = &app.theme;
-    let places = [
-        (
-            Place::Changes,
-            "1",
-            "changes",
-            place_count(app, Place::Changes),
-        ),
-        (
-            Place::History,
-            "2",
-            "history",
-            place_count(app, Place::History),
-        ),
-        (
-            Place::Branches,
-            "3",
-            "branches",
-            place_count(app, Place::Branches),
-        ),
-        (Place::Stash, "4", "stash", place_count(app, Place::Stash)),
-        (Place::Merge, "5", "merge", place_count(app, Place::Merge)),
-    ];
-
-    match app.config.chrome {
-        Chrome::Ledger => {
-            let mut spans = vec![
-                Span::styled(app.repo_name.clone(), theme.branch),
-                Span::styled(" │ ", theme.dim),
-            ];
-            for (index, (place, key, label, count)) in places.iter().enumerate() {
-                if index > 0 {
-                    spans.push(Span::styled("  ", theme.dim));
-                }
-                let active = app.place == *place;
-                spans.push(Span::styled(
-                    format!("{key} {label}"),
-                    if active { theme.selected } else { theme.dim },
-                ));
-                spans.push(Span::styled(
-                    format!("({count})"),
-                    if active { theme.branch } else { theme.dim },
-                ));
-            }
-            Line::from(spans)
-        }
-        Chrome::Breadcrumb => {
-            let head = match &app.snapshot.head {
-                Head::Branch(name) => name.clone(),
-                Head::Unborn(name) => format!("{name} (no commits)"),
-                Head::Detached(_) => app.snapshot.head.to_string(),
-            };
-            let mut spans = vec![
-                Span::styled(app.repo_name.clone(), theme.path),
-                Span::styled(" / ", theme.dim),
-                Span::styled(head, theme.branch),
-                Span::styled(" / ", theme.dim),
-                Span::styled(app.place.title(), theme.selected),
-                Span::styled("    ", theme.dim),
-            ];
-            for (index, (place, key, label, count)) in places.iter().enumerate() {
-                if index > 0 {
-                    spans.push(Span::styled("  ", theme.dim));
-                }
-                let active = app.place == *place;
-                let style = if active {
-                    theme.selected.add_modifier(Modifier::UNDERLINED)
-                } else {
-                    theme.dim
-                };
-                spans.push(Span::styled(format!("{key} {label} {count}"), style));
-            }
-            Line::from(spans)
-        }
-        Chrome::SignalDeck => {
-            let mut spans = Vec::new();
-            for (index, (place, key, label, count)) in places.iter().enumerate() {
-                if index > 0 {
-                    spans.push(Span::styled(" ", theme.dim));
-                }
-                let active = app.place == *place;
-                spans.push(Span::styled(
-                    format!("[{key} {label} {count}]"),
-                    if active { theme.selected } else { theme.dim },
-                ));
-            }
-            Line::from(spans)
-        }
-    }
-}
-
 fn footer_line(app: &App) -> Line<'static> {
     let theme = &app.theme;
 
@@ -1113,9 +1395,9 @@ fn footer_line(app: &App) -> Line<'static> {
     if app.place == Place::History {
         let in_inspector = app.focus == Focus::Inspector;
         let keys = if in_inspector {
-            "tab list  z zoom  q close  j/k file  w vs worktree  | layout  / find"
+            "tab files  z zoom  q close  j/k line  n/p hunk  w vs worktree  | layout  / find"
         } else if app.history.inspector.is_some() {
-            "esc back  tab inspector  enter inspect  a author  / message  p path  y sha"
+            "esc back  tab patch  j/k file  enter open  a author  / message  p path  y sha"
         } else {
             "esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert  x reset"
         };
@@ -1125,7 +1407,7 @@ fn footer_line(app: &App) -> Line<'static> {
             .map(|commit| format!("{} {}", commit.short(), commit.subject))
             .unwrap_or_else(|| "no commit selected".to_owned());
         return Line::from(vec![
-            Span::styled(label, theme.path),
+            Span::styled(label, theme.title),
             Span::styled(format!("   {keys}"), theme.dim),
         ]);
     }
@@ -1133,12 +1415,12 @@ fn footer_line(app: &App) -> Line<'static> {
     if app.place == Place::Branches {
         let keys = match app.branches.section {
             crate::branches::Section::Local => {
-                "enter checkout  n new  R rename  d delete  u upstream  m merge  b rebase  f fetch  p push  l pull"
+                "enter checkout  n new  R rename  d delete  u undo  U upstream  p push  f fetch  l pull"
             }
             crate::branches::Section::Remotes => {
-                "f fetch  n add  R rename  U url  d remove  enter new branch from it  p push"
+                "enter new branch from it  f fetch  P prune  n add  R rename  U url  d remove  p push"
             }
-            crate::branches::Section::Tags => "n new tag  d delete  p push tag",
+            crate::branches::Section::Tags => "enter explains  n new tag  d delete  p push tag",
         };
         let label = app
             .branches
@@ -1146,7 +1428,7 @@ fn footer_line(app: &App) -> Line<'static> {
             .map(str::to_owned)
             .unwrap_or_else(|| "nothing selected".to_owned());
         return Line::from(vec![
-            Span::styled(label, theme.path),
+            Span::styled(label, theme.title),
             Span::styled(format!("   {keys}"), theme.dim),
         ]);
     }
@@ -1158,7 +1440,7 @@ fn footer_line(app: &App) -> Line<'static> {
             .map(|resolver| resolver.title().trim().to_owned())
             .unwrap_or_else(|| "no conflicts".to_owned());
         return Line::from(vec![
-            Span::styled(label, theme.path),
+            Span::styled(label, theme.title),
             Span::styled(
                 "   o ours  t theirs  b both  x neither  r base  u undo  s save  m save+stage  c continue  a abort",
                 theme.dim,
@@ -1178,7 +1460,7 @@ fn footer_line(app: &App) -> Line<'static> {
             .map(str::to_owned)
             .unwrap_or_else(|| "the stash is empty".to_owned());
         return Line::from(vec![
-            Span::styled(label, theme.path),
+            Span::styled(label, theme.title),
             Span::styled(format!("   {keys}"), theme.dim),
         ]);
     }
@@ -1204,9 +1486,11 @@ fn footer_line(app: &App) -> Line<'static> {
         }
         Focus::Worktree if app.rows.is_empty() => "q quit  r refresh  c commit (nothing staged)",
         Focus::Worktree => {
-            "q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f1 help"
+            "q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help"
         }
-        Focus::Inspector => "tab list  z zoom  q close  j/k file  w vs worktree  | layout  / find",
+        Focus::Inspector => {
+            "tab files  z zoom  esc close  j/k line  n/p hunk  w vs worktree  | layout  / find"
+        }
     };
 
     if app.focus == Focus::Diff {
@@ -1216,7 +1500,7 @@ fn footer_line(app: &App) -> Line<'static> {
             .map(|diff| diff.path.clone())
             .unwrap_or_default();
         return Line::from(vec![
-            Span::styled(path, theme.path),
+            Span::styled(path, theme.title),
             Span::styled(format!("   {keys}"), theme.dim),
         ]);
     }
@@ -1232,7 +1516,7 @@ fn footer_line(app: &App) -> Line<'static> {
         .unwrap_or_default();
 
     Line::from(vec![
-        Span::styled(path, theme.path),
+        Span::styled(path, theme.title),
         Span::styled(format!("   {keys}"), theme.dim),
     ])
 }

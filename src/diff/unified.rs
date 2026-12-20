@@ -78,6 +78,9 @@ pub struct FilePatch {
     /// chose rather than guessing 100644.
     pub mode: Option<String>,
     pub binary: bool,
+    /// Set when the raw diff exceeded the 2 MB / 200k-line guard and was cut
+    /// on a line boundary before parsing.
+    pub truncated: bool,
     pub hunks: Vec<Hunk>,
 }
 
@@ -312,8 +315,16 @@ fn split_diff_git_paths(rest: &str) -> Result<(String, String), PatchError> {
             return Err(bad(rest, "`diff --git` header with only one path"));
         }
         (old, new)
-    } else if let Some(index) = rest.find(" b/") {
-        (&rest[..index], &rest[index + 1..])
+    } else if let Some(stripped) = rest.strip_prefix("a/") {
+        // The old path itself can contain " b/" — search only after its
+        // `a/` prefix so the boundary found is the real separator.
+        if let Some(index) = stripped.find(" b/") {
+            (&rest[..index + 2], &stripped[index + 1..])
+        } else if let Some(index) = rest.find(" \"b/") {
+            (&rest[..index], &rest[index + 1..])
+        } else {
+            return Err(bad(rest, "`diff --git` header without a second path"));
+        }
     } else if let Some(index) = rest.find(" \"b/") {
         (&rest[..index], &rest[index + 1..])
     } else {

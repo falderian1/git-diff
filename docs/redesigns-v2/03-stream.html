@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream — git-diff v2</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .top{display:flex;align-items:baseline;gap:18px;padding:9px 16px;background:var(--bg2);font-size:12px}
+  .top .repo{color:var(--ink);font-weight:600}
+  .top .br{color:var(--amber)}
+  .top .places{margin-left:auto;color:var(--dim)}
+  .top .places .on{color:var(--amber);font-weight:600}
+  .top .places span{margin-left:14px}
+  .stream{flex:1;min-height:0;overflow:hidden;padding:6px 0;font-size:12px}
+  .shead{display:flex;align-items:baseline;gap:10px;padding:12px 20px 4px;color:var(--dim)}
+  .shead .n{font-weight:600;color:var(--ink)}
+  .shead .c{color:var(--faint);font-variant-numeric:tabular-nums}
+  .shead .bar{flex:1;height:1px;background:var(--bg3);align-self:center}
+  .srow{display:flex;align-items:baseline;gap:10px;padding:3px 20px;color:var(--dim);white-space:nowrap}
+  .srow .L{width:12px;text-align:center;flex:none}
+  .srow .nm{overflow:hidden;text-overflow:ellipsis}
+  .srow .st{margin-left:auto;color:var(--faint);font-variant-numeric:tabular-nums}
+  .srow.on{color:var(--ink)}
+  .srow.on .nm{font-weight:600}
+  .patch{margin:4px 20px 8px;background:var(--bg2);padding:4px 0}
+  .patch .dl{grid-template-columns:44px 16px 1fr}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <div class="kicker">Direction C</div>
+    <h1>Stream</h1>
+    <p class="thesis">No panes. One column, read top to bottom like
+    <b>git log -p</b>: section heads, file rows, and the selected file's patch
+    <b>expands inline</b> under its row in unified form. Navigation and reading
+    become the same motion — <b>j/k</b> walks files, the patch is always right
+    there. The cost: split view dies (unified only), and the column caps at a
+    readable ~104ch instead of using a 200-column terminal's full width.</p>
+    <nav class="nav">
+      <a href="index.html">Index</a><a href="01-spine.html">01 Spine</a>
+      <a href="02-patch-first.html">02 Patch-first</a><a href="03-stream.html" aria-current="true">03 Stream</a>
+    </nav>
+  </div>
+
+  <div class="term">
+    <div class="top">
+      <span class="repo">git-diff</span><span class="br">main</span><span class="faint">clean enough to commit</span>
+      <span class="places"><span class="on">changes 121</span><span>history 16</span><span>branches 3</span><span>stash 1</span><span>merge 0</span></span>
+    </div>
+    <div class="stream">
+      <div class="shead"><span class="n">Staged</span><span class="c">2 files · +2</span><span class="bar"></span></div>
+      <div class="srow"><span class="L Lm">M</span><span class="nm">README.md</span><span class="st">+1</span></div>
+      <div class="srow"><span class="L La">A</span><span class="nm">notes.txt</span><span class="st">+1</span></div>
+      <div class="shead"><span class="n">Changes</span><span class="c">65 files · +3490 −1249</span><span class="bar"></span></div>
+      <div class="srow on"><span class="L Lm">M</span><span class="nm">alpha.txt</span><span class="st">+1 −1</span></div>
+      <div class="patch">
+        <div class="dl ctx"><span class="no">1</span><span class="sg">·</span><span>alpha</span></div>
+        <div class="dl ctx"><span class="no">2</span><span class="sg">·</span><span>beta</span></div>
+        <div class="dl del cur"><span class="no">3</span><span class="sg">−</span><span><span class="w-del">gamma</span></span></div>
+        <div class="dl add"><span class="no">3</span><span class="sg">+</span><span><span class="w-add">gamma</span> CHANGED</span></div>
+        <div class="dl ctx"><span class="no">4</span><span class="sg">·</span><span>delta</span></div>
+        <div class="dl ctx"><span class="no">5</span><span class="sg">·</span><span>epsilon</span></div>
+      </div>
+      <div class="srow"><span class="L Lm">M</span><span class="nm">src/app.rs</span><span class="st">+1267 −351</span></div>
+      <div class="srow"><span class="L Lm">M</span><span class="nm">src/ui/layout.rs</span><span class="st">+407 −104</span></div>
+      <div class="shead"><span class="n">Untracked</span><span class="c">55 files</span><span class="bar"></span></div>
+      <div class="srow"><span class="L Lu">?</span><span class="nm">scratch.txt</span><span class="st">+22</span></div>
+    </div>
+    <div class="status"><span class="here">alpha.txt</span><span><b>space</b> stage</span><span><b>enter</b> expand</span><span><b>x</b> discard</span><span class="right"><b>j/k</b> move · <b>1–5</b> place · <b>?</b> keys</span></div>
+  </div>
+</div>
+</body>
+</html>

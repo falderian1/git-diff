@@ -834,6 +834,7 @@ fn sample_patch() -> FilePatch {
         change: Some(Change::Modified),
         mode: None,
         binary: false,
+        truncated: false,
         hunks: vec![Hunk {
             old_start: 1,
             old_len: 4,

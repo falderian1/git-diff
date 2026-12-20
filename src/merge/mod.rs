@@ -60,12 +60,14 @@ impl Choice {
 pub enum Eol {
     Lf,
     Crlf,
+    /// Both endings occur. Lines carry their own `\r`, so none is normalised.
+    Mixed,
 }
 
 impl Eol {
     fn as_str(self) -> &'static str {
         match self {
-            Self::Lf => "\n",
+            Self::Lf | Self::Mixed => "\n",
             Self::Crlf => "\r\n",
         }
     }
@@ -105,6 +107,9 @@ pub struct File {
     pub base_label: String,
     /// Whether the input ended with a newline. `render` never invents one.
     pub trailing_newline: bool,
+    /// Which of the first conflict's marker lines were CRLF (start, base,
+    /// separator, end), so a Mixed file re-emits them exactly as parsed.
+    marker_crlf: [bool; 4],
 }
 
 const START_MARKER: &str = "<<<<<<<";
@@ -120,6 +125,7 @@ pub fn parse(text: &str) -> File {
     let mut ours_label = String::new();
     let mut theirs_label = String::new();
     let mut base_label = String::new();
+    let mut marker_crlf = [false; 4];
     let mut labels_taken = false;
 
     let mut index = 0;
@@ -131,6 +137,7 @@ pub fn parse(text: &str) -> File {
                 labels_taken = true;
                 ours_label.clone_from(&parsed.start_label);
                 theirs_label.clone_from(&parsed.end_label);
+                marker_crlf = parsed.marker_crlf;
             }
             if base_label.is_empty() && parsed.has_base {
                 base_label.clone_from(&parsed.base_label);
@@ -166,13 +173,14 @@ pub fn parse(text: &str) -> File {
         theirs_label,
         base_label,
         trailing_newline,
+        marker_crlf,
     }
 }
 
 /// Split the input into lines while remembering the two things `render` needs
-/// to be byte-exact: the first line ending seen, and whether the last line had
-/// one at all. `\r` is stripped from content so sides compare equal across
-/// platforms; it is put back only by the chosen [`Eol`].
+/// to be byte-exact: which endings appeared, and whether the last line had one
+/// at all. `\r` stays in the content; comparisons strip it at the marker only,
+/// so a Mixed file can be re-emitted verbatim.
 fn split_lines(text: &str) -> (Vec<String>, Eol, bool) {
     let mut lines = Vec::new();
     let mut eol: Option<Eol> = None;
@@ -180,15 +188,20 @@ fn split_lines(text: &str) -> (Vec<String>, Eol, bool) {
 
     for piece in text.split_inclusive('\n') {
         let (content, ended) = match piece.strip_suffix('\n') {
-            Some(rest) => (rest.strip_suffix('\r').unwrap_or(rest), true),
+            Some(rest) => (rest, true),
             None => (piece, false),
         };
-        if ended && eol.is_none() {
-            eol = Some(if piece.ends_with("\r\n") {
+        if ended {
+            let line_eol = if content.ends_with('\r') {
                 Eol::Crlf
             } else {
                 Eol::Lf
-            });
+            };
+            match eol {
+                None => eol = Some(line_eol),
+                Some(first) if first != line_eol => eol = Some(Eol::Mixed),
+                _ => {}
+            }
         }
         lines.push(content.to_owned());
         trailing_newline = ended;
@@ -200,8 +213,10 @@ fn split_lines(text: &str) -> (Vec<String>, Eol, bool) {
 /// The label on a marker line, or `None` when this is not that marker.
 ///
 /// The label starts after exactly one space; a bare marker still counts, which
-/// is why an empty label is a `Some`.
+/// is why an empty label is a `Some`. A trailing `\r` belongs to the line
+/// ending, not the label, so it is ignored for comparisons only.
 fn marker_label<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
+    let line = line.strip_suffix('\r').unwrap_or(line);
     let rest = line.strip_prefix(marker)?;
     if rest.is_empty() {
         Some("")
@@ -210,12 +225,16 @@ fn marker_label<'a>(line: &'a str, marker: &str) -> Option<&'a str> {
     }
 }
 
-fn marker_line(marker: &str, label: &str) -> String {
-    if label.is_empty() {
+fn marker_line(marker: &str, label: &str, crlf: bool) -> String {
+    let mut line = if label.is_empty() {
         marker.to_owned()
     } else {
         format!("{marker} {label}")
+    };
+    if crlf {
+        line.push('\r');
     }
+    line
 }
 
 /// A complete conflict found at `start`, and the index just past its end marker.
@@ -228,12 +247,15 @@ struct ParsedBlock {
     base: Vec<String>,
     theirs: Vec<String>,
     has_base: bool,
+    /// `[start, base, separator, end]` line endings, for verbatim Mixed emission.
+    marker_crlf: [bool; 4],
 }
 
 /// Try to read a whole conflict at `start`. `None` means the markers are
 /// unbalanced and the caller should treat the line as ordinary text: a partial
 /// guess would silently drop content, and git itself refuses such files.
 fn parse_conflict(lines: &[String], start: usize) -> Option<ParsedBlock> {
+    let start_crlf = lines[start].ends_with('\r');
     let start_label = marker_label(&lines[start], START_MARKER)?.to_owned();
 
     let mut ours = Vec::new();
@@ -241,12 +263,15 @@ fn parse_conflict(lines: &[String], start: usize) -> Option<ParsedBlock> {
     let mut theirs = Vec::new();
     let mut has_base = false;
     let mut base_label = String::new();
+    let mut base_crlf = false;
+    let separator_crlf;
     let mut index = start + 1;
 
     // Ours (and the optional base) up to the separator.
     loop {
         let line = lines.get(index)?;
         if marker_label(line, SEPARATOR).is_some() {
+            separator_crlf = line.ends_with('\r');
             index += 1;
             break;
         }
@@ -256,6 +281,7 @@ fn parse_conflict(lines: &[String], start: usize) -> Option<ParsedBlock> {
         if !has_base && let Some(label) = marker_label(line, BASE_MARKER) {
             has_base = true;
             base_label = label.to_owned();
+            base_crlf = line.ends_with('\r');
             index += 1;
             continue;
         }
@@ -281,6 +307,7 @@ fn parse_conflict(lines: &[String], start: usize) -> Option<ParsedBlock> {
                 base,
                 theirs,
                 has_base,
+                marker_crlf: [start_crlf, base_crlf, separator_crlf, line.ends_with('\r')],
             });
         }
         if marker_label(line, SEPARATOR).is_some() || marker_label(line, START_MARKER).is_some() {
@@ -361,7 +388,7 @@ impl File {
     }
 
     fn render_inner(&self, keep_markers: bool) -> String {
-        let eol = self.eol.as_str();
+        let sep = self.eol.as_str();
         let mut out = String::new();
         let mut wrote = false;
 
@@ -369,39 +396,46 @@ impl File {
             match block {
                 Block::Common(lines) => {
                     for line in lines {
-                        emit(&mut out, eol, &mut wrote, line);
+                        emit(&mut out, self.eol, sep, &mut wrote, line);
                     }
                 }
                 Block::Conflict(conflict) => {
                     let unresolved = conflict.choice == Choice::Unresolved;
                     if unresolved || keep_markers {
-                        let start = marker_line(START_MARKER, &self.ours_label);
-                        emit(&mut out, eol, &mut wrote, &start);
+                        let start =
+                            marker_line(START_MARKER, &self.ours_label, self.marker_crlf[0]);
+                        emit(&mut out, self.eol, sep, &mut wrote, &start);
                         if unresolved {
                             for line in &conflict.ours {
-                                emit(&mut out, eol, &mut wrote, line);
+                                emit(&mut out, self.eol, sep, &mut wrote, line);
                             }
                             if conflict.has_base {
-                                let base = marker_line(BASE_MARKER, &self.base_label);
-                                emit(&mut out, eol, &mut wrote, &base);
+                                let base =
+                                    marker_line(BASE_MARKER, &self.base_label, self.marker_crlf[1]);
+                                emit(&mut out, self.eol, sep, &mut wrote, &base);
                                 for line in &conflict.base {
-                                    emit(&mut out, eol, &mut wrote, line);
+                                    emit(&mut out, self.eol, sep, &mut wrote, line);
                                 }
                             }
-                            emit(&mut out, eol, &mut wrote, SEPARATOR);
+                            let middle = if self.marker_crlf[2] {
+                                "=======\r"
+                            } else {
+                                SEPARATOR
+                            };
+                            emit(&mut out, self.eol, sep, &mut wrote, middle);
                             for line in &conflict.theirs {
-                                emit(&mut out, eol, &mut wrote, line);
+                                emit(&mut out, self.eol, sep, &mut wrote, line);
                             }
                         } else {
                             for line in chosen_lines(conflict) {
-                                emit(&mut out, eol, &mut wrote, line);
+                                emit(&mut out, self.eol, sep, &mut wrote, line);
                             }
                         }
-                        let end = marker_line(END_MARKER, &self.theirs_label);
-                        emit(&mut out, eol, &mut wrote, &end);
+                        let end = marker_line(END_MARKER, &self.theirs_label, self.marker_crlf[3]);
+                        emit(&mut out, self.eol, sep, &mut wrote, &end);
                     } else {
                         for line in chosen_lines(conflict) {
-                            emit(&mut out, eol, &mut wrote, line);
+                            emit(&mut out, self.eol, sep, &mut wrote, line);
                         }
                     }
                 }
@@ -409,16 +443,23 @@ impl File {
         }
 
         if self.trailing_newline && wrote {
-            out.push_str(eol);
+            out.push_str(sep);
         }
         out
     }
 }
 
-fn emit(out: &mut String, eol: &str, wrote: &mut bool, line: &str) {
+/// A uniform CRLF file carries `\r` in every line; emit it once via the
+/// separator. Mixed files keep each line's own ending verbatim.
+fn emit(out: &mut String, eol: Eol, sep: &str, wrote: &mut bool, line: &str) {
     if *wrote {
-        out.push_str(eol);
+        out.push_str(sep);
     }
+    let line = if eol == Eol::Crlf {
+        line.strip_suffix('\r').unwrap_or(line)
+    } else {
+        line
+    };
     out.push_str(line);
     *wrote = true;
 }
@@ -531,6 +572,27 @@ bottom
         let text = "a\r\n<<<<<<< HEAD\r\nours\r\n||||||| base\r\nbase\r\n=======\r\ntheirs\r\n>>>>>>> side\r\nb\r\n";
         let file = parse(text);
         assert_eq!(file.eol, Eol::Crlf);
+        assert_eq!(file.render(), text);
+    }
+
+    #[test]
+    fn mixed_eol_conflict_round_trips_verbatim() {
+        // Separator is CRLF but the end marker is LF: the two must not share
+        // a CRLF flag, or the end marker is emitted with the wrong ending.
+        let text = "a\r\n<<<<<<< HEAD\nb\r\n||||||| base\nc\n=======\r\nd\n>>>>>>> side\nz\n";
+        let file = parse(text);
+        assert_eq!(file.eol, Eol::Mixed);
+        assert_eq!(file.render(), text);
+    }
+
+    #[test]
+    fn bare_markers_are_recognised() {
+        let text = "<<<<<<<\nours\n|||||||\nbase\n=======\ntheirs\n>>>>>>>\n";
+        let file = parse(text);
+        assert_eq!(file.conflicts(), 1);
+        assert_eq!(file.ours_label, "");
+        assert_eq!(file.base_label, "");
+        assert_eq!(file.theirs_label, "");
         assert_eq!(file.render(), text);
     }
 

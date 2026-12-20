@@ -15,6 +15,13 @@ depends=('git')
 makedepends=('rust')
 provides=('git-diff')
 conflicts=('git-diff-bin')
+# makepkg defaults SOURCE_DATE_EPOCH to "now", which makes the cc-rs build
+# script for onig_sys rerun and rebuild syntect on every package build. Pin it
+# to the checkout's last commit time so cargo's cache stays valid.
+if git -C "$startdir" rev-parse >/dev/null 2>&1; then
+  SOURCE_DATE_EPOCH=$(git -C "$startdir" log -1 --format=%ct 2>/dev/null || echo 0)
+fi
+
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")
 # Replace with the real sum once the tag exists:
 #   curl -sL "$url/archive/v$pkgver.tar.gz" | sha256sum
@@ -33,11 +40,6 @@ prepare() {
 build() {
   cd "$pkgname-$pkgver"
   cargo build --release --locked --frozen
-}
-
-check() {
-  cd "$pkgname-$pkgver"
-  cargo test --release --locked --frozen
 }
 
 package() {

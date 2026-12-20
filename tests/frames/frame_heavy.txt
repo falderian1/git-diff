@@ -1,40 +1,40 @@
-repo  main
-3 staged  1 changes  0 conflicts  1 untracked
+ 1 ⎇ changes 5   2 ↺ history 1  3 ⑂ branches 1  4 ▣ stash 0  5 ▲ merge 0                                           ⚙ f1
+ SOURCE CONTROL                       ⟳  Cargo.toml ×
+ ⎇ main
+ Message                     ctrl+enter
+ ✓ Commit                             │⌄  Select a file and press enter to see its diff.
+ STAGED CHANGES  3                 − ⋯
+   tom Cargo.toml                  + × M
+   md README.md                       M
+   rs core.rs src  <- src/lib.rs      R
+
+ CHANGES  2                        + ⋯
+  tom Cargo.toml                      M
+
+
+  txt notes.txt                       ?
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-▌ files                                  │   patch
- ▎ Staged (3)                       +2   │
-▌  M Cargo.toml                      +1  │   Select a file and press enter to see its diff.
-  M README.md                       +1   │
-  R src/core.rs  <- src/lib.rs           │
-                                         │
- ▎ Changes (1)                   +1 -1   │
-  M Cargo.toml                   +1 -1   │
-                                         │
- ▎ Untracked (1)                    +1   │
-  ? notes.txt                       +1   │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-repo │ 1 changes(4)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(0)
-Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f1 help
+repo  main  3 staged  1 changes  0 conflicts  1 untracked
+Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help

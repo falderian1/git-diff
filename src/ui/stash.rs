@@ -14,7 +14,7 @@ use crate::history::relative;
 use crate::stash::Stash;
 use crate::term::theme::Theme;
 use crate::ui::diff as diffpane;
-use crate::ui::layout::{GUTTER, divider};
+use crate::ui::layout::{GUTTER, divider, focus_treatment, pane_area};
 
 /// Width of the right-hand date block on a stash row.
 const DATE_WIDTH: usize = 10;
@@ -170,14 +170,16 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.zoomed {
         // `z` gives the patch the whole body, as it does everywhere else.
         let theme_owned = app.theme;
+        let style = app.config.focus;
         diffpane::draw_patch(
             frame,
             peek_mut(app),
             &theme_owned,
-            area,
+            pane_area(area, style),
             "  this stash has no textual changes",
             true,
         );
+        focus_treatment(frame, area, true, style, &theme_owned);
         return;
     }
 
@@ -194,6 +196,9 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
     .areas(area);
 
     let on_files = app.focus == crate::app::Focus::Worktree;
+    let style = app.config.focus;
+    let list_area = pane_area(list, style);
+    let patch_area = pane_area(patch, style);
     let mut title = vec![Span::styled(
         if on_files { "▌ " } else { "  " },
         theme.title,
@@ -213,7 +218,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
             theme.deleted,
         )));
     }
-    let room = list.height.saturating_sub(1) as usize;
+    let room = list_area.height.saturating_sub(1) as usize;
     for (index, file) in peek.files.iter().enumerate().skip(peek.offset).take(room) {
         let selected = index == peek.selected;
         let mut spans = vec![Span::styled(
@@ -242,9 +247,9 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         lines.push(Line::from(spans));
     }
-    frame.render_widget(Paragraph::new(lines), list);
+    frame.render_widget(Paragraph::new(lines), list_area);
 
-    divider(frame, divider_area, on_files, theme);
+    divider(frame, divider_area, on_files, app);
 
     let theme_owned = app.theme;
     let on_patch = app.focus == crate::app::Focus::Diff;
@@ -252,10 +257,12 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
         frame,
         peek_mut(app),
         &theme_owned,
-        patch,
+        patch_area,
         "  this stash has no textual changes",
         on_patch,
     );
+    focus_treatment(frame, list, on_files, style, &theme_owned);
+    focus_treatment(frame, patch, on_patch, style, &theme_owned);
 }
 
 fn peek_mut(app: &mut App) -> Option<&mut crate::app::DiffState> {

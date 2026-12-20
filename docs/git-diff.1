@@ -189,7 +189,8 @@ file is TOML with nine keys:
 .BR frame_style ,
 .BR diff_layout ,
 .BR color ,
-.BR palette ,
+.BR theme ,
+.B mode ,
 .B syntax
 and
 .BR watch .
@@ -277,7 +278,11 @@ also jumps to the last),
 .B Ctrl+F
 /
 .B Ctrl+B
-(or page down and page up) move a whole screen,
+move a whole screen, and
+.B PageDown
+/
+.B PageUp
+move ten rows,
 .B tab
 moves the keys into the patch pane,
 .B space
@@ -354,6 +359,25 @@ to save and stage,
 to continue the operation and
 .B a
 to abort it.
+.B Esc
+leaves the resolver for the changes list without quitting; modify/delete
+conflicts show the surviving side against the deletion, so
+.B o
+or
+.B t
+can choose either outcome.
+.PP
+In the commit composer,
+.B Ctrl+Enter
+submits the message;
+.B F5
+and
+.BR Alt+Enter
+are the fallbacks for terminals that cannot send Ctrl+Enter as its own key.
+.B Ctrl+C
+or
+.B Esc
+cancels the draft.
 .SH EDITOR
 .B e
 opens the file under the cursor, at the line the cursor is on when a patch is

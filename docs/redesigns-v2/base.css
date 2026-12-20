@@ -1,0 +1,76 @@
+/* v2 baseline: tone steps instead of borders. One accent (amber = the
+   current thing). Green/red appear only inside the diff body. */
+
+:root{
+  --bg0:#0f1115;          /* page + seams */
+  --bg1:#14171d;          /* base (diff) */
+  --bg2:#1a1e26;          /* panel (files) */
+  --bg3:#242b3a;          /* raised (selection) */
+  --ink:#dfe4ee;
+  --dim:#98a2b5;
+  --faint:#5d6678;
+  --amber:#e2a63d;
+  --green:#6fae6a;
+  --red:#d96a5f;
+  --blue:#6aa9e0;
+  --add-bg:rgba(111,174,106,.10);
+  --del-bg:rgba(217,106,95,.10);
+  --add-word:rgba(111,174,106,.28);
+  --del-word:rgba(217,106,95,.28);
+  --mono:ui-monospace,SFMono-Regular,"Cascadia Code",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%}
+body{background:#0a0c0f;color:var(--ink);font:13px/1.45 var(--mono);padding:34px 22px 52px;display:flex;flex-direction:column;align-items:center}
+.page{width:100%;max-width:118ch}
+.intro{margin-bottom:22px}
+.intro .kicker{font-size:11px;color:var(--amber)}
+.intro h1{font-size:24px;font-weight:600;margin:6px 0 8px;letter-spacing:-.01em}
+.intro .thesis{margin:0;max-width:76ch;color:var(--dim);font-size:12.5px}
+.intro .thesis b{color:var(--ink);font-weight:500}
+.nav{display:flex;gap:18px;margin-top:14px;font-size:11px}
+.nav a{color:var(--dim);text-decoration:none;border-bottom:1px solid transparent;padding-bottom:2px}
+.nav a:hover,.nav a:focus-visible{color:var(--ink);border-color:var(--amber);outline:none}
+.nav a[aria-current]{color:var(--amber)}
+
+/* the fake terminal */
+.term{background:var(--bg1);height:540px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.5)}
+.term .grow{flex:1;min-height:0;display:flex}
+.dim{color:var(--dim)} .faint{color:var(--faint)} .amb{color:var(--amber)}
+.b{color:var(--ink);font-weight:600}
+.num{font-variant-numeric:tabular-nums}
+
+/* file rows (shared) */
+.fsec{display:flex;align-items:baseline;gap:8px;padding:10px 12px 3px;color:var(--dim);font-size:11px}
+.fsec .n{margin-left:auto;color:var(--faint);font-variant-numeric:tabular-nums}
+.frow{display:flex;align-items:baseline;gap:9px;padding:3px 12px;font-size:12px;color:var(--dim);white-space:nowrap}
+.frow .L{width:12px;text-align:center;flex:none}
+.frow .nm{overflow:hidden;text-overflow:ellipsis}
+.frow .st{margin-left:auto;color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums;flex:none}
+.frow.on{background:var(--bg3);color:var(--ink);box-shadow:inset 3px 0 var(--amber)}
+.frow.on .st{color:var(--dim)}
+.Lm{color:var(--amber)} .La{color:var(--green)} .Lu{color:var(--blue)}
+
+/* diff rows (shared) */
+.dhead{display:flex;align-items:baseline;gap:10px;padding:9px 14px 7px;font-size:12px;color:var(--dim);white-space:nowrap}
+.dhead .path{color:var(--ink)}
+.dhead .stat{margin-left:auto;color:var(--faint);font-variant-numeric:tabular-nums}
+.dl{display:grid;grid-template-columns:40px 14px 1fr;align-items:baseline;min-height:22px;font-size:12px;color:var(--dim)}
+.dl .no{text-align:right;padding-right:9px;color:var(--faint);font-size:11px;font-variant-numeric:tabular-nums}
+.dl .sg{text-align:center;color:var(--faint)}
+.dl.ctx{color:var(--dim)}
+.dl.add{background:var(--add-bg)} .dl.add .sg{color:var(--green)} .dl.add{color:var(--ink)}
+.dl.del{background:var(--del-bg)} .dl.del .sg{color:var(--red)} .dl.del{color:var(--ink)}
+.dl.cur{box-shadow:inset 3px 0 var(--amber)}
+.w-add{background:var(--add-word)} .w-del{background:var(--del-word);padding:0 1px}
+.split{display:grid;grid-template-columns:1fr 1fr;flex:1;min-height:0}
+.split>div{min-width:0;overflow:hidden;padding-top:4px}
+.split>div+div{border-left:1px solid var(--bg0);box-shadow:inset 1px 0 0 var(--bg3)}
+
+/* status line (shared) */
+.status{display:flex;gap:16px;align-items:baseline;padding:7px 14px;background:var(--bg2);font-size:11px;color:var(--faint);white-space:nowrap;overflow:hidden}
+.status b{color:var(--dim);font-weight:500}
+.status .here{color:var(--amber)}
+.status .right{margin-left:auto}
+
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}

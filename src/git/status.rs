@@ -74,11 +74,29 @@ pub enum Kind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     pub path: String,
+    /// Raw bytes of `path` from git, used for argv and filesystem access when
+    /// the name is not valid UTF-8 (the display string is lossy).
+    pub raw_path: Vec<u8>,
     /// Set for renames and copies (`R`/`C` in either column).
     pub orig_path: Option<String>,
+    pub raw_orig_path: Option<Vec<u8>>,
     /// Index (`X`) and worktree (`Y`) state; `.` means unmodified.
     pub xy: (char, char),
     pub kind: Kind,
+}
+
+/// The remaining bytes after the `spaces`-th space separator of a record.
+fn raw_after_spaces(record: &[u8], spaces: usize) -> Option<&[u8]> {
+    let mut seen = 0;
+    for (index, byte) in record.iter().enumerate() {
+        if *byte == b' ' {
+            seen += 1;
+            if seen == spaces {
+                return Some(&record[index + 1..]);
+            }
+        }
+    }
+    None
 }
 
 impl Entry {
@@ -204,27 +222,31 @@ pub fn parse(raw: &[u8]) -> Result<Snapshot, ParseError> {
                 }
                 let (x, y) = xy(fields[1]).ok_or_else(|| bad(&text, "bad XY field"))?;
                 let path = fields[field_count - 1].to_owned();
+                let raw_path_owned = raw_after_spaces(record, if renamed_record { 9 } else { 8 })
+                    .unwrap_or_default()
+                    .to_vec();
 
-                let orig_path = if renamed_record {
+                let (orig_path, raw_orig_path) = if renamed_record {
                     // In `-z` mode the original path is its own NUL-terminated
                     // field, i.e. the next record.
-                    let orig = records
-                        .get(index)
-                        .map(|raw| String::from_utf8_lossy(raw).into_owned());
+                    let raw = records.get(index).copied().unwrap_or_default();
+                    let orig = String::from_utf8_lossy(raw).into_owned();
                     index += 1;
                     match orig {
-                        Some(orig) if !orig.is_empty() => Some(orig),
+                        orig if !orig.is_empty() => (Some(orig), Some(raw.to_vec())),
                         _ => return Err(bad(&text, "rename record without an original path")),
                     }
                 } else if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
                     return Err(bad(&text, "rename flags on a non-rename record"));
                 } else {
-                    None
+                    (None, None)
                 };
 
                 snapshot.entries.push(Entry {
                     path,
+                    raw_path: raw_path_owned,
                     orig_path,
+                    raw_orig_path,
                     xy: (x, y),
                     kind: Kind::Tracked,
                 });
@@ -237,7 +259,9 @@ pub fn parse(raw: &[u8]) -> Result<Snapshot, ParseError> {
                 let (x, y) = xy(fields[1]).ok_or_else(|| bad(&text, "bad XY field"))?;
                 snapshot.entries.push(Entry {
                     path: fields[10].to_owned(),
+                    raw_path: raw_after_spaces(record, 10).unwrap_or_default().to_vec(),
                     orig_path: None,
+                    raw_orig_path: None,
                     xy: (x, y),
                     kind: Kind::Unmerged,
                 });
@@ -249,7 +273,9 @@ pub fn parse(raw: &[u8]) -> Result<Snapshot, ParseError> {
                 }
                 snapshot.entries.push(Entry {
                     path: path.to_owned(),
+                    raw_path: raw_after_spaces(record, 1).unwrap_or_default().to_vec(),
                     orig_path: None,
+                    raw_orig_path: None,
                     xy: ('.', '.'),
                     kind: if kind == b'?' {
                         Kind::Untracked

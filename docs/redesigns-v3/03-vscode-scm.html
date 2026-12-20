@@ -1,0 +1,1829 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VS Code Source Control — git-diff redesign 03</title>
+<style>
+    :root{
+    /* Gruvbox Dark: every colour in this study is a terminal palette cell. */
+    --wrap:#1d2021;
+    --editor:#282828;
+    --side:#1d2021;
+    --tabinactive:#1d2021;
+    --raised:#3c3836;
+    --line:#3c3836;
+    --line-soft:#32302f;
+    --sel:#504945;
+    --fg:#ebdbb2;
+    --bright:#fbf1c7;
+    --dim:#a89984;
+    --faint:#928374;
+    --accent:#fe8019;
+    --accent-hover:#fabd2f;
+    --badge:#fe8019;
+    --add:#b8bb26;
+    --add-bg:#32361a;
+    --add-word:#4f5521;
+    --del:#fb4934;
+    --del-bg:#3c1f1e;
+    --del-word:#5f2a24;
+    --mod:#fabd2f;
+    --unt:#8ec07c;
+    --conf:#fb4934;
+    --syn-keyword:#fb4934;
+    --syn-type:#fabd2f;
+    --syn-fn:#b8bb26;
+    --syn-string:#b8bb26;
+    --syn-comment:#928374;
+    --syn-num:#d3869b;
+    --syn-op:#ebdbb2;
+    --mono:"CaskaydiaCove Nerd Font Mono","Cascadia Code","JetBrains Mono","IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{background:var(--wrap);color-scheme:dark}
+  body{margin:0;background:var(--wrap);color:var(--fg);font:12px/1.5 var(--mono);-webkit-font-smoothing:antialiased}
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:left;border-radius:0}
+  button:focus-visible,a:focus-visible{outline:2px solid #fe8019;outline-offset:-2px}
+  a{color:var(--dim);text-decoration:none;border-bottom:1px solid transparent}
+  a:hover,a:focus-visible{color:var(--bright);border-bottom-color:var(--accent)}
+
+  .studybar{
+    max-width:1400px;margin:0 auto;padding:14px 16px 12px;
+    display:flex;align-items:baseline;gap:18px;flex-wrap:wrap;
+    font-size:11.5px;color:var(--dim);
+  }
+  .studybar .mark{color:var(--bright);font-weight:700;letter-spacing:-.01em}
+  .studybar .direction{color:#fe8019;font-weight:700}
+  .studybar .thesis{flex:1;min-width:240px}
+  .studybar nav{display:flex;gap:16px;white-space:nowrap}
+  .studybar nav a[aria-current="page"]{color:var(--bright);border-bottom-color:var(--line)}
+
+  .stage{max-width:1400px;margin:0 auto;padding:0 16px}
+
+  /* ---------------------------------------------------------------------
+     The terminal: VS Code Source Control translated to a flat cell grid.
+     No shadows, no rounded corners, no web icons; VS Code's proportions,
+     labels, palette and interaction anatomy are kept.
+     --------------------------------------------------------------------- */
+  .term{
+    position:relative;display:flex;flex-direction:column;overflow:hidden;outline:none;
+    height:clamp(700px,calc(100vh - 118px),840px);
+    background:var(--editor);border:1px solid #3c3836;
+    color:var(--fg);font-size:12.5px;line-height:1.55;
+  }
+
+  /* title bar */
+  .titlebar{
+    flex:none;height:32px;background:var(--side);border-bottom:1px solid var(--line);
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    padding:0 12px;font-size:11.5px;color:var(--dim);white-space:nowrap;
+  }
+  .tb-left{display:flex;align-items:baseline;gap:8px;min-width:170px;overflow:hidden}
+  .tb-left .brand{color:var(--fg);font-weight:700}
+  .tb-sep{color:#665c54}
+  .tb-center{
+    display:flex;align-items:center;justify-content:center;gap:7px;
+    height:22px;min-width:250px;max-width:430px;flex:1 1 280px;
+    padding:0 12px;background:#32302f;border:1px solid #504945;
+    color:var(--fg);font-size:11px;overflow:hidden;text-overflow:ellipsis;
+  }
+  .tb-center .cmd-lens{color:var(--dim)}
+  .tb-center .cmd-branch{color:var(--fg);font-weight:700}
+  .tb-center .cmd-meta{color:var(--faint)}
+  .tb-right{display:flex;align-items:center;justify-content:flex-end;gap:12px;min-width:170px;font-size:11px;color:var(--dim)}
+  .tb-right .watch{display:inline-flex;align-items:center;gap:6px}
+  .tb-right .watch::before{content:"";width:6px;height:6px;background:var(--unt)}
+
+  .workbench{flex:1;min-height:0;display:flex;background:var(--editor)}
+
+  /* activity bar */
+  .activity{
+    flex:none;width:44px;background:var(--side);border-right:1px solid var(--line);
+    display:flex;flex-direction:column;align-items:stretch;padding:5px 0 4px;z-index:2;
+  }
+  .act{
+    position:relative;flex:none;height:46px;display:flex;align-items:center;justify-content:center;
+    color:#928374;font-size:19px;line-height:1;
+  }
+  .act:hover{color:#fbf1c7}
+  .act.active{color:var(--bright)}
+  .act.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:2px;background:var(--accent)}
+  .act .abadge{
+    position:absolute;right:4px;bottom:7px;min-width:16px;height:16px;padding:0 3px;
+    display:flex;align-items:center;justify-content:center;
+    background:var(--badge);color:#1d2021;font-size:9px;font-weight:700;line-height:1;
+  }
+  .act-spacer{flex:1;min-height:6px}
+  .act.gear{font-size:16px}
+  .act.gear::before{display:none}
+
+  /* sidebar */
+  .side{
+    flex:none;width:336px;min-height:0;background:var(--side);border-right:1px solid var(--line);
+    display:flex;flex-direction:column;font-size:12px;color:var(--fg);
+  }
+  .side-head{
+    flex:none;height:36px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 10px 0 14px;font-size:11px;font-weight:700;letter-spacing:.055em;color:var(--fg);
+    text-transform:uppercase;white-space:nowrap;
+  }
+  .side-head .sacts{display:flex;gap:4px;letter-spacing:0;font-weight:400}
+  .sicon{width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;color:var(--dim);font-size:13px}
+  .sicon:hover{color:var(--bright);background:#3c3836}
+  .branch-row{
+    flex:none;height:27px;display:flex;align-items:center;justify-content:space-between;gap:10px;
+    padding:0 10px 0 14px;font-size:12px;white-space:nowrap;
+  }
+  .branch-row .br-name{display:flex;align-items:center;gap:7px;color:var(--fg);overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .branch-row .br-ico{color:var(--dim);font-size:13px}
+  .branch-row .br-acts{display:flex;align-items:center;gap:9px;color:var(--dim);font-size:11px;flex:none}
+  .branch-row .br-acts button{color:var(--dim);font-size:13px}
+  .branch-row .br-acts button:hover{color:var(--bright)}
+
+  .commit-area{flex:none;padding:3px 12px 10px}
+  .msg-wrap{
+    height:64px;background:#3c3836;border:1px solid #504945;padding:7px 9px;display:flex;
+  }
+  .msg-wrap:focus-within{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
+  .msg-wrap textarea{
+    flex:1;width:100%;min-width:0;resize:none;border:0;outline:0;background:transparent;
+    color:var(--fg);font:inherit;font-size:11.5px;line-height:1.5;padding:0;
+    caret-color:#fbf1c7;
+  }
+  .msg-wrap textarea::placeholder{color:#928374}
+  .commit-btn{
+    margin-top:9px;width:100%;height:29px;background:var(--accent);color:#1d2021;
+    display:flex;align-items:stretch;
+  }
+  .commit-btn:hover{background:var(--accent-hover);color:#1d2021}
+  .commit-btn .cb-main{flex:1;display:flex;align-items:center;justify-content:center;gap:7px;font-size:11.5px;font-weight:700}
+  .commit-btn .cb-chev{width:29px;display:flex;align-items:center;justify-content:center;border-left:1px solid rgba(29,32,33,.32);font-size:11px;color:#1d2021}
+
+  .side-scroll{flex:1;min-height:0;overflow-y:auto;padding:1px 0 6px;scrollbar-width:thin;scrollbar-color:#665c54 var(--side)}
+  .side-scroll::-webkit-scrollbar{width:9px}
+  .side-scroll::-webkit-scrollbar-thumb{background:#665c54}
+
+  .sec-head{
+    width:100%;height:25px;display:flex;align-items:center;gap:4px;
+    padding:0 10px 0 6px;font-size:10.5px;font-weight:700;letter-spacing:.035em;
+    color:var(--fg);white-space:nowrap;text-transform:uppercase;
+  }
+  button.sec-head:hover{background:#3c3836}
+  .sec-head .chev{width:16px;text-align:center;color:var(--dim);font-size:11px;flex:none}
+  .sec-head .sec-title{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis}
+  .sec-head .sec-count{
+    flex:none;margin-left:4px;min-width:18px;line-height:15px;padding:0 4px;
+    background:#3c3836;color:var(--dim);font-size:10px;text-align:center;font-weight:600;
+  }
+  .sec-head .sec-acts{margin-left:auto;flex:none;color:var(--faint);font-size:11px;letter-spacing:.06em;font-weight:400}
+  .sec-head.static{cursor:default}
+  .sec-head.static:hover{background:none}
+
+  .frow{
+    width:100%;height:25px;display:flex;align-items:center;gap:6px;
+    padding:0 10px 0 23px;color:var(--fg);font-size:11.5px;white-space:nowrap;
+    min-width:0;cursor:pointer;
+  }
+  .frow:hover{background:#3c3836}
+  .frow.active{background:var(--sel);box-shadow:inset 2px 0 0 var(--accent)}
+  .frow.active:hover{background:var(--sel)}
+  .frow .fic{
+    flex:none;width:16px;height:16px;display:inline-flex;align-items:center;justify-content:center;
+    font-size:8px;font-weight:700;letter-spacing:-.03em;line-height:1;
+  }
+  .fic.rs{color:#8ec07c;background:rgba(78,201,176,.15)}
+  .fic.md{color:#83a598;background:rgba(81,154,186,.18)}
+  .fic.toml{color:#fe8019;background:rgba(227,121,51,.16)}
+  .fic.txt{color:#a89984;background:rgba(157,157,157,.16)}
+  .fic.gl{background:none;font-size:12px;font-weight:400;color:#83a598;letter-spacing:0}
+  .frow .fname{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fg)}
+  .frow.active .fname{color:var(--bright)}
+  .frow .fdir{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--faint);font-size:10.5px}
+  .frow.active .fdir{color:#d5c4a1}
+  .frow .row-acts{display:none;flex:none;align-items:center;gap:7px;margin-left:auto;color:var(--fg);font-size:12px}
+  .frow.active .row-acts{display:flex}
+  .frow .ract{width:16px;height:18px;display:inline-flex;align-items:center;justify-content:center;color:var(--fg);font-size:12px}
+  .frow .ract:hover{background:#665c54;color:var(--bright)}
+  .frow .fstat{flex:none;width:12px;text-align:center;font-size:10.5px;font-weight:700;margin-left:auto}
+  .frow.active .fstat{margin-left:0}
+  .fstat.m{color:var(--mod)}
+  .fstat.a,.fstat.u{color:var(--unt)}
+  .fstat.d{color:var(--conf)}
+  .fstat.r{color:#8ec07c}
+  .frow .fmeta{flex:none;margin-left:auto;color:var(--faint);font-size:10.5px}
+  .empty-side{padding:12px 14px 10px 23px;color:var(--faint);font-size:11px;line-height:1.6}
+  .side-hints{
+    flex:none;padding:6px 12px 7px;border-top:1px solid var(--line);
+    color:var(--faint);font-size:10px;line-height:1.6;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .side-hints b{color:var(--dim);font-weight:600}
+
+  /* editor */
+  .editor{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--editor);overflow:hidden}
+  .tabsbar{
+    flex:none;height:35px;background:var(--tabinactive);border-bottom:1px solid var(--line);
+    display:flex;align-items:stretch;min-width:0;
+  }
+  .tabs-scroll{flex:1;min-width:0;display:flex;align-items:stretch;overflow-x:auto;scrollbar-width:none}
+  .tabs-scroll::-webkit-scrollbar{display:none}
+  .etab{
+    position:relative;height:100%;display:flex;align-items:stretch;flex:none;min-width:0;max-width:270px;
+    background:var(--tabinactive);border-right:1px solid var(--line);color:var(--dim);font-size:11px;
+  }
+  .etab:hover{background:#282828;color:var(--fg)}
+  .etab.active{background:var(--editor);color:var(--bright);border-top:2px solid var(--accent)}
+  .etab .tab-main{display:flex;align-items:center;gap:6px;min-width:0;height:100%;padding:0 4px 0 10px}
+  .etab.active .tab-main{padding-left:9px}
+  .etab .tab-ic{flex:none;font-size:11px;color:#83a598;line-height:1}
+  .etab .tab-ic.ext{font-size:8px;font-weight:700;color:#8ec07c;letter-spacing:-.03em}
+  .etab .tab-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .etab .tab-x{
+    flex:none;width:22px;display:flex;align-items:center;justify-content:center;
+    color:var(--dim);font-size:13px;opacity:.8;
+  }
+  .etab.active .tab-x:hover,.etab:hover .tab-x:hover{color:#fbf1c7;background:#504945;opacity:1}
+  .tabs-actions{flex:none;display:flex;align-items:center;gap:10px;padding:0 12px;color:var(--dim);font-size:11px;white-space:nowrap}
+  .tabs-actions .tab-act{color:var(--dim);padding:3px 0}
+  .tabs-actions .tab-act:hover{color:var(--bright)}
+  .tabs-actions .tkey{color:#fe8019;font-weight:700}
+
+  .editor-body{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden;background:var(--editor)}
+  .editor-body.scroll{display:block;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#665c54 var(--editor)}
+  .editor-empty{
+    flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;
+    color:var(--faint);font-size:12px;text-align:center;padding:32px;
+  }
+  .editor-empty strong{color:var(--dim);font-weight:600;font-size:13px}
+  .editor-empty kbd{color:#fe8019;font:inherit}
+
+  .crumbs{
+    flex:none;height:27px;display:flex;align-items:center;justify-content:space-between;gap:16px;
+    padding:0 14px;color:var(--dim);font-size:10.5px;white-space:nowrap;overflow:hidden;
+    border-bottom:1px solid var(--line-soft);
+  }
+  .crumbs .path{overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .crumbs .seg{margin:0 5px;color:var(--faint)}
+  .crumbs .cur{color:var(--fg)}
+  .crumbs .meta{flex:none;color:var(--faint)}
+
+  /* diff */
+  .diff-wrap{flex:1;min-height:0;display:flex;min-width:0}
+  .diff-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .diff-cols-head{
+    flex:none;height:27px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+    background:var(--editor);border-bottom:1px solid var(--line-soft);
+    color:var(--dim);font-size:10.5px;
+  }
+  .diff-cols-head.single{grid-template-columns:minmax(0,1fr)}
+  .diff-cols-head > div{
+    display:flex;align-items:center;gap:7px;padding:0 12px;min-width:0;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .diff-cols-head > div + div{border-left:1px solid var(--line-soft)}
+  .diff-cols-head .side-name{color:var(--fg)}
+  .diff-cols-head .side-tag{color:var(--faint)}
+  .diff-cols-head .file-part{overflow:hidden;text-overflow:ellipsis}
+  .diff-scroll{
+    flex:1;min-height:0;overflow:auto;scrollbar-width:thin;scrollbar-color:#665c54 var(--editor);
+  }
+  .diff-scroll::-webkit-scrollbar{width:9px;height:9px}
+  .diff-scroll::-webkit-scrollbar-thumb{background:#665c54}
+  .diff-scroll::-webkit-scrollbar-track{background:var(--editor)}
+
+  .hunk-bar{
+    display:flex;align-items:center;gap:8px;width:100%;height:23px;padding:0 12px;
+    margin-top:5px;background:#3c3836;border-top:1px solid #504945;border-bottom:1px solid #504945;
+    color:var(--dim);font-size:10.5px;white-space:nowrap;overflow:hidden;
+  }
+  .hunk-bar:first-child{margin-top:0}
+  .hunk-bar .hchev{flex:none;color:var(--dim);font-size:10px}
+  .hunk-bar .hrange{flex:none;color:#83a598;font-variant-numeric:tabular-nums}
+  .hunk-bar .hctx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--dim)}
+
+  .drow{display:grid;grid-template-columns:minmax(0,1fr) 1px minmax(0,1fr);background:var(--editor);font-size:12px;line-height:1.68}
+  .drow .dseam{background:var(--line-soft)}
+  .dcell{display:grid;grid-template-columns:3.8ch 1.7ch minmax(0,1fr);min-width:0;min-height:1.68em}
+  .dcell.blank{background:#1d2021}
+  .dcell.del{background:var(--del-bg)}
+  .dcell.add{background:var(--add-bg)}
+  .dcell .ln,.irow .ln{
+    text-align:right;padding-right:1ch;color:#7c6f64;font-size:11px;user-select:none;
+    font-variant-numeric:tabular-nums;
+  }
+  .dcell .sg,.irow .sg{text-align:center;color:var(--dim);user-select:none}
+  .dcell.del .sg{color:var(--del)}
+  .dcell.add .sg{color:var(--add)}
+  .dcell .cd,.irow .cd{
+    white-space:pre;overflow:hidden;min-width:0;padding-right:10px;font-variant-ligatures:none;
+  }
+  .irow{display:grid;grid-template-columns:3.8ch 3.8ch 1.7ch minmax(0,1fr);min-width:0;font-size:12px;line-height:1.68;background:var(--editor)}
+  .irow.del{background:var(--del-bg)}
+  .irow.add{background:var(--add-bg)}
+  .irow.del .sg{color:var(--del)}
+  .irow.add .sg{color:var(--add)}
+
+  .w-del{background:var(--del-word);border-radius:1px}
+  .w-add{background:var(--add-word);border-radius:1px}
+  .syn-keyword{color:var(--syn-keyword)}
+  .syn-type{color:var(--syn-type)}
+  .syn-fn,.syn-macro{color:var(--syn-fn)}
+  .syn-string{color:var(--syn-string)}
+  .syn-comment{color:var(--syn-comment);font-style:italic}
+  .syn-num{color:var(--syn-num)}
+  .syn-op{color:var(--syn-op)}
+  .syn-punc{color:#ebdbb2}
+  .syn-var{color:#83a598}
+
+  /* overview ruler translated from VS Code's minimap */
+  .overview{
+    flex:none;width:46px;position:relative;overflow:hidden;
+    background:var(--editor);border-left:1px solid var(--line-soft);
+  }
+  .overview .ov{position:absolute;height:2px;border-radius:0}
+  .overview .ov.ghost{background:#3c3836}
+  .overview .ov.add{background:var(--add);opacity:.95}
+  .overview .ov.del{background:var(--del);opacity:.95}
+  .overview .ov.cur{height:3px;background:#fe8019}
+  .overview .ov-frame{position:absolute;left:3px;right:3px;top:2px;height:56%;border:1px solid rgba(255,255,255,.06)}
+
+  /* banners and panels (secondary places) */
+  .commit-banner{
+    flex:none;display:flex;flex-direction:column;gap:4px;padding:10px 14px 9px;
+    background:#1d2021;border-bottom:1px solid var(--line-soft);font-size:11px;color:var(--dim);
+  }
+  .commit-banner .cb-line{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;min-width:0}
+  .commit-banner .hash{color:#83a598;font-weight:700}
+  .commit-banner .subj{color:var(--fg);font-weight:700;font-size:12.5px}
+  .commit-banner .ref{color:var(--fg);background:var(--sel);padding:0 5px;font-size:10px}
+  .commit-banner .cb-meta{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;color:var(--faint);font-size:10.5px}
+  .commit-banner .cb-meta .right{margin-left:auto}
+  .cfiles{flex:none;display:flex;align-items:stretch;overflow-x:auto;background:#1d2021;border-bottom:1px solid var(--line-soft);scrollbar-width:none}
+  .cfiles::-webkit-scrollbar{display:none}
+  .cfile{
+    flex:none;display:flex;align-items:center;gap:6px;padding:5px 11px;color:var(--dim);
+    font-size:10.5px;white-space:nowrap;border-right:1px solid var(--line-soft);
+  }
+  .cfile:hover{color:var(--fg);background:#3c3836}
+  .cfile.active{color:var(--bright);background:var(--sel)}
+  .cfile .cst{font-weight:700}
+  .cfile .cst.m{color:var(--mod)} .cfile .cst.a{color:var(--unt)} .cfile .cst.u{color:var(--unt)}
+
+  .panel{padding:20px 24px 30px;font-size:12px;color:var(--fg);max-width:920px}
+  .panel-kicker{color:var(--faint);font-size:10.5px;letter-spacing:.02em}
+  .panel-title{margin-top:4px;font-size:19px;line-height:1.3;font-weight:700;color:var(--bright);letter-spacing:-.025em;display:flex;align-items:baseline;gap:9px;flex-wrap:wrap}
+  .panel-title .psym{color:#83a598}
+  .panel-title .ptag{font-size:10px;font-weight:700;letter-spacing:0;background:var(--sel);color:#fbf1c7;padding:1px 6px}
+  .panel-sub{margin-top:4px;color:var(--dim);font-size:11.5px}
+  .facts{margin-top:18px;border-top:1px solid var(--line-soft)}
+  .fact{display:grid;grid-template-columns:112px minmax(0,1fr);gap:16px;padding:7px 0;border-bottom:1px solid var(--line-soft);font-size:11.5px}
+  .fact .k{color:var(--faint)}
+  .fact .v{color:var(--fg);min-width:0;overflow-wrap:anywhere}
+  .fact .v.dim{color:var(--dim)}
+  .fact .v .hash{color:#83a598;font-weight:700}
+  .panel-label{margin:24px 0 6px;color:var(--faint);font-size:10.5px;text-transform:uppercase;letter-spacing:.04em}
+  .mlog-row{display:grid;grid-template-columns:2.6ch 7ch minmax(0,1fr) auto;gap:11px;align-items:baseline;padding:5px 0;border-bottom:1px solid var(--line-soft);font-size:11.5px;color:var(--dim);white-space:nowrap}
+  .mlog-row .g{color:#83a598;font-weight:700}
+  .mlog-row .h{color:#83a598;font-size:11px}
+  .mlog-row .s{color:var(--fg);overflow:hidden;text-overflow:ellipsis}
+  .mlog-row .w{color:var(--faint);font-size:10.5px}
+  .mlog-row.side .g{color:var(--mod)}
+  .panel-actions{margin-top:13px;color:var(--faint);font-size:10.5px}
+  .panel-actions b{color:var(--dim);font-weight:600}
+
+  /* merge editor */
+  .merge-wrap{flex:1;min-height:0;overflow:auto;padding:14px 16px 24px;scrollbar-width:thin;scrollbar-color:#665c54 var(--editor)}
+  .merge-head{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin-bottom:8px;color:var(--dim);font-size:11px}
+  .merge-head strong{color:var(--bright);font-size:12.5px}
+  .merge-head .mtag{background:#3c3836;color:var(--mod);padding:0 6px;font-size:10px}
+  .conflict-ctx{padding:5px 12px;background:#282828;color:var(--dim);font-size:11.5px;white-space:pre;overflow:hidden;text-overflow:ellipsis;border-top:1px solid var(--line-soft)}
+  .conflict-ctx.after{border-top:0;border-bottom:1px solid var(--line-soft)}
+  .merge-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line-soft);border-top:1px solid var(--line-soft)}
+  .mcol{background:var(--editor);min-width:0;border-top:2px solid transparent;padding-bottom:8px}
+  .mcol.chosen{border-top-color:var(--accent);background:#32302f}
+  .mcol-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:6px 12px 5px;font-size:10.5px;color:var(--faint);white-space:nowrap}
+  .mcol-head b{color:var(--fg);font-weight:700}
+  .mcol.ours .mcol-head b{color:var(--unt)}
+  .mcol.theirs .mcol-head b{color:var(--syn-keyword)}
+  .mcol.chosen .mcol-head .pick{color:#fe8019;font-weight:700}
+  .mcol-body{min-height:132px}
+  .mline{display:grid;grid-template-columns:3ch minmax(0,1fr);padding:0 12px;font-size:11.5px;line-height:1.7;white-space:pre;color:var(--fg);overflow-x:auto;scrollbar-width:none;min-width:0}
+  .mline::-webkit-scrollbar{display:none}
+  .mline .mn{color:#7c6f64;user-select:none}
+  .mcol.ours .mline.changed{background:var(--add-bg)}
+  .mcol.theirs .mline.changed{background:rgba(86,156,214,.16)}
+  .mcol.base .mline{color:var(--dim)}
+  .merge-choices{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px;font-size:11px}
+  .mchoice{padding:4px 10px;background:#3c3836;color:var(--dim);white-space:nowrap}
+  .mchoice:hover{background:#504945;color:#fbf1c7}
+  .mchoice .key{color:#fe8019;font-weight:700;margin-right:6px}
+  .mchoice.chosen{background:var(--accent);color:#1d2021;font-weight:700}
+  .mchoice.chosen .key{color:#1d2021}
+  .merge-state{margin-left:auto;color:var(--faint);font-size:10.5px;white-space:nowrap}
+
+  /* status bar */
+  .statusbar{
+    flex:none;height:25px;background:#3c3836;color:#ebdbb2;border-top:1px solid #504945;
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    padding:0 10px;font-size:10.5px;white-space:nowrap;overflow:hidden;
+  }
+  .statusbar .sb-left,.statusbar .sb-right{display:flex;align-items:center;gap:14px;min-width:0;overflow:hidden}
+  .statusbar .sb-item{display:inline-flex;align-items:center;gap:5px;color:#ebdbb2}
+  .statusbar .sb-item.dim{color:#a89984}
+  .statusbar .sb-branch{font-weight:700;color:var(--accent)}
+
+  /* overlay + toast */
+  .overlay{
+    position:absolute;inset:0;z-index:30;display:flex;align-items:flex-start;justify-content:center;
+    background:rgba(8,8,8,.64);padding:74px 22px 22px;
+  }
+  .overlay[hidden]{display:none}
+  .palette{
+    width:min(680px,100%);max-height:100%;overflow:auto;background:#282828;
+    border:1px solid #504945;padding:14px 16px 12px;color:var(--dim);font-size:11px;
+    scrollbar-width:thin;scrollbar-color:#665c54 #282828;
+  }
+  .palette-title{display:flex;align-items:baseline;justify-content:space-between;gap:14px;margin-bottom:11px;color:var(--fg);font-size:12px;font-weight:700}
+  .palette-title .sub{color:var(--faint);font-weight:400;font-size:10.5px}
+  .help-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 28px}
+  .hsec h3{margin:0 0 4px;color:var(--fg);font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
+  .hrow{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px;padding:1.5px 0;font-size:11px}
+  .hrow b{color:#fe8019;font-weight:600}
+  .palette-foot{margin-top:12px;padding-top:9px;border-top:1px solid #504945;display:flex;justify-content:space-between;gap:12px;color:var(--faint);font-size:10.5px}
+  .pclose{color:var(--dim)}
+  .pclose:hover{color:#fbf1c7}
+
+  .toast{
+    position:absolute;left:50%;bottom:40px;transform:translateX(-50%);z-index:40;
+    background:#282828;border:1px solid #504945;color:var(--fg);padding:6px 12px;
+    font-size:11px;white-space:nowrap;max-width:calc(100% - 32px);overflow:hidden;text-overflow:ellipsis;
+  }
+  .toast[hidden]{display:none}
+
+  /* notes */
+  .notes{max-width:1400px;margin:0 auto;padding:26px 16px 48px}
+  .notes-grid{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:22px 36px}
+  .note h2{margin:0 0 6px;font-size:12px;font-weight:700;color:var(--fg)}
+  .note p{margin:0 0 8px;color:var(--dim);font-size:11.5px;line-height:1.65;max-width:64ch}
+  .note p b{color:var(--fg);font-weight:600}
+  .note code{color:#fe8019;font-size:11px}
+  .swatches{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:11px;color:var(--dim)}
+  .sw{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .sw i{display:inline-block;width:10px;height:10px;border:1px solid #504945}
+  .keys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 20px;font-size:11.5px;color:var(--dim);max-width:360px}
+  .keys b{color:#fe8019;font-weight:600;display:inline-block;min-width:60px}
+  .notes-foot{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:var(--faint);font-size:11px}
+  .notes-foot a{border-bottom-color:var(--line)}
+
+  @media (max-width:1120px){
+    .side{width:300px}
+    .tb-left,.tb-right{min-width:0}
+    .tb-left .tb-sec{display:none}
+  }
+  @media (max-width:940px){
+    .term{height:800px}
+    .overview{display:none}
+    .merge-grid{grid-template-columns:1fr}
+    .mcol-body{min-height:0}
+    .help-grid{grid-template-columns:1fr}
+    .notes-grid{grid-template-columns:1fr;gap:20px}
+  }
+  @media (max-width:720px){
+    .stage{padding:0 8px}
+    .studybar{padding-left:12px;padding-right:12px}
+    .term{height:840px;border-left:0;border-right:0}
+    .titlebar{justify-content:flex-start}
+    .tb-center{display:none}
+    .tb-right{margin-left:auto}
+    .activity{width:36px}
+    .act{height:42px;font-size:17px}
+    .side{width:190px}
+    .side-head{padding-left:10px;font-size:10px}
+    .branch-row{padding-left:10px;font-size:11px}
+    .commit-area{padding-left:8px;padding-right:8px}
+    .frow{padding-left:15px;gap:4px}
+    .frow .fdir{display:none}
+    .side-hints{display:none}
+    .tabs-actions{padding:0 8px}
+    .tabs-actions .tab-act .mode-label{display:none}
+    .crumbs{padding:0 9px;font-size:10px}
+    .diff-cols-head > div{padding:0 8px}
+    .drow,.irow{font-size:11.5px}
+    .dcell{grid-template-columns:3.2ch 1.4ch minmax(0,1fr)}
+    .irow{grid-template-columns:3.2ch 3.2ch 1.4ch minmax(0,1fr)}
+    .statusbar .sb-right .hide-sm{display:none}
+    .statusbar .sb-left{gap:9px}
+    .panel{padding:16px 14px 22px}
+    .merge-wrap{padding:10px 9px 18px}
+    .keys{grid-template-columns:1fr}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{scroll-behavior:auto !important;transition:none !important;animation:none !important}
+  }
+</style>
+</head>
+<body>
+
+<header class="studybar">
+  <span class="mark">git-diff</span>
+  <span class="direction">redesign 03 — VS Code Source Control</span>
+  <span class="thesis">VS Code Source Control anatomy, coloured 100% by the terminal.</span>
+  <nav aria-label="Design studies">
+    <a href="index.html">index</a>
+    <a href="01-ticker.html">01 Ticker</a>
+    <a href="02-lens.html">02 Lens</a>
+    <a href="03-vscode-scm.html" aria-current="page">03 VS Code</a>
+  </nav>
+</header>
+
+<main class="stage">
+  <div class="term" id="app" tabindex="-1" aria-label="VS Code Source Control — git-diff terminal prototype">
+    <div class="titlebar">
+      <div class="tb-left"><span class="brand">git-diff</span><span class="tb-sep">—</span><span class="tb-sec">main</span></div>
+      <div class="tb-center"><span class="cmd-lens">⌕</span><span class="cmd-branch">main</span><span class="cmd-meta">— git-diff · origin/main ↑2 ↓0</span></div>
+      <div class="tb-right"><span class="watch">watched</span></div>
+    </div>
+    <div class="workbench">
+      <nav class="activity" id="activity" aria-label="Places"></nav>
+      <aside class="side" id="sidebar" aria-label="Source Control"></aside>
+      <main class="editor" id="editor" aria-label="Editor"></main>
+    </div>
+    <footer class="statusbar" id="statusbar"></footer>
+    <div class="overlay" id="overlay" hidden></div>
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+</main>
+
+<section class="notes" aria-label="Design notes">
+  <div class="notes-grid">
+    <div class="note">
+      <h2>What carried over from VS Code</h2>
+      <p><b>The whole SCM anatomy.</b> Activity bar with a dirty badge, a sidebar titled
+      Source Control, branch row with sync counts, flat message box, split Commit button,
+      collapsible Staged Changes / Changes sections and file rows with extension chips, bright
+      basenames, dim directories, status letters and per-row stage / discard actions.</p>
+      <p><b>The editor half.</b> File tabs with a top accent, breadcrumb, split diff with
+      terminal-palette syntax colour, word-level emphasis, hunk bars, an overview ruler made of
+      green/red ticks, and the status bar with branch, sync, problems, cursor, encoding and
+      language.</p>
+      <p><b>Terminal adaptations.</b> No hover, so row actions live on the selected row. File
+      icons become extension chips and single-cell glyphs. The minimap becomes a tick column.
+      Hover popups disappear; Graph and Timeline stay as collapsed sections in the sidebar.
+      The commit message and button stay docked in the sidebar instead of opening a modal.</p>
+    </div>
+    <div class="note">
+      <h2>Palette — 100% terminal</h2>
+      <div class="swatches">
+        <span class="sw"><i style="background:#282828"></i>editor #282828</span>
+        <span class="sw"><i style="background:#1d2021"></i>sidebar #1d2021</span>
+        <span class="sw"><i style="background:#3c3836"></i>raised #3c3836</span>
+        <span class="sw"><i style="background:#ebdbb2"></i>text #ebdbb2</span>
+        <span class="sw"><i style="background:#fe8019"></i>accent #fe8019</span>
+        <span class="sw"><i style="background:#b8bb26"></i>add #b8bb26</span>
+        <span class="sw"><i style="background:#fb4934"></i>del #fb4934</span>
+        <span class="sw"><i style="background:#fabd2f"></i>mod #fabd2f</span>
+        <span class="sw"><i style="background:#8ec07c"></i>untracked #8ec07c</span>
+      </div>
+      <p style="margin-top:10px"><b>Gruvbox Dark, no VS Code web hexes.</b> Layout comes from VS Code;
+      colour comes from the terminal. Chrome, syntax highlighting, diff washes, commit button, badge
+      and status bar all resolve to the same terminal palette, so the SCM view feels at home in the
+      shell. Orange marks the current thing instead of VS Code blue.</p>
+      <h2 style="margin-top:16px">Terminal honesty</h2>
+      <p>One monospace cell grid, 16 / 256-colour-safe flat steps, square corners, no shadows or
+      icons beyond text glyphs. Narrow screens switch the diff to inline automatically and stack the merge
+      columns. All five places reuse the shell: the activity bar carries changes, history,
+      branches, stash and merge; the sidebar and editor change together.</p>
+    </div>
+    <div class="note">
+      <h2>Try it</h2>
+      <div class="keys">
+        <span><b>j / k</b> move selection</span>
+        <span><b>space</b> stage / unstage file</span>
+        <span><b>c</b> focus commit message</span>
+        <span><b>ctrl+enter</b> commit</span>
+        <span><b>click tabs</b> switch / close file</span>
+        <span><b>|</b> split / inline diff</span>
+        <span><b>h / l</b> file in commit / stash</span>
+        <span><b>1 – 5</b> switch place</span>
+        <span><b>o b t a</b> merge side</span>
+        <span><b>?</b> help</span>
+      </div>
+      <p style="margin-top:14px">Clickable: activity bar, section headers, files, row actions,
+      tabs and their close buttons, commit button, branch sync, history / stash file chips,
+      merge columns and choices.</p>
+    </div>
+  </div>
+  <div class="notes-foot">
+    <span>git-diff · redesign study 03 · self-contained HTML · VS Code Source Control, translated to TUI cells</span>
+    <span><a href="index.html">back to index</a></span>
+  </div>
+</section>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ---------- data ---------- */
+
+  const H = (oldStart, newStart, ctx, lines) => ({ oldStart, newStart, ctx, lines });
+
+  const RAW_FILES = [
+    {
+      id: 'word', ext: 'rs', lang: 'rust', section: 'staged', status: 'M', origin: 'mod',
+      path: 'src/diff/word.rs',
+      hunks: [
+        H(20, 20, 'const MAX_REGIONS: usize = 16;', [
+          [' ', '/// Most changed regions worth underlining.'],
+          [' ', '/// One coarse range reads better past this point.'],
+          [' ', 'const MAX_REGIONS: usize = 16;'],
+          ['-', '/// Returns byte ranges of `old` and `new`.'],
+          ['+', '/// Returns byte ranges of `old` and `new`,'],
+          ['+', '/// snapped to token boundaries.'],
+          [' ', '///'],
+          ['-', 'pub fn emphasis(old: &str, new: &str) -> Emph {'],
+          ['+', 'pub fn emphasis(old: &str, new: &str, mode: Mode) -> Emph {'],
+          ['+', '    let limit = mode.limit(MAX_EMPHASIS_LEN);'],
+          ['-', '    if old == new || old.len() > MAX_EMPHASIS_LEN {'],
+          ['+', '    if old == new || old.len() > limit {'],
+          [' ', '        return (Vec::new(), Vec::new());'],
+          [' ', '    }'],
+        ]),
+        H(58, 61, 'fn snap_all(text: &str, regions: Vec<Range<usize>>)', [
+          [' ', '    let mut snapped: Vec<Range<usize>> = regions'],
+          [' ', '        .into_iter()'],
+          ['-', '        .map(|r| grow_to_token(text, r))'],
+          ['+', '        .map(|r| match mode {'],
+          ['+', '            Mode::Words => grow_to_token(text, r),'],
+          ['+', '            Mode::Chars => r,'],
+          ['+', '        })'],
+          [' ', '        .collect();'],
+          [' ', '    merge_overlaps(&mut snapped);'],
+        ]),
+      ]
+    },
+    {
+      id: 'cycles', ext: 'rs', lang: 'rust', section: 'staged', status: 'A', origin: 'added',
+      path: 'tests/cycles.rs',
+      hunks: [
+        H(0, 1, '', [
+          ['+', 'use crate::harness::{cycle, key};'],
+          ['+', ''],
+          ['+', '#[test]'],
+          ['+', 'fn enter_opens_the_selected_file() {'],
+          ['+', '    let mut app = cycle("enter", &[key("down"), key("enter")]);'],
+          ['+', '    assert_eq!(app.open_file(), "src/ui/layout.rs");'],
+          ['+', '}'],
+          ['+', ''],
+          ['+', '#[test]'],
+          ['+', 'fn escape_clears_filter_before_leaving() {'],
+          ['+', '    let mut app = cycle("escape", &[key("/"), key("escape")]);'],
+          ['+', '    assert_eq!(app.place, Place::Changes);'],
+          ['+', '}'],
+        ])
+      ]
+    },
+    {
+      id: 'layout', ext: 'rs', lang: 'rust', section: 'changes', status: 'M', origin: 'mod',
+      path: 'src/ui/layout.rs',
+      hunks: [
+        H(22, 22, 'fn seam_cell(app: &App, offset: usize, keys: bool) {', [
+          ['-', 'pub(crate) const GUTTER: u16 = 3;'],
+          ['+', 'pub(crate) const GUTTER: u16 = 1;'],
+          [' ', ''],
+          [' ', '/// One cell of the patch seam: a sign from the'],
+          [' ', '/// focused patch, or a pointer at its cursor row.'],
+          [' ', 'fn seam_cell(app: &App, offset: usize, keys: bool) {'],
+          [' ', '    let theme = &app.theme;'],
+          ['-', '    let Some(diff) = app.active_diff() else {'],
+          ['+', '    let focused = app.focus == Focus::Patch;'],
+          ['+', '    let Some(diff) = app.patch(focused) else {'],
+          [' ', '        return Line::from("│");'],
+          [' ', '    };'],
+        ]),
+        H(64, 65, 'pub(crate) fn draw(frame: &mut Frame, area: Rect) {', [
+          [' ', '    let chunks = Layout::vertical(['],
+          [' ', '        Constraint::Length(2),'],
+          ['-', '        Constraint::Length(3),'],
+          ['+', '        Constraint::Length(1),'],
+          [' ', '        Constraint::Min(10),'],
+          ['-', '        Constraint::Length(1),'],
+          ['+', '        Constraint::Length(2),'],
+          [' ', '    ]).split(area);'],
+        ]),
+      ]
+    },
+    {
+      id: 'status', ext: 'rs', lang: 'rust', section: 'changes', status: 'M', origin: 'mod',
+      path: 'src/git/status.rs',
+      hunks: [
+        H(41, 41, 'impl Head {', [
+          [' ', '    pub fn label(&self) -> &str {'],
+          [' ', '        match self {'],
+          [' ', '            Head::Branch(name) => name,'],
+          ['-', '            Head::Detached(oid) => &oid[..7],'],
+          ['+', '            Head::Detached(oid) => oid.get(..7).unwrap_or(oid),'],
+          [' ', '        }'],
+          [' ', '    }'],
+          [' ', '}'],
+        ])
+      ]
+    },
+    {
+      id: 'readme', ext: 'md', lang: 'markdown', section: 'changes', status: 'M', origin: 'mod',
+      path: 'README.md',
+      hunks: [
+        H(3, 3, '# git-diff', [
+          [' ', "VS Code's Source Control view, in the terminal: staged/unstaged"],
+          ['-', 'diffs with intra-line emphasis, a commit graph, and stash.'],
+          ['+', 'diffs with intra-line emphasis, a commit graph, branches, stash'],
+          ['+', 'and a three-pane conflict resolver — one static binary.'],
+          [' ', ''],
+          ['-', 'Press ? for help.'],
+          ['+', 'Press ? for the keys where you are.'],
+        ])
+      ]
+    },
+    {
+      id: 'notes', ext: 'md', lang: 'markdown', section: 'changes', status: 'U', origin: 'added',
+      path: 'notes/vscode.md',
+      hunks: [
+        H(0, 1, '', [
+          ['+', '# Source Control notes'],
+          ['+', ''],
+          ['+', '- Row actions live on the selected row.'],
+          ['+', '- Message box and Commit stay in the sidebar.'],
+          ['+', '- Green and red belong to the patch; orange marks chrome.'],
+        ])
+      ]
+    },
+  ];
+
+  const cloneFile = (f) => ({ ...f, hunks: f.hunks.map(h => ({ ...h, lines: h.lines.map(l => [l[0], l[1]]) })) });
+  const sourceFiles = RAW_FILES.map(cloneFile);
+  let files = RAW_FILES.map(cloneFile);
+
+  function addStats(file) {
+    let add = 0, del = 0;
+    for (const h of file.hunks) for (const [t] of h.lines) {
+      if (t === '+') add++;
+      if (t === '-') del++;
+    }
+    file.add = add; file.del = del;
+    return file;
+  }
+  sourceFiles.forEach(addStats);
+  files.forEach(addStats);
+
+  const sfileById = id => sourceFiles.find(f => f.id === id);
+  const fileById = id => files.find(f => f.id === id);
+
+  const commits = [
+    { hash: '90ddd3e', graph: '●', subject: 'ui: one-cell seam and a named active file', author: 'git-diff tests', date: 'Nov 16, 22:41', rel: '2 days ago', refs: ['HEAD → main'], files: ['layout', 'status'] },
+    { hash: '2f1c9aa', graph: '●', subject: 'diff: snap emphasis regions to token edges', author: 'git-diff tests', date: 'Nov 15, 18:06', rel: '3 days ago', refs: [], files: ['word'] },
+    { hash: '5e81c0a', graph: '│●', subject: 'bench: token regions on 4k lines', author: 'A. Sokolova', date: 'Nov 14, 11:20', rel: '4 days ago', refs: ['feature/tokenizer'], files: ['word', 'cycles'], side: true },
+    { hash: 'c8e41d2', graph: '●│', subject: 'git: humanise detached HEAD labels', author: 'git-diff tests', date: 'Nov 13, 09:14', rel: '5 days ago', refs: [], files: ['status'] },
+    { hash: 'b71a0f3', graph: '●│', subject: 'docs: name the keys where you are', author: 'M. Ivanov', date: 'Nov 12, 16:40', rel: '6 days ago', refs: [], files: ['readme'] },
+  ];
+
+  const branches = [
+    { id: 'main', kind: 'local', symbol: '●', name: 'main', upstream: 'origin/main', ahead: 2, behind: 0, head: '90ddd3e', headSubject: 'ui: one-cell seam and a named active file', current: true, sync: 'ahead of origin/main by 2 commits', relation: 'current branch', commits: ['90ddd3e', '2f1c9aa', 'c8e41d2', 'b71a0f3'] },
+    { id: 'feature/tokenizer', kind: 'local', symbol: '●', name: 'feature/tokenizer', upstream: 'origin/feature/tokenizer', ahead: 1, behind: 1, head: '5e81c0a', headSubject: 'bench: token regions on 4k lines', sync: 'diverged: 1 ahead, 1 behind', relation: 'not merged into main', commits: ['5e81c0a', '2f1c9aa'] },
+    { id: 'fix/emphasis-snap', kind: 'local', symbol: '●', name: 'fix/emphasis-snap', upstream: '', ahead: 1, behind: 0, head: 'b71a0f3', headSubject: 'docs: name the keys where you are', sync: 'no upstream configured', relation: '1 commit ahead of main', commits: ['b71a0f3'] },
+    { id: 'origin/main', kind: 'remote', symbol: '○', name: 'origin/main', upstream: '', ahead: 0, behind: 0, head: '2f1c9aa', headSubject: 'diff: snap emphasis regions to token edges', sync: 'remote-tracking ref', relation: '2 commits behind local main', commits: ['2f1c9aa', 'c8e41d2', 'b71a0f3'] },
+    { id: 'origin/feature/tokenizer', kind: 'remote', symbol: '○', name: 'origin/feature/tokenizer', upstream: '', ahead: 0, behind: 0, head: '41d90aa', headSubject: 'initial skeleton', sync: 'remote-tracking ref', relation: '1 commit behind local feature/tokenizer', commits: ['41d90aa'] },
+    { id: 'v0.1.0', kind: 'tag', symbol: '◆', name: 'v0.1.0', upstream: '', ahead: 0, behind: 0, head: '41d90aa', headSubject: 'initial skeleton', sync: 'annotated tag', relation: 'points at 41d90aa', commits: ['41d90aa'] },
+  ];
+
+  const stashes = [
+    { ref: 'stash@{0}', subject: 'WIP on main: 2f1c9aa quiet frame gutters', base: 'main', when: '18 min ago', files: ['layout', 'notes'] },
+    { ref: 'stash@{1}', subject: 'WIP on feature/tokenizer: 5e81c0a bench harness', base: 'feature/tokenizer', when: 'yesterday', files: ['word', 'cycles'] },
+    { ref: 'stash@{2}', subject: 'WIP on main: 41d90aa try sidebar widths', base: 'main', when: '4 days ago', files: ['layout'] },
+  ];
+
+  const merge = {
+    path: 'src/git/merge.rs',
+    blocks: [
+      {
+        title: 'choose_side',
+        before: 'fn choose_side(block: &Conflict, style: &Style) -> Choice {',
+        after: '}',
+        ours: ['    if style.prefer_ours {', '        return Choice::Ours;', '    }', '    let fallback = Choice::Ours;', '    fallback'],
+        base: ['    let fallback = Choice::Ours;', '    fallback'],
+        baseStart: 4,
+        theirs: ['    if style.prefer_theirs {', '        return Choice::Theirs;', '    }', '    let fallback = Choice::Theirs;', '    fallback'],
+      },
+      {
+        title: 'merge_tip',
+        before: 'fn merge_tip(head: &Head, upstream: &Upstream) -> String {',
+        after: '}',
+        ours: ['    format!("{} ↑{}", head.label(), upstream.ahead)'],
+        base: ['    head.label().to_string()'],
+        baseStart: 2,
+        theirs: ['    format!("{} (behind {})", head.label(), upstream.behind)'],
+      },
+    ]
+  };
+
+  const PLACES = [
+    { key: 'changes', glyph: '⑂', label: 'Source Control' },
+    { key: 'history', glyph: '↺', label: 'History' },
+    { key: 'branches', glyph: '⎇', label: 'Branches' },
+    { key: 'stash', glyph: '▣', label: 'Stash' },
+    { key: 'merge', glyph: '⇄', label: 'Merge' },
+  ];
+
+  /* ---------- state ---------- */
+
+  const state = {
+    place: 'changes',
+    fileId: 'layout',
+    openTabs: ['layout', 'word'],
+    collapsed: { staged: false, changes: false },
+    diffMode: 'auto',
+    commitMsg: '',
+    focusCommit: false,
+    commitIdx: 0,
+    commitFileIdx: 0,
+    branchId: 'main',
+    stashIdx: 0,
+    stashFileIdx: 0,
+    mergeBlock: 0,
+    mergeChoice: [null, null],
+    overlay: null,
+    toastTimer: null,
+  };
+
+  const narrowMQ = window.matchMedia('(max-width: 900px)');
+
+  /* ---------- helpers ---------- */
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  function splitPath(path) {
+    const i = path.lastIndexOf('/');
+    return i < 0 ? ['', path] : [path.slice(0, i + 1), path.slice(i + 1)];
+  }
+
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { el.hidden = true; }, 1900);
+  }
+
+  function hunkRange(h) {
+    let o = 0, n = 0;
+    for (const [t] of h.lines) { if (t !== '+') o++; if (t !== '-') n++; }
+    const os = o === 0 ? 0 : h.oldStart;
+    return `@@ -${os},${o} +${h.newStart},${n} @@`;
+  }
+
+  function isNew(file) {
+    return file.status === 'A' || file.status === 'U' || file.status === '?';
+  }
+
+  function effMode(file) {
+    if (!file || isNew(file)) return 'inline';
+    if (state.diffMode === 'auto') return narrowMQ.matches ? 'inline' : 'split';
+    return state.diffMode;
+  }
+
+  function orderedFiles() {
+    return [...files.filter(f => f.section === 'staged'), ...files.filter(f => f.section !== 'staged')];
+  }
+
+  function visibleFileList() {
+    const ordered = orderedFiles();
+    return ordered.filter(f => !state.collapsed[f.section === 'staged' ? 'staged' : 'changes']);
+  }
+
+  function currentFile() {
+    const f = fileById(state.fileId);
+    if (f) return f;
+    return files[0] || null;
+  }
+
+  function ensureTab(id) {
+    if (!id) return;
+    if (!state.openTabs.includes(id)) {
+      state.openTabs.push(id);
+      if (state.openTabs.length > 5) state.openTabs.shift();
+    }
+  }
+
+  function tabLabel(file) {
+    const base = splitPath(file.path)[1];
+    return `${base} (${file.section === 'staged' ? 'Staged' : 'Working Tree'})`;
+  }
+
+  function fileLanguage(file) {
+    if (!file) return 'Plain Text';
+    return file.lang === 'rust' ? 'Rust' : 'Markdown';
+  }
+
+  /* ---------- syntax + word diff ---------- */
+
+  const KEYWORDS = new Set(['pub', 'crate', 'fn', 'let', 'mut', 'if', 'else', 'return', 'for', 'in', 'match', 'use', 'const', 'impl', 'struct', 'enum', 'trait', 'self', 'as', 'where', 'async', 'move', 'ref', 'type', 'mod', 'static', 'true', 'false', 'loop', 'while', 'break', 'continue', 'unsafe', 'extern', 'macro_rules']);
+  const TYPES = new Set(['str', 'usize', 'u16', 'u32', 'i32', 'bool', 'char', 'String', 'Vec', 'Option', 'Result', 'Range', 'Rect', 'Frame', 'App', 'Line', 'Span', 'Theme', 'Focus', 'Head', 'Upstream', 'Choice', 'Conflict', 'Style', 'Mode', 'Emph', 'Self', 'Patch', 'Key', 'Place']);
+
+  function lineTokens(s) {
+    const out = [];
+    let i = 0;
+    while (i < s.length) {
+      const rest = s.slice(i);
+      let m;
+      if (rest.startsWith('///') || rest.startsWith('//')) { out.push(rest); break; }
+      if ((m = rest.match(/^"(?:[^"\\]|\\.)*"/)) || (m = rest.match(/^'(?:[^'\\]|\\.)*'/))) { out.push(m[0]); i += m[0].length; continue; }
+      if ((m = rest.match(/^[A-Za-z_][A-Za-z0-9_]*/))) { out.push(m[0]); i += m[0].length; continue; }
+      if ((m = rest.match(/^\d+/))) { out.push(m[0]); i += m[0].length; continue; }
+      if ((m = rest.match(/^\s+/))) { out.push(m[0]); i += m[0].length; continue; }
+      out.push(rest[0]); i++;
+    }
+    return out;
+  }
+
+  function syntaxClass(tok, tokens, i, lang) {
+    if (lang === 'markdown') return '';
+    if (tok.startsWith('//')) return 'syn-comment';
+    if (tok.length >= 2 && (tok[0] === '"' || tok[0] === "'") && tok[tok.length - 1] === tok[0]) return 'syn-string';
+    if (/^[A-Za-z_]/.test(tok)) {
+      if (KEYWORDS.has(tok)) return 'syn-keyword';
+      if (TYPES.has(tok) || /^[A-Z][A-Za-z0-9_]*$/.test(tok)) return 'syn-type';
+      let j = i + 1;
+      while (j < tokens.length && /^\s+$/.test(tokens[j])) j++;
+      if (tokens[j] === '!') return 'syn-macro';
+      if (tokens[j] === '(') return 'syn-fn';
+      return 'syn-var';
+    }
+    if (/^\d/.test(tok)) return 'syn-num';
+    if (/^[=+\-*\/%<>!&|^?:]+$/.test(tok)) return 'syn-op';
+    if (/^[{}()\[\];,.]$/.test(tok)) return 'syn-punc';
+    return '';
+  }
+
+  function renderTokens(tokens, keep, diffCls, lang, allTokens) {
+    let html = '', buf = '', cur = '';
+    const flush = () => {
+      if (!buf) return;
+      const cls = (cur + (diffCls ? ' ' + diffCls : '')).trim();
+      html += cls ? `<span class="${cls}">${esc(buf)}</span>` : esc(buf);
+      buf = '';
+    };
+    for (let i = 0; i < tokens.length; i++) {
+      const changed = keep ? !keep[i] : false;
+      if (changed && !diffCls) continue;
+      const syn = syntaxClass(tokens[i], allTokens || tokens, i, lang);
+      const key = syn + (changed ? ' ' + diffCls : '');
+      if (key !== cur) { flush(); cur = key; }
+      buf += tokens[i];
+      if (changed && !diffCls) { flush(); cur = ''; }
+    }
+    flush();
+    return html;
+  }
+
+  function plainCode(text, lang) {
+    const tokens = lineTokens(text);
+    return renderTokens(tokens, null, '', lang, tokens);
+  }
+
+  function lcsKeep(A, B) {
+    const n = A.length, m = B.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const keepA = new Array(n).fill(false), keepB = new Array(m).fill(false);
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (A[i] === B[j]) { keepA[i] = keepB[j] = true; i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+      else j++;
+    }
+    return { keepA, keepB };
+  }
+
+  function wordSet(text) {
+    const set = new Set();
+    for (const t of (text.match(/[A-Za-z0-9_]+/g) || [])) set.add(t);
+    return set;
+  }
+
+  function lineSimilarity(a, b) {
+    const A = wordSet(a), B = wordSet(b);
+    let shared = 0;
+    for (const t of A) if (B.has(t)) shared++;
+    return shared;
+  }
+
+  function alignBlock(dels, adds) {
+    const n = dels.length, m = adds.length;
+    const sim = Array.from({ length: n }, (_, i) => Array.from({ length: m }, (_, j) => lineSimilarity(dels[i].text, adds[j].text)));
+    const dp = Array.from({ length: n + 1 }, () => new Float32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        const paired = sim[i][j] > 0 ? dp[i + 1][j + 1] + sim[i][j] + 0.5 : -1;
+        dp[i][j] = Math.max(paired, dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const rows = [];
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      const paired = i < n && j < m && sim[i][j] > 0 && dp[i][j] === dp[i + 1][j + 1] + sim[i][j] + 0.5;
+      if (paired) { rows.push({ left: dels[i], right: adds[j] }); i++; j++; }
+      else if (j >= m || (i < n && dp[i + 1][j] >= dp[i][j + 1])) { rows.push({ left: dels[i], right: null }); i++; }
+      else { rows.push({ left: null, right: adds[j] }); j++; }
+    }
+    return rows;
+  }
+
+  function pairRows(h) {
+    const rows = [];
+    let o = h.oldStart, n = h.newStart, i = 0;
+    while (i < h.lines.length) {
+      const [t, text] = h.lines[i];
+      if (t === ' ') {
+        rows.push({ type: 'ctx', oldNo: o++, newNo: n++, text });
+        i++;
+      } else {
+        const dels = [], adds = [];
+        while (i < h.lines.length && h.lines[i][0] === '-') { dels.push({ no: o++, text: h.lines[i][1] }); i++; }
+        while (i < h.lines.length && h.lines[i][0] === '+') { adds.push({ no: n++, text: h.lines[i][1] }); i++; }
+        for (const pair of alignBlock(dels, adds)) rows.push({ type: 'change', left: pair.left, right: pair.right });
+      }
+    }
+    return rows;
+  }
+
+  function markedPair(leftText, rightText, lang) {
+    const A = lineTokens(leftText), B = lineTokens(rightText);
+    const { keepA, keepB } = lcsKeep(A, B);
+    return {
+      oldHtml: renderTokens(A, keepA, 'w-del', lang, A),
+      newHtml: renderTokens(B, keepB, 'w-add', lang, B),
+    };
+  }
+
+  /* ---------- diff renderer ---------- */
+
+  function dcell(kind, no, sign, html) {
+    return `<div class="dcell ${kind}"><span class="ln">${no ?? ''}</span><span class="sg">${sign || ' '}</span><span class="cd">${html}</span></div>`;
+  }
+
+  function overviewHTML(file) {
+    const seed = file.path.split('').reduce((a, c) => a + c.charCodeAt(0), 0);
+    let html = '<span class="ov-frame" aria-hidden="true"></span>';
+    for (let i = 0; i < 20; i++) {
+      const top = 3 + i * 4.7;
+      const left = 5 + ((i * seed + i * i * 3) % 17);
+      const width = 8 + ((i * 7 + seed) % 22);
+      html += `<span class="ov ghost" style="top:${top.toFixed(1)}%;left:${left}px;width:${width}px" aria-hidden="true"></span>`;
+    }
+    const hunks = file.hunks;
+    hunks.forEach((h, hi) => {
+      let hasAdd = false, hasDel = false;
+      for (const [t] of h.lines) { if (t === '+') hasAdd = true; if (t === '-') hasDel = true; }
+      const base = 10 + (hi / Math.max(1, hunks.length)) * 52;
+      if (hasAdd) html += `<span class="ov add" style="top:${base.toFixed(1)}%;left:8px;width:${26 - hi * 3}px" aria-hidden="true"></span>`;
+      if (hasDel) html += `<span class="ov del" style="top:${(base + 3).toFixed(1)}%;left:8px;width:${22 - hi * 2}px" aria-hidden="true"></span>`;
+    });
+    html += `<span class="ov cur" style="top:56%;left:6px;width:30px" aria-hidden="true"></span>`;
+    return `<aside class="overview" aria-hidden="true">${html}</aside>`;
+  }
+
+  function renderDiffHTML(file, opts = {}) {
+    const mode = opts.mode || effMode(file);
+    const newFile = isNew(file);
+    const lang = file.lang;
+    const [dir, base] = splitPath(file.path);
+    const oldLabel = opts.oldLabel || (file.section === 'staged' ? 'HEAD' : 'Index');
+    const newLabel = opts.newLabel || (file.section === 'staged' ? 'Index' : 'Working Tree');
+    const split = mode === 'split' && !newFile;
+
+    const colsHead = split
+      ? `<div class="diff-cols-head">
+          <div><span class="file-part">${esc(base)}</span><span class="side-tag">·</span><span class="side-name">${esc(oldLabel)}</span></div>
+          <div><span class="file-part">${esc(base)}</span><span class="side-tag">·</span><span class="side-name">${esc(newLabel)}</span></div>
+        </div>`
+      : `<div class="diff-cols-head single">
+          <div><span class="file-part">${newFile ? 'new file' : esc(base)}</span>${newFile ? `<span class="side-tag">·</span><span class="side-name">${esc(newLabel)}</span>` : `<span class="side-tag">·</span><span class="side-name">${esc(newLabel)}</span>`}</div>
+        </div>`;
+
+    let body = '';
+    for (const h of file.hunks) {
+      body += `<div class="hunk-bar"><span class="hchev">⌄</span><span class="hrange">${esc(hunkRange(h))}</span><span class="hctx">${h.ctx ? esc(h.ctx) : 'new file'}</span></div>`;
+      const rows = pairRows(h);
+      for (const r of rows) {
+        if (r.type === 'ctx') {
+          const code = plainCode(r.text, lang);
+          if (split) {
+            body += `<div class="drow">${dcell('', r.oldNo, ' ', code)}<span class="dseam" aria-hidden="true"></span>${dcell('', r.newNo, ' ', code)}</div>`;
+          } else {
+            body += `<div class="irow"><span class="ln">${r.oldNo}</span><span class="ln">${r.newNo}</span><span class="sg"> </span><span class="cd">${code}</span></div>`;
+          }
+        } else {
+          const mark = r.left && r.right ? markedPair(r.left.text, r.right.text, lang) : null;
+          if (split) {
+            const leftHtml = r.left ? dcell('del', r.left.no, '-', mark ? mark.oldHtml : plainCode(r.left.text, lang)) : dcell('blank', '', ' ', '&nbsp;');
+            const rightHtml = r.right ? dcell('add', r.right.no, '+', mark ? mark.newHtml : plainCode(r.right.text, lang)) : dcell('blank', '', ' ', '&nbsp;');
+            body += `<div class="drow">${leftHtml}<span class="dseam" aria-hidden="true"></span>${rightHtml}</div>`;
+          } else {
+            if (r.left) {
+              const code = mark ? mark.oldHtml : plainCode(r.left.text, lang);
+              body += `<div class="irow del"><span class="ln">${r.left.no}</span><span class="ln"></span><span class="sg">-</span><span class="cd">${code}</span></div>`;
+            }
+            if (r.right) {
+              const code = mark ? mark.newHtml : plainCode(r.right.text, lang);
+              body += `<div class="irow add"><span class="ln"></span><span class="ln">${r.right.no}</span><span class="sg">+</span><span class="cd">${code}</span></div>`;
+            }
+          }
+        }
+      }
+    }
+
+    return `<div class="diff-wrap">
+      <div class="diff-main">${colsHead}<div class="diff-scroll">${body}</div></div>
+      ${overviewHTML(file)}
+    </div>`;
+  }
+
+  /* ---------- activity bar, titlebar, statusbar ---------- */
+
+  function renderActivity() {
+    const dirty = files.length;
+    const html = PLACES.map(p => {
+      const active = p.key === state.place;
+      const badge = p.key === 'changes' && dirty ? `<span class="abadge">${dirty}</span>` : '';
+      return `<button class="act ${active ? 'active' : ''}" data-act="place" data-place="${p.key}" title="${esc(p.label)}" aria-label="${esc(p.label)}" ${active ? 'aria-current="page"' : ''}>${p.glyph}${badge}</button>`;
+    }).join('');
+    $('#activity').innerHTML = html + `<span class="act-spacer"></span><button class="act gear" data-act="gear" title="Settings (F1)" aria-label="Settings">⚙</button>`;
+  }
+
+  function renderStatusBar() {
+    const f = state.place === 'changes' ? currentFile() : null;
+    const lang = f ? fileLanguage(f) : (state.place === 'merge' ? 'Merge' : state.place === 'branches' ? 'Git Branch' : 'Git');
+    const right = state.place === 'branches'
+      ? `<span class="sb-item">${esc(state.branchId)}</span><span class="sb-item hide-sm">UTF-8</span><span class="sb-item hide-sm">LF</span><span class="sb-item">Git Graph</span>`
+      : `<span class="sb-item">Ln 28, Col 9</span><span class="sb-item hide-sm">Spaces: 4</span><span class="sb-item hide-sm">UTF-8</span><span class="sb-item hide-sm">LF</span><span class="sb-item">${esc(lang)}</span>`;
+    $('#statusbar').innerHTML = `<div class="sb-left">
+        <span class="sb-item sb-branch">⎇ main*</span>
+        <span class="sb-item">↻</span>
+        <span class="sb-item">↥2 ↧0</span>
+        <span class="sb-item">⊗ 0 △ 0</span>
+      </div>
+      <div class="sb-right">${right}</div>`;
+  }
+
+  /* ---------- sidebar ---------- */
+
+  function fileRowHTML(f) {
+    const [dir, base] = splitPath(f.path);
+    const dirClean = dir.replace(/\/$/, '');
+    const active = f.id === state.fileId;
+    const actGlyph = f.section === 'staged' ? '−' : '+';
+    const actTitle = f.section === 'staged' ? 'Unstage Changes' : 'Stage Changes';
+    return `<div class="frow ${active ? 'active' : ''}" data-act="file" data-id="${f.id}" role="button" tabindex="-1" title="${esc(f.path)}">
+      <span class="fic ${esc(f.ext)}">${esc(f.ext)}</span>
+      <span class="fname">${esc(base)}</span>
+      <span class="fdir">${esc(dirClean)}</span>
+      <span class="row-acts">
+        <button class="ract" data-act="stage" data-id="${f.id}" title="${actTitle}" aria-label="${actTitle} ${esc(f.path)}">${actGlyph}</button>
+        <button class="ract" data-act="discard" data-id="${f.id}" title="Discard Changes" aria-label="Discard Changes ${esc(f.path)}">↶</button>
+      </span>
+      <span class="fstat ${f.status === 'M' ? 'm' : f.status === 'D' ? 'd' : 'u'}">${esc(f.status)}</span>
+    </div>`;
+  }
+
+  function sectionHTML(key, title, items, kind) {
+    const collapsed = !!state.collapsed[key];
+    const acts = key === 'staged' ? '− ⋯' : '+ ⋯';
+    return `<div class="sec">
+      <button class="sec-head" data-act="section" data-sec="${key}" aria-expanded="${!collapsed}">
+        <span class="chev">${collapsed ? '›' : '⌄'}</span>
+        <span class="sec-title">${title}</span>
+        <span class="sec-count">${items.length}</span>
+        <span class="sec-acts">${acts}</span>
+      </button>
+      ${collapsed ? '' : `<div class="sec-rows">${items.map(fileRowHTML).join('')}</div>`}
+    </div>`;
+  }
+
+  function sideChangesHTML() {
+    const staged = files.filter(f => f.section === 'staged');
+    const changes = files.filter(f => f.section !== 'staged');
+    const rows = [];
+    if (staged.length || !files.length) rows.push(sectionHTML('staged', 'Staged Changes', staged, 'staged'));
+    if (changes.length) rows.push(sectionHTML('changes', 'Changes', changes, 'changes'));
+    if (!files.length) rows.push(`<div class="empty-side">No changes in the working tree.<br>The commit box is empty and the badge is clear.</div>`);
+    return `<div class="side-head"><span>Source Control</span><span class="sacts"><button class="sicon" data-act="sync" title="Refresh">⟳</button><button class="sicon" data-act="more" title="More Actions">⋯</button></span></div>
+      <div class="branch-row">
+        <span class="br-name"><span class="br-ico">⎇</span>main</span>
+        <span class="br-acts"><span title="ahead">↥2</span><span title="behind">↧0</span><button data-act="sync" title="Sync Changes" aria-label="Sync Changes">↻</button></span>
+      </div>
+      <div class="commit-area">
+        <div class="msg-wrap"><textarea id="commitMsg" placeholder='Message (ctrl+enter to commit on "main")' aria-label="Commit message" spellcheck="false"></textarea></div>
+        <button class="commit-btn" data-act="commit" title="Commit (ctrl+enter)"><span class="cb-main">✓ Commit</span><span class="cb-chev" aria-hidden="true">⌄</span></button>
+      </div>
+      <div class="side-scroll">
+        ${rows.join('')}
+        <div class="sec-head static"><span class="chev">›</span><span class="sec-title">Graph</span></div>
+        <div class="sec-head static"><span class="chev">›</span><span class="sec-title">Timeline</span></div>
+      </div>
+      <div class="side-hints"><b>j/k</b> file · <b>space</b> stage · <b>c</b> commit · <b>/</b> filter</div>`;
+  }
+
+  function sideHistoryHTML() {
+    const rows = commits.map((c, i) => `<div class="frow ${i === state.commitIdx ? 'active' : ''}" data-act="commit-pick" data-i="${i}" role="button" tabindex="-1" title="${esc(c.subject)}">
+      <span class="fic gl">${esc(c.graph)}</span>
+      <span class="fname">${esc(c.subject)}</span>
+      <span class="fdir">${esc(c.hash)}</span>
+      <span class="fmeta">${esc(c.rel)}</span>
+    </div>`).join('');
+    return `<div class="side-head"><span>History</span><span class="sacts"><button class="sicon" data-act="sync" title="Refresh">⟳</button></span></div>
+      <div class="branch-row"><span class="br-name"><span class="br-ico">⎇</span>main</span><span class="br-acts">5 commits</span></div>
+      <div class="side-scroll">
+        <button class="sec-head" type="button"><span class="chev">⌄</span><span class="sec-title">Commits</span><span class="sec-count">${commits.length}</span></button>
+        ${rows}
+      </div>
+      <div class="side-hints"><b>j/k</b> commit · <b>h/l</b> file · <b>?</b> keys</div>`;
+  }
+
+  function sideBranchesHTML() {
+    const groups = [['local', 'Local'], ['remote', 'Remotes'], ['tag', 'Tags']];
+    const html = groups.map(([kind, title]) => {
+      const items = branches.filter(b => b.kind === kind);
+      const rows = items.map(b => `<div class="frow ${b.id === state.branchId ? 'active' : ''}" data-act="branch-pick" data-id="${esc(b.id)}" role="button" tabindex="-1" title="${esc(b.name)}">
+        <span class="fic gl">${esc(b.symbol)}</span>
+        <span class="fname">${esc(b.name)}</span>
+        <span class="fdir">${b.upstream ? `→ ${esc(b.upstream)}` : esc(b.kind)}</span>
+      </div>`).join('');
+      return `<button class="sec-head" type="button"><span class="chev">⌄</span><span class="sec-title">${title}</span><span class="sec-count">${items.length}</span></button>${rows}`;
+    }).join('');
+    return `<div class="side-head"><span>Branches</span><span class="sacts"><button class="sicon" data-act="sync" title="Refresh">⟳</button></span></div>
+      <div class="branch-row"><span class="br-name"><span class="br-ico">⎇</span>main</span><span class="br-acts">6 refs</span></div>
+      <div class="side-scroll">${html}</div>
+      <div class="side-hints"><b>j/k</b> branch · <b>enter</b> checkout · <b>?</b> keys</div>`;
+  }
+
+  function sideStashHTML() {
+    const rows = stashes.map((s, i) => `<div class="frow ${i === state.stashIdx ? 'active' : ''}" data-act="stash-pick" data-i="${i}" role="button" tabindex="-1" title="${esc(s.subject)}">
+      <span class="fic gl">▣</span>
+      <span class="fname">${esc(s.ref)}</span>
+      <span class="fdir">${esc(s.subject)}</span>
+    </div>`).join('');
+    return `<div class="side-head"><span>Stash</span><span class="sacts"><button class="sicon" data-act="sync" title="Refresh">⟳</button></span></div>
+      <div class="branch-row"><span class="br-name"><span class="br-ico">▣</span>${stashes.length} entries</span><span class="br-acts">apply · pop · drop</span></div>
+      <div class="side-scroll">
+        <button class="sec-head" type="button"><span class="chev">⌄</span><span class="sec-title">Stashes</span><span class="sec-count">${stashes.length}</span></button>
+        ${rows}
+      </div>
+      <div class="side-hints"><b>j/k</b> stash · <b>h/l</b> file · <b>?</b> keys</div>`;
+  }
+
+  function sideMergeHTML() {
+    const rows = merge.blocks.map((b, i) => {
+      const resolved = !!state.mergeChoice[i];
+      return `<div class="frow ${i === state.mergeBlock ? 'active' : ''}" data-act="merge-pick" data-i="${i}" role="button" tabindex="-1" title="${esc(b.title)}">
+        <span class="fic gl">${resolved ? '✓' : String(i + 1)}</span>
+        <span class="fname">${esc(b.title)}</span>
+        <span class="fdir">${esc(merge.path)}</span>
+        <span class="fstat ${resolved ? 'a' : 'm'}">${resolved ? '✓' : '!'}</span>
+      </div>`;
+    }).join('');
+    const resolved = state.mergeChoice.filter(Boolean).length;
+    return `<div class="side-head"><span>Merge Changes</span><span class="sacts"><button class="sicon" data-act="sync" title="Refresh">⟳</button></span></div>
+      <div class="branch-row"><span class="br-name"><span class="br-ico">⇄</span>MERGING</span><span class="br-acts">${resolved}/${merge.blocks.length} resolved</span></div>
+      <div class="side-scroll">
+        <button class="sec-head" type="button"><span class="chev">⌄</span><span class="sec-title">Conflicts</span><span class="sec-count">${merge.blocks.length}</span></button>
+        ${rows}
+      </div>
+      <div class="side-hints"><b>j/k</b> block · <b>o b t a</b> side · <b>?</b> keys</div>`;
+  }
+
+  function renderSidebar() {
+    const sb = $('#sidebar');
+    if (state.place === 'changes') sb.innerHTML = sideChangesHTML();
+    else if (state.place === 'history') sb.innerHTML = sideHistoryHTML();
+    else if (state.place === 'branches') sb.innerHTML = sideBranchesHTML();
+    else if (state.place === 'stash') sb.innerHTML = sideStashHTML();
+    else sb.innerHTML = sideMergeHTML();
+
+    if (state.place === 'changes') {
+      const ta = $('#commitMsg');
+      if (ta) {
+        ta.value = state.commitMsg;
+        if (state.focusCommit) {
+          state.focusCommit = false;
+          ta.focus({ preventScroll: true });
+          ta.setSelectionRange(ta.value.length, ta.value.length);
+        }
+      }
+    }
+  }
+
+  /* ---------- editor ---------- */
+
+  function tabHTML({ icon, iconClass = '', label, active, dataAct, dataKey, closeKey, title }) {
+    const closeBtn = closeKey !== undefined
+      ? `<button class="tab-x" data-act="tab-close" data-id="${esc(closeKey)}" title="Close ${esc(label)}" aria-label="Close ${esc(label)}">×</button>`
+      : '';
+    return `<div class="etab ${active ? 'active' : ''}">
+      <button class="tab-main" data-act="${dataAct}" data-id="${esc(dataKey)}" title="${esc(title || label)}">
+        <span class="tab-ic ${iconClass}">${esc(icon)}</span><span class="tab-name">${esc(label)}</span>
+      </button>${closeBtn}
+    </div>`;
+  }
+
+  function tabsBarHTML(tabsHTML, actionsHTML) {
+    return `<div class="tabsbar"><div class="tabs-scroll">${tabsHTML}</div><div class="tabs-actions">${actionsHTML}</div></div>`;
+  }
+
+  function modeAction(file) {
+    if (!file || isNew(file)) return '';
+    return `<button class="tab-act" data-act="mode-toggle" title="Toggle split / inline diff (|)"><span class="tkey">|</span> <span class="mode-label">${effMode(file)}</span></button>`;
+  }
+
+  function emptyEditor(title, hint) {
+    return `<div class="editor-empty"><strong>${esc(title)}</strong><span>${hint}</span></div>`;
+  }
+
+  function crumbsHTML(file, rightLabel) {
+    const parts = file.path.split('/');
+    const crumbs = parts.map((p, i) => i === parts.length - 1 ? `<span class="cur">${esc(p)}</span>` : esc(p)).join('<span class="seg">›</span>');
+    const ctx = file.hunks[0] && file.hunks[0].ctx ? file.hunks[0].ctx.replace(/\s*\{$/, '') : '';
+    return `<div class="crumbs"><div class="path">${crumbs}${ctx ? `<span class="seg">›</span><span>${esc(ctx)}</span>` : ''}</div><div class="meta">${esc(rightLabel)}</div></div>`;
+  }
+
+  function fileChipsHTML(fileIds, activeIndex, actName) {
+    return `<div class="cfiles">${fileIds.map((id, i) => {
+      const f = sfileById(id);
+      const st = f.status === 'M' ? 'm' : f.status === 'A' ? 'a' : 'u';
+      return `<button class="cfile ${i === activeIndex ? 'active' : ''}" data-act="${actName}" data-i="${i}"><span class="cst ${st}">${esc(f.status)}</span><span>${esc(f.path)}</span></button>`;
+    }).join('')}</div>`;
+  }
+
+  function editorChangesHTML() {
+    const aliveTabs = state.openTabs.filter(id => fileById(id));
+    state.openTabs = aliveTabs;
+    if (!files.length) {
+      const tabs = tabsBarHTML('', '');
+      return tabs + `<div class="editor-body">${emptyEditor('No changes in the working tree', 'Stage a file again from another branch, or press <kbd>?</kbd> for keys.')}</div>`;
+    }
+    const f = currentFile();
+    if (f.id !== state.fileId) state.fileId = f.id;
+    if (!state.openTabs.length) {
+      const tabs = tabsBarHTML('', '');
+      return tabs + `<div class="editor-body">${emptyEditor('No file open', 'Pick a file in Source Control, or press <kbd>j</kbd> / <kbd>k</kbd>.')}</div>`;
+    }
+    const tabsHTML = state.openTabs.map(id => {
+      const tf = fileById(id);
+      return tabHTML({
+        icon: tf.ext, iconClass: 'ext', label: tabLabel(tf), active: id === f.id,
+        dataAct: 'tab', dataKey: id, closeKey: id, title: tf.path,
+      });
+    }).join('');
+    const label = f.section === 'staged' ? 'HEAD ↔ Index' : 'Index ↔ Working Tree';
+    const body = `<div class="editor-body">
+      ${crumbsHTML(f, label)}
+      ${renderDiffHTML(f)}
+    </div>`;
+    return tabsBarHTML(tabsHTML, modeAction(f)) + body;
+  }
+
+  function editorHistoryHTML() {
+    const c = commits[state.commitIdx];
+    state.commitFileIdx = Math.max(0, Math.min(state.commitFileIdx, c.files.length - 1));
+    const f = sfileById(c.files[state.commitFileIdx]);
+    let add = 0, del = 0;
+    for (const id of c.files) { add += sfileById(id).add; del += sfileById(id).del; }
+    const tabsHTML = tabHTML({ icon: '◷', label: `${c.hash} — ${c.subject}`, active: true, dataAct: 'noop', dataKey: 'hist', title: c.subject });
+    const banner = `<div class="commit-banner">
+      <div class="cb-line"><span class="hash">${esc(c.hash)}</span><span class="subj">${esc(c.subject)}</span>${c.refs.map(r => `<span class="ref">${esc(r)}</span>`).join('')}</div>
+      <div class="cb-meta"><span>${esc(c.author)}</span><span>·</span><span>${esc(c.date)}</span><span>·</span><span>${esc(c.rel)}</span><span class="right">${c.files.length} file${c.files.length === 1 ? '' : 's'} · +${add} −${del}</span></div>
+    </div>${fileChipsHTML(c.files, state.commitFileIdx, 'commit-file')}`;
+    const body = `<div class="editor-body">${banner}${crumbsHTML(f, `commit ${c.hash}`)}${renderDiffHTML(f, { mode: effMode(f), oldLabel: 'parent', newLabel: c.hash })}</div>`;
+    return tabsBarHTML(tabsHTML, modeAction(f)) + body;
+  }
+
+  function editorBranchesHTML() {
+    const b = branches.find(x => x.id === state.branchId) || branches[0];
+    const kind = b.kind === 'local' ? 'local branch' : b.kind === 'remote' ? 'remote-tracking ref' : 'tag';
+    const tabsHTML = tabHTML({ icon: b.symbol, iconClass: 'gl', label: b.name, active: true, dataAct: 'noop', dataKey: 'branch', title: b.name });
+    const rows = b.commits.map(hash => {
+      const c = commits.find(x => x.hash === hash);
+      if (!c) return '';
+      return `<div class="mlog-row ${c.side ? 'side' : ''}"><span class="g">${esc(c.graph)}</span><span class="h">${esc(c.hash)}</span><span class="s">${esc(c.subject)}</span><span class="w">${esc(c.rel)}</span></div>`;
+    }).join('');
+    const next = branches[(branches.indexOf(b) + 1) % branches.length];
+    const body = `<div class="editor-body scroll"><div class="panel">
+      <div class="panel-kicker">${esc(kind)} · ${b.current ? 'HEAD' : 'ref'}</div>
+      <div class="panel-title"><span class="psym">${b.symbol}</span>${esc(b.name)}${b.current ? '<span class="ptag">HEAD</span>' : ''}</div>
+      <div class="panel-sub">${b.upstream ? `tracks ${esc(b.upstream)} · ↑${b.ahead} ↓${b.behind}` : esc(b.sync)}</div>
+      <div class="facts">
+        <div class="fact"><span class="k">head</span><span class="v"><span class="hash">${esc(b.head)}</span> ${esc(b.headSubject)}</span></div>
+        <div class="fact"><span class="k">upstream</span><span class="v ${b.upstream ? '' : 'dim'}">${b.upstream ? esc(b.upstream) : 'none configured'}</span></div>
+        <div class="fact"><span class="k">sync</span><span class="v ${b.kind === 'remote' ? 'dim' : ''}">${esc(b.sync)}</span></div>
+        <div class="fact"><span class="k">relative</span><span class="v dim">${esc(b.relation)}</span></div>
+        <div class="fact"><span class="k">actions</span><span class="v dim">enter checkout · m merge · r rebase · d delete · U upstream</span></div>
+      </div>
+      <div class="panel-label">recent commits on this ref</div>
+      <div class="mlog">${rows}</div>
+      <div class="panel-actions"><b>enter</b> checkout <span>·</span> <b>f</b> no index here, use j/k or the sidebar <span>·</span> <b>n</b> next: ${esc(next.name)}</div>
+    </div></div>`;
+    return tabsBarHTML(tabsHTML, '') + body;
+  }
+
+  function editorStashHTML() {
+    const s = stashes[state.stashIdx];
+    state.stashFileIdx = Math.max(0, Math.min(state.stashFileIdx, s.files.length - 1));
+    const f = sfileById(s.files[state.stashFileIdx]);
+    let add = 0, del = 0;
+    for (const id of s.files) { add += sfileById(id).add; del += sfileById(id).del; }
+    const tabsHTML = s.files.map((id, i) => {
+      const tf = sfileById(id);
+      return tabHTML({ icon: tf.ext, iconClass: 'ext', label: splitPath(tf.path)[1], active: i === state.stashFileIdx, dataAct: 'stash-tab', dataKey: String(i), title: tf.path });
+    }).join('');
+    const banner = `<div class="commit-banner">
+      <div class="cb-line"><span class="hash">${esc(s.ref)}</span><span class="subj">${esc(s.subject)}</span></div>
+      <div class="cb-meta"><span>on ${esc(s.base)}</span><span>·</span><span>${esc(s.when)}</span><span class="right">${s.files.length} file${s.files.length === 1 ? '' : 's'} · +${add} −${del}</span></div>
+    </div>`;
+    const body = `<div class="editor-body">${banner}${crumbsHTML(f, s.ref)}${renderDiffHTML(f, { mode: effMode(f), oldLabel: 'HEAD', newLabel: s.ref })}</div>`;
+    return tabsBarHTML(tabsHTML, modeAction(f)) + body;
+  }
+
+  function renderMergeColumn(kind, label, sub, lines, changed, start, chosen) {
+    return `<div class="mcol ${kind} ${chosen ? 'chosen' : ''}">
+      <div class="mcol-head"><span><b>${label}</b> · ${sub}</span>${chosen ? '<span class="pick">chosen</span>' : ''}</div>
+      <div class="mcol-body">${lines.map((ln, i) => `<div class="mline ${changed.has(ln) ? 'changed' : ''}"><span class="mn">${String(start + i).padStart(2, ' ')}</span>${esc(ln)}</div>`).join('')}</div>
+    </div>`;
+  }
+
+  function editorMergeHTML() {
+    const idx = state.mergeBlock;
+    const b = merge.blocks[idx];
+    const choice = state.mergeChoice[idx];
+    const resolved = state.mergeChoice.filter(Boolean).length;
+    const baseSet = new Set(b.base);
+    const changed = new Set();
+    for (const ln of [...b.ours, ...b.theirs]) if (!baseSet.has(ln)) changed.add(ln);
+    const cols = renderMergeColumn('ours', 'ours', 'HEAD', b.ours, changed, 1, choice === 'o' || choice === 'a')
+      + renderMergeColumn('base', 'base', 'stage 1', b.base, new Set(), b.baseStart, choice === 'b')
+      + renderMergeColumn('theirs', 'theirs', 'MERGE_HEAD', b.theirs, changed, 1, choice === 't' || choice === 'a');
+    const opts = [['o', 'ours'], ['b', 'base'], ['t', 'theirs'], ['a', 'both']];
+    const btns = opts.map(([k, label]) => `<button class="mchoice ${choice === k ? 'chosen' : ''}" data-act="merge-choice" data-choice="${k}"><span class="key">${k}</span>${label}</button>`).join('');
+    const stateText = choice ? `block ${idx + 1} of ${merge.blocks.length} resolved as ${opts.find(o => o[0] === choice)[1]}` : `block ${idx + 1} of ${merge.blocks.length} is unresolved`;
+    const next = (idx + 1) % merge.blocks.length;
+    const tabsHTML = tabHTML({ icon: '⇄', label: `${splitPath(merge.path)[1]} (Merge)`, active: true, dataAct: 'noop', dataKey: 'merge', title: merge.path });
+    const body = `<div class="editor-body scroll"><div class="merge-wrap">
+      <div class="merge-head"><strong>${esc(merge.path)}</strong><span class="mtag">conflict ${idx + 1} of ${merge.blocks.length}</span><span>${esc(b.title)}</span><span>·</span><span>${resolved} of ${merge.blocks.length} resolved</span></div>
+      <div class="conflict-ctx">${esc(b.before)}</div>
+      <div class="merge-grid">${cols}</div>
+      <div class="conflict-ctx after">${esc(b.after)}</div>
+      <div class="merge-choices">${btns}<span class="merge-state">${stateText}</span></div>
+      <div class="panel-actions" style="margin-top:16px">next block ${next + 1}: <b>${esc(merge.blocks[next].title)}</b> <span>·</span> press <b>n</b> to move</div>
+    </div></div>`;
+    return tabsBarHTML(tabsHTML, '') + body;
+  }
+
+  function renderEditor() {
+    const el = $('#editor');
+    if (state.place === 'changes') el.innerHTML = editorChangesHTML();
+    else if (state.place === 'history') el.innerHTML = editorHistoryHTML();
+    else if (state.place === 'branches') el.innerHTML = editorBranchesHTML();
+    else if (state.place === 'stash') el.innerHTML = editorStashHTML();
+    else el.innerHTML = editorMergeHTML();
+  }
+
+  /* ---------- overlay ---------- */
+
+  function renderOverlay() {
+    const ov = $('#overlay');
+    if (!state.overlay) { ov.hidden = true; ov.innerHTML = ''; return; }
+    ov.hidden = false;
+    ov.innerHTML = `<div class="palette" role="dialog" aria-modal="true" aria-label="Keyboard help">
+      <div class="palette-title"><span>keys</span><span class="sub">esc closes</span></div>
+      <div class="help-grid">
+        <div class="hsec"><h3>everywhere</h3>
+          <div class="hrow"><b>1 – 5</b><span>changes · history · branches · stash · merge</span></div>
+          <div class="hrow"><b>j / k</b><span>move selection in the sidebar</span></div>
+          <div class="hrow"><b>?</b><span>this card</span></div>
+          <div class="hrow"><b>esc</b><span>close this card or leave the message box</span></div>
+        </div>
+        <div class="hsec"><h3>changes</h3>
+          <div class="hrow"><b>space</b><span>stage or unstage the selected file</span></div>
+          <div class="hrow"><b>c</b><span>focus the commit message box</span></div>
+          <div class="hrow"><b>ctrl+enter</b><span>commit staged files from the message box</span></div>
+          <div class="hrow"><b>|</b><span>toggle split / inline diff</span></div>
+        </div>
+        <div class="hsec"><h3>history + stash</h3>
+          <div class="hrow"><b>j / k</b><span>commit or stash entry</span></div>
+          <div class="hrow"><b>h / l</b><span>file inside the entry</span></div>
+          <div class="hrow"><b>|</b><span>toggle split / inline diff</span></div>
+        </div>
+        <div class="hsec"><h3>branches + merge</h3>
+          <div class="hrow"><b>j / k</b><span>branch or conflict block</span></div>
+          <div class="hrow"><b>enter</b><span>checkout the selected branch</span></div>
+          <div class="hrow"><b>o b t a</b><span>merge: ours · base · theirs · both</span></div>
+        </div>
+      </div>
+      <div class="palette-foot"><span>hover actions live on the selected row; commit lives in the sidebar</span><button class="pclose" data-act="overlay-close">close</button></div>
+    </div>`;
+    const btn = $('[data-act="overlay-close"]', ov);
+    if (btn) btn.focus({ preventScroll: true });
+  }
+
+  /* ---------- main render ---------- */
+
+  function render() {
+    renderActivity();
+    renderSidebar();
+    renderEditor();
+    renderStatusBar();
+    renderOverlay();
+  }
+
+  /* ---------- actions ---------- */
+
+  function setPlace(key) {
+    if (state.place === key) return;
+    state.place = key;
+    state.overlay = null;
+    state.focusCommit = false;
+    render();
+  }
+
+  function selectFile(id) {
+    if (!fileById(id)) return;
+    state.fileId = id;
+    ensureTab(id);
+    render();
+  }
+
+  function toggleStage(id) {
+    const f = fileById(id);
+    if (!f) return;
+    if (f.section === 'staged') {
+      f.section = 'changes';
+      f.status = f.origin === 'added' ? 'U' : 'M';
+      toast(`Unstaged Changes: ${f.path}`);
+    } else {
+      f.section = 'staged';
+      if (f.status === 'U' || f.origin === 'added') f.status = 'A';
+      toast(`Staged Changes: ${f.path}`);
+    }
+    render();
+  }
+
+  function discardFile(id) {
+    const f = fileById(id);
+    if (!f) return;
+    const path = f.path;
+    files = files.filter(x => x.id !== id);
+    state.openTabs = state.openTabs.filter(x => x !== id);
+    if (state.fileId === id) {
+      const next = visibleFileList()[0] || files[0] || null;
+      state.fileId = next ? next.id : null;
+      if (next) ensureTab(next.id);
+    }
+    toast(`Discarded Changes: ${path}`);
+    render();
+  }
+
+  function closeTab(id) {
+    const i = state.openTabs.indexOf(id);
+    if (i < 0) return;
+    state.openTabs.splice(i, 1);
+    if (state.fileId === id) {
+      const nextId = state.openTabs[Math.min(i, state.openTabs.length - 1)] || null;
+      state.fileId = nextId;
+    }
+    render();
+  }
+
+  function commit() {
+    const msg = state.commitMsg.trim();
+    if (!msg) {
+      state.focusCommit = true;
+      if (state.place !== 'changes') state.place = 'changes';
+      render();
+      toast('Write a commit message first');
+      return;
+    }
+    const staged = files.filter(f => f.section === 'staged');
+    if (!staged.length) {
+      toast('Stage changes to commit');
+      return;
+    }
+    const count = staged.length;
+    files = files.filter(f => f.section !== 'staged');
+    state.openTabs = state.openTabs.filter(id => fileById(id));
+    if (!fileById(state.fileId)) {
+      const next = files[0] || null;
+      state.fileId = next ? next.id : null;
+      if (next) ensureTab(next.id);
+    }
+    state.commitMsg = '';
+    state.focusCommit = false;
+    toast(`Committed ${count} file${count === 1 ? '' : 's'} to main · ${msg.slice(0, 28)}${msg.length > 28 ? '…' : ''}`);
+    render();
+  }
+
+  function toggleMode() {
+    if (!['changes', 'history', 'stash'].includes(state.place)) return;
+    let f = null;
+    if (state.place === 'changes') f = currentFile();
+    else if (state.place === 'history') f = sfileById(commits[state.commitIdx].files[state.commitFileIdx]);
+    else f = sfileById(stashes[state.stashIdx].files[state.stashFileIdx]);
+    if (!f || isNew(f)) { toast('A new file has no old side to split'); return; }
+    const cur = effMode(f);
+    state.diffMode = cur === 'split' ? 'inline' : 'split';
+    render();
+  }
+
+  function moveSelection(delta) {
+    if (state.place === 'changes') {
+      if (!files.length) return;
+      const list = visibleFileList();
+      const all = orderedFiles();
+      let cur = fileById(state.fileId) || all[0];
+      let i = list.indexOf(cur);
+      if (i < 0) {
+        const next = list[0] || all[0];
+        selectFile(next.id);
+        return;
+      }
+      i = Math.max(0, Math.min(list.length - 1, i + delta));
+      if (list[i].id !== cur.id) selectFile(list[i].id);
+    } else if (state.place === 'history') {
+      state.commitIdx = Math.max(0, Math.min(commits.length - 1, state.commitIdx + delta));
+      state.commitFileIdx = 0;
+      render();
+    } else if (state.place === 'branches') {
+      const i = branches.findIndex(b => b.id === state.branchId);
+      const ni = Math.max(0, Math.min(branches.length - 1, i + delta));
+      if (ni !== i) { state.branchId = branches[ni].id; render(); }
+    } else if (state.place === 'stash') {
+      const ni = Math.max(0, Math.min(stashes.length - 1, state.stashIdx + delta));
+      if (ni !== state.stashIdx) { state.stashIdx = ni; state.stashFileIdx = 0; render(); }
+    } else {
+      state.mergeBlock = Math.max(0, Math.min(merge.blocks.length - 1, state.mergeBlock + delta));
+      render();
+    }
+  }
+
+  function cycleEntryFile(delta) {
+    if (state.place === 'history') {
+      const c = commits[state.commitIdx];
+      state.commitFileIdx = (state.commitFileIdx + delta + c.files.length) % c.files.length;
+      render();
+    } else if (state.place === 'stash') {
+      const s = stashes[state.stashIdx];
+      state.stashFileIdx = (state.stashFileIdx + delta + s.files.length) % s.files.length;
+      render();
+    }
+  }
+
+  function mergeChoose(key) {
+    if (state.place !== 'merge') return;
+    state.mergeChoice[state.mergeBlock] = key;
+    const labels = { o: 'ours', b: 'base', t: 'theirs', a: 'both' };
+    const left = state.mergeChoice.filter(x => !x).length;
+    toast(`block ${state.mergeBlock + 1} resolved as ${labels[key]}${left ? ` · ${left} unresolved` : ' · all resolved'}`);
+    render();
+  }
+
+  function focusCommit() {
+    if (state.place !== 'changes') state.place = 'changes';
+    const ta = $('#commitMsg');
+    if (!ta) {
+      state.focusCommit = true;
+      render();
+      return;
+    }
+    state.focusCommit = true;
+    ta.focus({ preventScroll: true });
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    state.focusCommit = false;
+  }
+
+  function closeOverlay() {
+    state.overlay = null;
+    render();
+    $('#app').focus({ preventScroll: true });
+  }
+
+  /* ---------- events ---------- */
+
+  $('#app').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    if (e.detail > 0 && btn.tagName === 'BUTTON') btn.blur();
+    const act = btn.dataset.act;
+    if (act === 'place') { setPlace(btn.dataset.place); return; }
+    if (act === 'gear') { toast('Settings live on F1 in the full app'); return; }
+    if (act === 'section') {
+      const key = btn.dataset.sec;
+      state.collapsed[key] = !state.collapsed[key];
+      render();
+      return;
+    }
+    if (act === 'file') { selectFile(btn.dataset.id); return; }
+    if (act === 'stage') { e.stopPropagation(); toggleStage(btn.dataset.id); return; }
+    if (act === 'discard') { e.stopPropagation(); discardFile(btn.dataset.id); return; }
+    if (act === 'commit') { commit(); return; }
+    if (act === 'sync') {
+      toast(state.place === 'changes' ? 'Synced with origin/main · ↑2 ↓0' : 'Refreshed');
+      return;
+    }
+    if (act === 'more') { toast('Commit · Stage All · Discard All · Graph · Timeline'); return; }
+    if (act === 'tab') { selectFile(btn.dataset.id); return; }
+    if (act === 'tab-close') { e.stopPropagation(); closeTab(btn.dataset.id); return; }
+    if (act === 'stash-tab') { state.stashFileIdx = Number(btn.dataset.id); render(); return; }
+    if (act === 'mode-toggle') { toggleMode(); return; }
+    if (act === 'commit-pick') { state.commitIdx = Number(btn.dataset.i); state.commitFileIdx = 0; render(); return; }
+    if (act === 'commit-file') { state.commitFileIdx = Number(btn.dataset.i); render(); return; }
+    if (act === 'branch-pick') { state.branchId = btn.dataset.id; render(); return; }
+    if (act === 'stash-pick') { state.stashIdx = Number(btn.dataset.i); state.stashFileIdx = 0; render(); return; }
+    if (act === 'merge-pick') { state.mergeBlock = Number(btn.dataset.i); render(); return; }
+    if (act === 'merge-choice') { mergeChoose(btn.dataset.choice); return; }
+    if (act === 'overlay-close') { closeOverlay(); return; }
+    if (act === 'noop') return;
+  });
+
+  document.addEventListener('input', (e) => {
+    if (e.target && e.target.id === 'commitMsg') state.commitMsg = e.target.value;
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const tag = t && t.tagName;
+    const k = e.key;
+
+    if (state.overlay) {
+      if (k === 'Escape' || k === '?') { e.preventDefault(); closeOverlay(); }
+      return;
+    }
+
+    if (tag === 'INPUT' || tag === 'TEXTAREA') {
+      if (t.id === 'commitMsg' && k === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        e.preventDefault();
+        state.commitMsg = t.value;
+        commit();
+      } else if (t.id === 'commitMsg' && k === 'Escape') {
+        e.preventDefault();
+        t.blur();
+        $('#app').focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (tag === 'BUTTON' && (k === ' ' || k === 'Enter')) return;
+    if (tag === 'A' && k === 'Enter') return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    if (k === '1' || k === '2' || k === '3' || k === '4' || k === '5') {
+      e.preventDefault();
+      setPlace(PLACES[Number(k) - 1].key);
+      return;
+    }
+    if (k === '?') { e.preventDefault(); state.overlay = 'help'; render(); return; }
+    if (k === 'Escape') { e.preventDefault(); return; }
+    if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); moveSelection(1); return; }
+    if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); moveSelection(-1); return; }
+    if (k === 'h' || k === 'ArrowLeft') { e.preventDefault(); cycleEntryFile(-1); return; }
+    if (k === 'l' || k === 'ArrowRight') { e.preventDefault(); cycleEntryFile(1); return; }
+    if (k === '|') { e.preventDefault(); toggleMode(); return; }
+    if (k === 'c') { e.preventDefault(); focusCommit(); return; }
+    if (k === ' ') {
+      e.preventDefault();
+      if (state.place === 'changes' && state.fileId) toggleStage(state.fileId);
+      return;
+    }
+    if (state.place === 'merge') {
+      if (k === 'o' || k === 'b' || k === 't' || k === 'a') { e.preventDefault(); mergeChoose(k); return; }
+    }
+    if (k === 'Enter' && state.place === 'branches') {
+      e.preventDefault();
+      const b = branches.find(x => x.id === state.branchId) || branches[0];
+      toast(`checkout ${b.name} · working tree clean enough`);
+      return;
+    }
+  });
+
+  narrowMQ.addEventListener('change', () => {
+    if (!state.overlay && ['changes', 'history', 'stash'].includes(state.place)) render();
+  });
+
+  render();
+  $('#app').focus({ preventScroll: true });
+})();
+</script>
+</body>
+</html>

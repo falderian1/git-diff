@@ -64,6 +64,7 @@ impl LogFilter {
         self.author.as_deref().is_none_or(str::is_empty)
             && self.grep.as_deref().is_none_or(str::is_empty)
             && self.path.as_deref().is_none_or(str::is_empty)
+            && self.pickaxe.as_deref().is_none_or(str::is_empty)
     }
 }
 
@@ -120,6 +121,8 @@ impl Commit {
 pub struct FileStat {
     /// Repository-relative path to show; for a rename this is the new path.
     pub path: String,
+    /// Raw bytes of the path from git, for non-UTF-8 names.
+    pub raw_path: Vec<u8>,
     /// Added lines; 0 for a binary file.
     pub insertions: u64,
     /// Removed lines; 0 for a binary file.
@@ -128,6 +131,8 @@ pub struct FileStat {
     pub binary: bool,
     /// The previous path of a rename, otherwise `None`.
     pub old_path: Option<String>,
+    /// Raw bytes of the previous path of a rename.
+    pub old_raw_path: Option<Vec<u8>>,
 }
 
 /// A commit plus its per-file `--numstat` data, for the inspector pane.
@@ -256,15 +261,17 @@ impl Repo {
     /// wasteful to read but trivial to parse — no state has to survive from one
     /// hunk to the next, so a line can never be attributed to the wrong commit.
     pub fn blame(&self, path: &str) -> Result<Vec<BlameLine>, RepoError> {
-        let args = [
-            "-c",
-            "core.quotePath=false",
-            "blame",
-            "--line-porcelain",
-            "--end-of-options",
-            "--",
+        let args = self.args_with_path(
+            &[
+                "-c",
+                "core.quotePath=false",
+                "blame",
+                "--line-porcelain",
+                "--end-of-options",
+                "--",
+            ],
             path,
-        ];
+        );
         let output = self.git().run_ok(&args)?;
         Ok(parse_blame(&String::from_utf8_lossy(&output.stdout)))
     }
@@ -285,7 +292,20 @@ impl Repo {
             oid,
         ];
         let output = self.git().run_ok(&args)?;
-        parse_detail(&output.stdout).map_err(|err| failure(err, &args))
+        let detail = parse_detail(&output.stdout).map_err(|err| failure(err, &args))?;
+        if let Ok(mut map) = self.raw_paths.lock() {
+            for file in &detail.files {
+                if file.raw_path != file.path.as_bytes() {
+                    map.insert(file.path.clone(), file.raw_path.clone());
+                }
+                if let (Some(old), Some(raw)) = (&file.old_path, &file.old_raw_path)
+                    && raw != old.as_bytes()
+                {
+                    map.insert(old.clone(), raw.clone());
+                }
+            }
+        }
+        Ok(detail)
     }
 }
 
@@ -325,7 +345,7 @@ fn parse_blame(text: &str) -> Vec<BlameLine> {
         } else {
             let mut fields = raw.split_whitespace();
             if let Some(first) = fields.next()
-                && first.len() == 40
+                && (first.len() == 40 || first.len() == 64)
                 && first.chars().all(|c| c.is_ascii_hexdigit())
                 && fields.next().is_some()
             {
@@ -420,12 +440,13 @@ fn parse_detail(raw: &[u8]) -> Result<Detail, ParseError> {
         .ok_or(ParseError::BadRecord("record separator"))?;
     let rest = &raw[start + 1..];
 
-    // `-z` NUL-terminates the pretty header; a lone newline is what separates
-    // it from the stat block, and it is absent when no file changed. Both `\0`
-    // and `\n` are therefore accepted as the end of the header.
+    // With `-z`, the pretty header is NUL-terminated; prefer that so a body
+    // containing newlines stays whole. Fall back to a newline only for output
+    // that has no NUL at all.
     let end = rest
         .iter()
-        .position(|byte| matches!(*byte, 0 | b'\n'))
+        .position(|byte| *byte == 0)
+        .or_else(|| rest.iter().position(|byte| *byte == b'\n'))
         .unwrap_or(rest.len());
     let commit = parse_commit(&rest[..end])?;
 
@@ -459,7 +480,7 @@ fn parse_detail(raw: &[u8]) -> Result<Detail, ParseError> {
 
         // Under `-z` a rename reports an empty path and puts the old and the
         // new path in the following two NUL-terminated chunks.
-        let (path, old_path) = if path.is_empty() {
+        let (path, raw_path, old_path, old_raw_path) = if path.is_empty() {
             let old = entries
                 .get(index)
                 .ok_or(ParseError::BadRecord("rename path"))?;
@@ -467,19 +488,26 @@ fn parse_detail(raw: &[u8]) -> Result<Detail, ParseError> {
                 .get(index + 1)
                 .ok_or(ParseError::BadRecord("rename path"))?;
             index += 2;
-            (lossy(new), Some(lossy(old)))
+            (
+                lossy(new),
+                new.to_vec(),
+                Some(lossy(old)),
+                Some(old.to_vec()),
+            )
         } else {
-            (lossy(path), None)
+            (lossy(path), path.to_vec(), None, None)
         };
 
         insertions += added;
         deletions += removed;
         files.push(FileStat {
             path,
+            raw_path,
             insertions: added,
             deletions: removed,
             binary,
             old_path,
+            old_raw_path,
         });
     }
 

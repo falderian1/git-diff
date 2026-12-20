@@ -7,9 +7,10 @@
 use std::collections::BTreeSet;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use serde::{Deserialize, Serialize};
 
 use crate::branches::{Branches, Section};
-use crate::cli::{Cli, Layout, WorktreeStructure};
+use crate::cli::{Cli, Layout};
 use crate::config::{self, Config, Setting};
 use crate::diff::patch::HunkSelection;
 use crate::diff::unified::{Change, FilePatch, LineKind};
@@ -28,9 +29,45 @@ use crate::history::{FilterKind, History};
 use crate::merge::{self, Block, Choice, Conflict};
 use crate::stash::Stash;
 use crate::syntax::{self, PatchStyles};
+use crate::term::input::key_from_token;
 use crate::term::theme::{self, Theme};
 use crate::tree;
 use crate::ui::commit::Composer;
+use crate::ui::palette;
+
+/// The command-line overrides that can change a setting. Kept as a copy so a
+/// cycling key can rebuild the effective config without borrowing the `Cli`.
+#[derive(Debug, Clone, Copy)]
+struct CliOverrides {
+    layout: Option<Layout>,
+    color: Option<crate::cli::ColorMode>,
+    no_syntax: bool,
+}
+
+impl CliOverrides {
+    fn from_cli(cli: &Cli) -> Self {
+        Self {
+            layout: cli.layout,
+            color: cli.color,
+            no_syntax: cli.no_syntax,
+        }
+    }
+
+    /// The same overlay as `Config::merge`, applied to a config that has been
+    /// changed through the settings screen.
+    fn apply(self, mut config: Config) -> Config {
+        if let Some(layout) = self.layout {
+            config.layout = layout;
+        }
+        if let Some(color) = self.color {
+            config.color = color;
+        }
+        if self.no_syntax {
+            config.syntax = false;
+        }
+        config
+    }
+}
 
 /// Context lines around a hunk. The diff pane shows the whole file, like the VS
 /// Code diff editor does, so it asks git for a context large enough to include
@@ -56,19 +93,6 @@ pub enum Focus {
     Diff,
     /// The commit inspector: its own pane, with its own keys, in the history place.
     Inspector,
-}
-
-/// Which of the file panes owns the keys while `focus` is `Worktree`. This
-/// stays separate from `Focus` so the footer keeps the same keys for every
-/// structure: a bucket rail or a band is still, to the key map, the worktree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorktreePane {
-    /// The ordinary file column (classic, and the file column of the rail).
-    Files,
-    /// The bucket rail of `section-rail`.
-    Bucket,
-    /// The chip band of `horizontal-band`.
-    Band,
 }
 
 /// Scroll window of one file pane, written by the renderer and read by the key
@@ -104,10 +128,17 @@ pub enum Pending {
     Discard {
         tracked: Vec<String>,
         untracked: Vec<String>,
+        /// Rows from the Staged section: discard resets both index and
+        /// worktree for these, unlike a worktree-only discard above.
+        staged: Vec<String>,
     },
     /// Discard one hunk or line range: the patch is applied in reverse to the
     /// working tree, so it is built here and only *applied* on confirmation.
+    /// The path is kept so an undo copy can be taken from the file itself —
+    /// re-applying the reverse patch forward is not reliable when the patch
+    /// left unselected changes in place.
     DiscardPatch {
+        path: String,
         patch: String,
     },
     /// `git reset --soft HEAD~1` — keeps the changes staged.
@@ -153,9 +184,17 @@ pub enum Pending {
 impl Pending {
     pub fn describe(&self) -> String {
         match self {
-            Self::Discard { tracked, untracked } => {
-                let count = tracked.len() + untracked.len();
-                format!("discard {count} file{}", plural(count))
+            Self::Discard {
+                tracked,
+                untracked,
+                staged,
+            } => {
+                let count = tracked.len() + untracked.len() + staged.len();
+                if count == 0 {
+                    "discard changes".to_owned()
+                } else {
+                    format!("discard {count} file{}", plural(count))
+                }
             }
             Self::DiscardPatch { .. } => "discard this change".to_owned(),
             Self::DeleteFiles { tracked, untracked } => {
@@ -190,7 +229,7 @@ impl Pending {
                 format!("remove the remote {name} (its tracking branches go too)")
             }
             Self::DropStash(reference) => {
-                format!("drop {reference} — the changes in it are not recoverable")
+                format!("drop {reference} — u puts it back with its message")
             }
             Self::Merge(rev) => format!("merge {rev} into the current branch"),
             Self::Rebase(rev) => format!("rebase the current branch onto {rev}"),
@@ -233,6 +272,9 @@ pub enum PromptKind {
     Filter(FilterKind),
     Branch {
         at: String,
+        /// `Some(remote_ref)` when the branch is created from a remote row and
+        /// should track it (and check it out).
+        track: Option<String>,
     },
     Tag {
         at: String,
@@ -312,10 +354,20 @@ pub enum Overlay {
     Blame {
         offset: usize,
     },
+    /// The command palette: what to search for and which row is highlighted.
+    Palette {
+        query: String,
+        selected: usize,
+    },
+    /// The Commit split-button's dropdown: Commit / Amend / Commit and Push.
+    CommitMenu {
+        selected: usize,
+    },
 }
 
 /// Which place the app is showing: the two keys out of five that exist so far.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Place {
     Changes,
     History,
@@ -340,7 +392,7 @@ impl Place {
 ///
 /// The order encodes a workflow: what is ready to commit, what still needs
 /// staging, what needs resolving, what git does not track yet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Group {
     Staged,
     Changes,
@@ -394,12 +446,60 @@ pub enum Row {
     Entry { index: usize, depth: usize },
 }
 
+/// Identity of one conflict block, captured before a resolver is reopened.
+///
+/// A decision is only replayed when the block at the same index is still the
+/// same conflict: same three sides, same base presence, same marker labels.
+/// Otherwise the file changed under us and applying the choice by index would
+/// resolve the wrong block.
+#[derive(Clone)]
+struct BlockIdentity {
+    ours: Vec<String>,
+    base: Vec<String>,
+    theirs: Vec<String>,
+    has_base: bool,
+    ours_label: String,
+    base_label: String,
+    theirs_label: String,
+}
+
+impl BlockIdentity {
+    fn capture(resolver: &Resolver, index: usize) -> Option<Self> {
+        let Block::Conflict(conflict) = resolver.file.blocks.get(index)? else {
+            return None;
+        };
+        Some(Self {
+            ours: conflict.ours.clone(),
+            base: conflict.base.clone(),
+            theirs: conflict.theirs.clone(),
+            has_base: conflict.has_base,
+            ours_label: resolver.file.ours_label.clone(),
+            base_label: resolver.file.base_label.clone(),
+            theirs_label: resolver.file.theirs_label.clone(),
+        })
+    }
+
+    fn matches(&self, resolver: &Resolver, index: usize) -> bool {
+        let Some(Block::Conflict(conflict)) = resolver.file.blocks.get(index) else {
+            return false;
+        };
+        conflict.ours == self.ours
+            && conflict.base == self.base
+            && conflict.theirs == self.theirs
+            && conflict.has_base == self.has_base
+            && resolver.file.ours_label == self.ours_label
+            && resolver.file.base_label == self.base_label
+            && resolver.file.theirs_label == self.theirs_label
+    }
+}
+
 /// One conflicted file being resolved.
 ///
 /// The text comes from two places on purpose: the *worktree* file is what the
 /// user's choices are written back to, and the *index* stages are the three
 /// sides git kept, which are what the panes have to show — the worktree copy
 /// is already a mash of all three with markers thrown in.
+#[derive(Debug, Clone)]
 pub struct Resolver {
     pub path: String,
     /// The conflict blocks of the worktree file, in file order.
@@ -409,13 +509,52 @@ pub struct Resolver {
     /// Cleared on any choice: a file with decisions that are not on disk yet.
     pub saved: bool,
     pub error: Option<String>,
+    /// True for a modify/delete conflict synthesised from the index stages:
+    /// resolving to an empty result deletes the file instead of writing a
+    /// zero-byte one.
+    pub delete_conflict: bool,
 }
 
 impl Resolver {
     pub fn load(repo: &Repo, path: &str) -> Result<Self, RepoError> {
-        let full = repo.workdir().join(path);
-        let text = std::fs::read_to_string(&full).unwrap_or_default();
+        let full = repo.path(path);
+        let bytes = match std::fs::read(&full) {
+            Ok(bytes) => bytes,
+            // A modify/delete conflict where this side deleted the file has no
+            // worktree copy; the index stages still describe the whole conflict.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(source) => {
+                return Err(RepoError::Git(crate::git::exec::GitError::Spawn {
+                    argv: vec!["read".into(), path.into()],
+                    source,
+                }));
+            }
+        };
+        let text = String::from_utf8(bytes).map_err(|err| {
+            RepoError::Git(crate::git::exec::GitError::Spawn {
+                argv: vec!["read".into(), path.into()],
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{path} is not valid UTF-8: {err}"),
+                ),
+            })
+        })?;
         let mut file = merge::parse(&text);
+        let mut delete_conflict = false;
+        // git leaves no markers in a modify/delete conflict. Rebuild a block
+        // from the index stages so o (ours) / t (theirs) can choose the
+        // surviving side, including the deletion.
+        if file.conflicts() == 0 {
+            let ours = repo.stage_content(path, 2)?;
+            let theirs = repo.stage_content(path, 3)?;
+            if ours.is_none() != theirs.is_none() {
+                let base = repo.stage_content(path, 1)?;
+                let synthetic =
+                    stage_conflict_text(ours.as_deref(), base.as_deref(), theirs.as_deref());
+                file = merge::parse(&synthetic);
+                delete_conflict = true;
+            }
+        }
         // git's default marker style has no base section, so the middle column
         // would be empty for the most ordinary merge there is. The stages in the
         // index still know the ancestor, so ask git to re-merge them in diff3
@@ -444,6 +583,7 @@ impl Resolver {
             selected: 0,
             saved: true,
             error: None,
+            delete_conflict,
         })
     }
 
@@ -453,6 +593,26 @@ impl Resolver {
 
     pub fn unresolved(&self) -> usize {
         self.file.unresolved()
+    }
+
+    /// Decided blocks with the identity they were decided against, so a
+    /// reopened resolver can replay them only where the block still matches.
+    fn decisions(&self) -> Vec<(usize, Choice, BlockIdentity)> {
+        self.file
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(index, block)| {
+                let Block::Conflict(conflict) = block else {
+                    return None;
+                };
+                if conflict.choice == Choice::Unresolved {
+                    return None;
+                }
+                BlockIdentity::capture(self, index)
+                    .map(|identity| (index, conflict.choice, identity))
+            })
+            .collect()
     }
 
     pub fn selected_conflict(&self) -> Option<&Conflict> {
@@ -533,11 +693,39 @@ impl Resolver {
     /// Write the choices to the worktree file. Staging is a separate job, so a
     /// user who wants to keep editing can save without touching the index.
     pub fn save(&mut self, repo: &Repo) -> Result<(), RepoError> {
-        repo.write_worktree(&self.path, &self.file.render())?;
+        if self.delete_conflict && self.file.render().trim().is_empty() {
+            repo.remove_worktree(&self.path)?;
+        } else {
+            repo.write_worktree(&self.path, &self.file.render())?;
+        }
         self.saved = true;
         self.error = None;
         Ok(())
     }
+}
+
+/// Render a conflict block from the three index stages when git left no
+/// markers in the worktree (modify/delete). An absent stage is an empty side.
+fn stage_conflict_text(ours: Option<&str>, base: Option<&str>, theirs: Option<&str>) -> String {
+    fn push_content(out: &mut String, content: Option<&str>) {
+        if let Some(content) = content
+            && !content.is_empty()
+        {
+            out.push_str(content);
+            if !content.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+    let mut out = String::new();
+    out.push_str("<<<<<<< ours\n");
+    push_content(&mut out, ours);
+    out.push_str("||||||| base\n");
+    push_content(&mut out, base);
+    out.push_str("=======\n");
+    push_content(&mut out, theirs);
+    out.push_str(">>>>>>> theirs\n");
+    out
 }
 
 /// Does any conflict lack the `|||||||` section that a base column needs?
@@ -546,6 +734,17 @@ fn needs_base(file: &merge::File) -> bool {
         merge::Block::Conflict(conflict) => !conflict.has_base,
         merge::Block::Common(_) => false,
     })
+}
+
+/// One editor tab: a file whose diff was previewed (following the list
+/// cursor) or pinned (opened with Enter). At most one tab is a preview;
+/// moving the cursor replaces it in place, the way VS Code's preview tab
+/// behaves, so walking the list never accumulates tabs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EditorTab {
+    pub path: String,
+    pub staged: bool,
+    pub preview: bool,
 }
 
 /// One file's diff, plus everything needed to draw and navigate it.
@@ -558,6 +757,9 @@ pub struct DiffState {
     pub patch: FilePatch,
     pub model: Model,
     pub styles: PatchStyles,
+    /// Full pre/post image used to seed the parser. Kept so a settings change
+    /// can rebuild the styles without another git call.
+    pub syntax_source: syntax::SyntaxSource,
     /// Cursor row inside `model`.
     pub row: usize,
     /// First visible row. Shared by split and aligned because they are one
@@ -588,7 +790,7 @@ impl DiffState {
     /// `syntax colours` setting needs when it is flipped.
     pub fn refresh_styles(&mut self, enabled: bool) {
         self.styles = if enabled {
-            PatchStyles::new(&self.patch, true)
+            PatchStyles::with_source(&self.patch, &self.syntax_source, true)
         } else {
             PatchStyles::default()
         };
@@ -607,8 +809,19 @@ impl DiffState {
     }
 
     pub fn new(path: String, staged: bool, patch: FilePatch, layout: DiffLayout) -> Self {
+        let source = syntax::SyntaxSource::from_patch(&patch);
+        Self::with_source(path, staged, patch, source, layout)
+    }
+
+    pub fn with_source(
+        path: String,
+        staged: bool,
+        patch: FilePatch,
+        syntax_source: syntax::SyntaxSource,
+        layout: DiffLayout,
+    ) -> Self {
         let model = view::build(&patch, layout);
-        let styles = PatchStyles::new(&patch, true);
+        let styles = PatchStyles::with_source(&patch, &syntax_source, true);
         let added = patch
             .hunks
             .iter()
@@ -629,6 +842,7 @@ impl DiffState {
             patch,
             model,
             styles,
+            syntax_source,
             row,
             offset: 0,
             pan: 0,
@@ -751,6 +965,112 @@ impl DiffState {
             self.row = row.min(self.model.len() - 1);
         }
     }
+
+    /// Where the cursor sits: its 1-based line in the file, how many lines the
+    /// side has, and the nearest declaration above it. The header pins this
+    /// so a long whole-file diff keeps its bearings.
+    pub fn cursor_context(&self) -> Option<(u32, u32, Option<String>)> {
+        let row = self.model.rows.get(self.row)?;
+        let (old_side, line_no) = match row {
+            DiffRow::Line {
+                right: Some(side), ..
+            } => (false, side.no?),
+            DiffRow::Line {
+                left: Some(side), ..
+            } => (true, side.no?),
+            _ => return None,
+        };
+        let mut total = 0u32;
+        let mut symbol: Option<String> = None;
+        for hunk in &self.patch.hunks {
+            for line in &hunk.lines {
+                let number = match (old_side, line.kind) {
+                    (false, LineKind::Context | LineKind::Add) => line.new_no,
+                    (true, LineKind::Context | LineKind::Del) => line.old_no,
+                    _ => None,
+                };
+                let Some(number) = number else {
+                    continue;
+                };
+                total = total.max(number);
+                if number <= line_no && is_declaration(&line.text) {
+                    let collapsed = line.text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let trimmed = collapsed.trim_end_matches('{').trim_end();
+                    if !trimmed.is_empty() {
+                        symbol = Some(trimmed.to_owned());
+                    }
+                }
+            }
+        }
+        if total == 0 {
+            return None;
+        }
+        Some((line_no, total, symbol))
+    }
+}
+
+/// Cheap language-agnostic guess at whether a source line opens a declaration.
+/// Used only for the diff header's context label, so it favours obvious
+/// shapes over completeness.
+fn is_declaration(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed.starts_with("//")
+        || trimmed.starts_with("/*")
+        || trimmed.starts_with('*')
+        || trimmed.starts_with('#')
+    {
+        return false;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.iter().any(|word| {
+        matches!(
+            *word,
+            "fn" | "def"
+                | "func"
+                | "function"
+                | "class"
+                | "struct"
+                | "enum"
+                | "impl"
+                | "trait"
+                | "interface"
+                | "namespace"
+                | "module"
+        ) || word.starts_with("impl<")
+    }) {
+        return true;
+    }
+    let Some(first) = words.first() else {
+        return false;
+    };
+    let first = first.trim_start_matches(|c: char| !c.is_alphanumeric() && c != '_');
+    if trimmed.contains("=>")
+        && matches!(
+            first,
+            "const" | "let" | "var" | "export" | "public" | "private" | "protected"
+        )
+    {
+        return true;
+    }
+    const CONTROL: &[&str] = &[
+        "if", "for", "while", "switch", "catch", "match", "return", "else", "do", "try", "loop",
+        "select", "with", "when", "unless", "until", "let", "const", "var", "new", "await",
+        "throw", "assert", "pub", "async", "unsafe", "defer", "go",
+    ];
+    if CONTROL.contains(&first) {
+        return false;
+    }
+    // C-family function and shell function definitions: a signature that opens
+    // a block. Arrow callbacks and calls do not end in `{`.
+    trimmed.ends_with('{')
+        && trimmed.contains('(')
+        && !trimmed.contains("=>")
+        && !trimmed.contains('=')
+        && !first.contains('.')
+        && !trimmed.starts_with('.')
 }
 
 pub struct App {
@@ -768,24 +1088,35 @@ pub struct App {
     pub blame_path: String,
     /// File panes drawn in the last frame, each with its own click map.
     pub hit_lists: Vec<HitArea>,
-    /// Where the bucket rail was drawn, and which section each line selects.
-    pub hit_buckets: Vec<(ratatui::layout::Rect, Group)>,
+    /// Editor tabs opened in the Changes place, in tab-bar order.
+    pub open_tabs: Vec<EditorTab>,
+    /// Tab segments drawn in the last frame: `(area, tab index)`.
+    pub hit_tabs: Vec<(ratatui::layout::Rect, usize)>,
+    /// Close glyphs drawn in the last frame: `(area, tab index)`.
+    pub hit_tab_close: Vec<(ratatui::layout::Rect, usize)>,
+    /// Section-header action glyphs in the sidebar (`+`/`−` at the edge):
+    /// `(area, group)`, for click-to-stage/unstage the section.
+    pub hit_section_actions: Vec<(ratatui::layout::Rect, Group)>,
+    /// The selected row's `+` (stage) and `×` (discard) glyphs, last frame.
+    pub hit_row_stage: Option<ratatui::layout::Rect>,
+    pub hit_row_discard: Option<ratatui::layout::Rect>,
+    /// The Commit split-button's chevron segment, last frame.
+    pub hit_commit_menu: Option<ratatui::layout::Rect>,
+    /// Menu item rows while the Commit menu is open: `(area, item index)`.
+    pub hit_commit_items: Vec<(ratatui::layout::Rect, usize)>,
+    /// Set by "Commit and Push": the next successful commit pushes.
+    pub push_after_commit: bool,
     /// Where the patch pane was drawn, for click-to-focus.
     pub hit_diff: Option<ratatui::layout::Rect>,
+    /// Where each place glyph was drawn on the activity bar.
+    pub hit_places: Vec<(ratatui::layout::Rect, Place)>,
+    /// The settings gear at the bottom of the activity bar, last frame.
+    pub hit_settings: Option<ratatui::layout::Rect>,
+    /// The refresh glyph in the sidebar head, for click-to-refresh.
+    pub hit_refresh: Option<ratatui::layout::Rect>,
+    /// Rows of the non-worktree lists, for click-to-select: `(area, place, row)`.
+    pub hit_rows: Vec<(ratatui::layout::Rect, Place, usize)>,
     pub layout: Layout,
-    /// How the file lists sit around the patch.
-    pub structure: WorktreeStructure,
-    /// Which file pane owns the keys (a sub-focus of `Focus::Worktree`).
-    pub worktree_pane: WorktreePane,
-    /// Selected bucket in `section-rail`.
-    pub bucket_cursor: usize,
-    /// First chip column shown in `horizontal-band`'s band.
-    pub band_offset: usize,
-    /// Per-pane scroll windows for the structures that draw more than one list.
-    pub section_scroll: PaneScroll,
-    pub bucket_scroll: PaneScroll,
-    pub stacked_changes_scroll: PaneScroll,
-    pub stacked_staged_scroll: PaneScroll,
     /// Directories the user closed in the tree layout, keyed by
     /// `"{group}\u{1f}{path}"` so the same directory can be open in one section
     /// and closed in another.
@@ -816,6 +1147,10 @@ pub struct App {
     pub stash: Stash,
     /// The file being resolved, when the merge place has one open.
     pub resolver: Option<Resolver>,
+    /// Set when `m` queues the stage of a resolved file. The resolver must stay
+    /// open until that write lands, or the last conflict is announced as done
+    /// while `git add` is still in the queue.
+    pending_resolver_stage: Option<usize>,
     /// Visible rows of the branches and stash lists, written by the renderer.
     pub branches_height: usize,
     pub stash_height: usize,
@@ -825,6 +1160,9 @@ pub struct App {
     /// The request that failed on authentication, kept so `p` can rerun it on
     /// the real terminal and let git prompt.
     pub auth: Option<SyncRequest>,
+    /// `p` was pressed on an auth failure; the event loop picks this up once,
+    /// instead of running the failed request by itself.
+    passthrough_requested: bool,
     /// The chosen pane takes the whole body, the way a zoomed tmux pane does.
     /// Only `z` changes it: the layout never moves on its own.
     pub zoomed: bool,
@@ -853,6 +1191,10 @@ pub struct App {
     /// sidebar shows next to a file. Refreshed with the status, never per frame.
     pub index_stats: std::collections::HashMap<String, Stat>,
     pub worktree_stats: std::collections::HashMap<String, Stat>,
+    /// Untracked file counts keyed by path, reused while mtime and size are
+    /// unchanged so a watcher refresh does not re-read every scratch file.
+    untracked_cache:
+        std::collections::HashMap<String, (Option<std::time::SystemTime>, u64, Option<Stat>)>,
     pub marked: Vec<Mark>,
     /// Row the mark range extends from, set by the first `m`.
     pub mark_anchor: Option<usize>,
@@ -869,6 +1211,9 @@ pub struct App {
     /// frame shows the real result instead of a spinners.
     pub synchronous: bool,
     pub should_quit: bool,
+    /// First ctrl-c during a running write only arms the force path; a second
+    /// one is required before the process may leave the child behind.
+    pub force_quit_armed: bool,
     pub notice: Option<String>,
     /// When the cursor last moved in the file list, while the preview that move
     /// implies has not been read yet. `None` means the pane already matches the
@@ -880,6 +1225,10 @@ pub struct App {
     /// (`--color never`) is not silently written into the file by an unrelated
     /// change made on the settings screen.
     stored: Config,
+    /// The flag overrides, so the effective config can be recomputed after a
+    /// setting is cycled: `stored` merged with these must stay equal to what
+    /// the screen shows. `Cli` itself lacks `Clone` and lives outside this file.
+    flags: CliOverrides,
     /// Where those settings came from, so a save goes back to the same file.
     cli_config: Option<std::path::PathBuf>,
     /// Whether the settings file may be written (`--no-config` says no).
@@ -898,6 +1247,10 @@ pub struct App {
     /// Dropping moves no object, so the commit is still there to be stored
     /// back on the stack — with the message it was dropped with.
     undo_stash: Option<UndoStash>,
+    /// Undo tokens waiting on a delete outcome, keyed by the job label so a
+    /// queued delete never installs its token on the wrong outcome.
+    pending_undo_branch: std::collections::HashMap<String, (String, String)>,
+    pending_undo_stash: std::collections::HashMap<String, UndoStash>,
 }
 
 /// The reverse of one stash drop, held in memory for a single `u`.
@@ -917,6 +1270,12 @@ struct UndoDiscard {
     patch: String,
     /// Whole files that were untracked, with the bytes they had.
     files: Vec<(String, Vec<u8>)>,
+    /// `git diff --cached` for staged rows: re-applied with `--cached` to put
+    /// the index back.
+    staged_patch: String,
+    /// Files that did not exist in the worktree before a staged discard; undo
+    /// removes them again.
+    remove: Vec<String>,
 }
 
 impl App {
@@ -924,45 +1283,47 @@ impl App {
         let snapshot = repo.status()?;
         // `--no-config` means exactly that: not "do not write", but "do not
         // read" — flags and defaults only.
-        let (stored, config_warning) = if cli.no_config {
+        let (stored, config_warning) = if cli.no_config || cli.frame {
             (Config::default(), None)
         } else {
             config::load(cli.config.as_deref())
         };
         let config = stored.merge(cli);
         let depth = theme::detect(config.color);
-        let (watch, watch_failed) = match config.watch.then(|| Watcher::new(repo.workdir())) {
-            Some(Ok(watch)) => (Some(watch), false),
-            Some(Err(_)) => (None, true),
-            None => (None, false),
-        };
+        let (watch, watch_failed) =
+            match (!cli.frame && config.watch).then(|| Watcher::new(repo.workdir())) {
+                Some(Ok(watch)) => (Some(watch), false),
+                Some(Err(_)) => (None, true),
+                None => (None, false),
+            };
         let jobs = Jobs::new(repo.clone());
+        let repo_key = repo.workdir().to_string_lossy().into_owned();
         let mut app = Self {
             repo_name: repo.name(),
             operation: repo.operation(),
             repo,
             snapshot,
             depth,
-            theme: Theme::with_palette(depth, config.palette),
+            theme: Theme::with_theme(depth, config.theme, config.mode),
             hidden: None,
             blame: None,
             blame_path: String::new(),
             hit_lists: Vec::new(),
-            hit_buckets: Vec::new(),
+            open_tabs: Vec::new(),
+            hit_tabs: Vec::new(),
+            hit_tab_close: Vec::new(),
+            hit_section_actions: Vec::new(),
+            hit_row_stage: None,
+            hit_row_discard: None,
+            hit_commit_menu: None,
+            hit_commit_items: Vec::new(),
+            push_after_commit: false,
             hit_diff: None,
+            hit_places: Vec::new(),
+            hit_settings: None,
+            hit_refresh: None,
+            hit_rows: Vec::new(),
             layout: config.layout,
-            structure: config.structure,
-            worktree_pane: match config.structure {
-                WorktreeStructure::SectionRail => WorktreePane::Bucket,
-                WorktreeStructure::HorizontalBand => WorktreePane::Band,
-                _ => WorktreePane::Files,
-            },
-            bucket_cursor: 0,
-            band_offset: 0,
-            section_scroll: PaneScroll::default(),
-            bucket_scroll: PaneScroll::default(),
-            stacked_changes_scroll: PaneScroll::default(),
-            stacked_staged_scroll: PaneScroll::default(),
             counts: Counts::default(),
             rows: Vec::new(),
             selected: 0,
@@ -972,15 +1333,23 @@ impl App {
             list_height: 1,
             focus: Focus::Worktree,
             place: Place::Changes,
-            history: History::new(),
+            history: {
+                let mut history = History::new();
+                history.layout = config.diff_layout;
+                history
+            },
             history_height: 1,
-            screen_height: 24,
+            // A headless replay has no renderer to set the height: pick the
+            // frame size so `--frame` output is stable and tall enough to show
+            // the whole overlay. Interactive frames are overwritten by `draw`.
+            screen_height: if cli.frame { 40 } else { 24 },
             branches: Branches::new(),
             stash: Stash::new(),
             branches_height: 1,
             stash_height: 1,
             sync: None,
             auth: None,
+            passthrough_requested: false,
             pending_editor: None,
             pending_g: false,
             zoomed: false,
@@ -988,12 +1357,14 @@ impl App {
             sync_request: None,
             force_push: None,
             resolver: None,
+            pending_resolver_stage: None,
             no_syntax: !config.syntax,
             diff: None,
             diff_layout: config.diff_layout,
             collapsed: std::collections::BTreeSet::new(),
             index_stats: std::collections::HashMap::new(),
             worktree_stats: std::collections::HashMap::new(),
+            untracked_cache: std::collections::HashMap::new(),
             marked: Vec::new(),
             mark_anchor: None,
             jobs,
@@ -1002,10 +1373,12 @@ impl App {
             retry_composer: None,
             synchronous: cli.frame,
             should_quit: false,
+            force_quit_armed: false,
             notice: None,
             preview_at: None,
             config,
             stored,
+            flags: CliOverrides::from_cli(cli),
             cli_config: cli.config.clone(),
             // A headless replay must not edit the user's settings: `--frame`
             // is for screenshots and bug reports, and those should be read-only.
@@ -1014,17 +1387,114 @@ impl App {
             undo_discard: None,
             undo_branch: None,
             undo_stash: None,
+            pending_undo_branch: std::collections::HashMap::new(),
+            pending_undo_stash: std::collections::HashMap::new(),
         };
+        let first_visit = crate::session::load_for(cli.config.as_deref(), &repo_key)
+            .repo
+            .is_empty();
         app.refresh_stats();
         app.rebuild();
+        // The header tabs carry every place's count from the first frame, so
+        // the other places load their lists now instead of on first visit.
+        // Entering a place still reloads it, so nothing can go stale.
+        app.history.reload(&app.repo);
+        app.branches.reload(&app.repo);
+        app.stash.reload(&app.repo);
+        if app.can_save {
+            app.restore_session();
+        }
+        if !cli.frame && app.diff.is_none() {
+            // First start: the cursor rests on the first row, so show its diff
+            // after the same short debounce a move uses.
+            app.queue_preview();
+        }
         if let Some(warning) = config_warning {
             app.notice = Some(warning);
         } else if watch_failed {
             app.notice = Some(
                 "no filesystem watch — the list refreshes on r instead of by itself".to_owned(),
             );
+        } else if app.can_save && first_visit {
+            app.notice = Some("new here?  ? lists the keys  ·  : runs a command".to_owned());
         }
         Ok(app)
+    }
+
+    /// Put the cursor and open file back where they were on the last visit.
+    /// A path is used rather than a row index because a refresh renumbers rows.
+    pub fn restore_session(&mut self) {
+        let repo_key = self.repo.workdir().to_string_lossy().into_owned();
+        let session = crate::session::load_for(self.cli_config.as_deref(), &repo_key);
+        if session.repo != self.repo.workdir().to_string_lossy() {
+            return;
+        }
+        self.filter = session.filter;
+        self.rebuild();
+        if let Some(path) = session.selected_path.as_deref() {
+            let found = self.rows.iter().enumerate().find_map(|(position, row)| {
+                let matches = match row {
+                    Row::Entry { index, .. } => {
+                        self.snapshot
+                            .entries
+                            .get(*index)
+                            .is_some_and(|entry| entry.path == path)
+                            && session
+                                .selected_group
+                                .is_none_or(|group| self.group_at(position) == Some(group))
+                    }
+                    Row::Dir {
+                        group: dir_group,
+                        path: dir,
+                        ..
+                    } => {
+                        *dir == path
+                            && session
+                                .selected_group
+                                .is_none_or(|group| *dir_group == group)
+                    }
+                    Row::Header { .. } => false,
+                };
+                matches.then_some(position)
+            });
+            if let Some(index) = found {
+                self.selected = index;
+            }
+        }
+        self.keep_cursor_visible();
+        if let Some(place) = session.place {
+            self.enter_place(place);
+        }
+        if self.place == Place::Changes
+            && let Some(path) = session.open_diff
+            && self.snapshot.entries.iter().any(|entry| entry.path == path)
+        {
+            self.open_diff(path, session.staged, false);
+            if let Some(diff) = self.diff.as_mut() {
+                diff.row = session.diff_row.min(diff.model.len().saturating_sub(1));
+                diff.offset = diff.offset.min(diff.row);
+            }
+        }
+    }
+
+    /// Written once on quit. Failure is silent: a read-only home must not stop
+    /// the app from closing.
+    pub fn save_session(&self) {
+        if !self.can_save {
+            return;
+        }
+        let session = crate::session::Session {
+            repo: self.repo.workdir().to_string_lossy().into_owned(),
+            place: Some(self.place),
+            selected_path: self.selected_target().map(|(_, path)| path),
+            selected_group: self.selected_target().map(|(group, _)| group),
+            filter: self.filter.clone(),
+            open_diff: self.diff.as_ref().map(|diff| diff.path.clone()),
+            staged: self.diff.as_ref().is_some_and(|diff| diff.staged),
+            diff_row: self.diff.as_ref().map_or(0, |diff| diff.row),
+        };
+        let repo_key = self.repo.workdir().to_string_lossy().into_owned();
+        let _ = crate::session::save_for(self.cli_config.as_deref(), &repo_key, &session);
     }
 
     /// Re-read the worktree. Selection stays on the same path when it still
@@ -1042,9 +1512,30 @@ impl App {
             if entry.kind != Kind::Untracked {
                 continue;
             }
-            if let Some(stat) =
-                crate::git::numstat::count_file(&self.repo.workdir().join(&entry.path))
-            {
+            let full = self.repo.path(&entry.path);
+            let meta = std::fs::metadata(&full).ok();
+            let signature = meta.as_ref().map(|meta| (meta.modified().ok(), meta.len()));
+            let cached = self
+                .untracked_cache
+                .get(&entry.path)
+                .and_then(|(mtime, len, stat)| {
+                    signature
+                        .as_ref()
+                        .filter(|(now, size)| now == mtime && size == len)
+                        .map(|_| *stat)
+                });
+            let stat = match cached {
+                Some(stat) => stat,
+                None => {
+                    let stat = crate::git::numstat::count_file(&full);
+                    if let Some((mtime, len)) = signature {
+                        self.untracked_cache
+                            .insert(entry.path.clone(), (mtime, len, stat));
+                    }
+                    stat
+                }
+            };
+            if let Some(stat) = stat {
                 self.worktree_stats.insert(entry.path.clone(), stat);
             }
         }
@@ -1090,25 +1581,48 @@ impl App {
         }
         let prefix = format!("{path}/");
         let mut total: Option<Stat> = None;
-        for (name, stat) in stats {
-            if name.starts_with(&prefix) && !stat.is_empty() {
-                total = Some(total.map_or(*stat, |sum: Stat| sum.merge(*stat)));
+        for entry in &self.snapshot.entries {
+            if !belongs(entry, group) || !self.matches_filter(entry) {
+                continue;
+            }
+            if !entry.path.starts_with(&prefix) {
+                continue;
+            }
+            if let Some(stat) = stats
+                .get(&entry.path)
+                .copied()
+                .filter(|stat| !stat.is_empty())
+            {
+                total = Some(total.map_or(stat, |sum: Stat| sum.merge(stat)));
             }
         }
         total
     }
 
     pub fn refresh(&mut self) -> Result<(), RepoError> {
-        let previous = self.selected_path().map(str::to_owned);
+        let previous = self.selected_target();
         self.snapshot = self.repo.status()?;
         self.operation = self.repo.operation();
         self.refresh_stats();
         self.rebuild();
-        if let Some(path) = previous {
-            let found = self.rows.iter().position(|row| match row {
-                Row::Entry { index, .. } => self.snapshot.entries[*index].path == path,
-                Row::Dir { path: dir, .. } => *dir == path,
-                Row::Header { .. } => false,
+        if let Some((group, path)) = previous {
+            let found = self.rows.iter().enumerate().find_map(|(position, row)| {
+                let matches = match row {
+                    Row::Entry { index, .. } => {
+                        self.snapshot
+                            .entries
+                            .get(*index)
+                            .is_some_and(|entry| entry.path == path)
+                            && self.group_at(position) == Some(group)
+                    }
+                    Row::Dir {
+                        group: dir_group,
+                        path: dir,
+                        ..
+                    } => *dir_group == group && *dir == path,
+                    Row::Header { .. } => false,
+                };
+                matches.then_some(position)
             });
             if let Some(index) = found {
                 self.selected = index;
@@ -1128,10 +1642,66 @@ impl App {
     /// Refresh without the side effects of a user-initiated one: no diff is
     /// opened or re-focused, and the cursor stays on a row that still exists.
     pub fn refresh_quiet(&mut self) -> Result<(), RepoError> {
+        let previous = self.selected_target();
+        let previous_mark_anchor = self.mark_anchor.and_then(|anchor| {
+            self.rows.get(anchor).and_then(|row| match row {
+                Row::Entry { index, .. } => self
+                    .snapshot
+                    .entries
+                    .get(*index)
+                    .map(|entry| (self.group_at(anchor), entry.path.clone())),
+                Row::Dir { group, path, .. } => Some((Some(*group), path.clone())),
+                Row::Header { .. } => None,
+            })
+        });
         self.snapshot = self.repo.status()?;
         self.operation = self.repo.operation();
         self.refresh_stats();
         self.rebuild();
+        if let Some((group, path)) = previous {
+            let restored = self.rows.iter().enumerate().find_map(|(position, row)| {
+                let matches = match row {
+                    Row::Entry { index, .. } => {
+                        self.snapshot
+                            .entries
+                            .get(*index)
+                            .is_some_and(|entry| entry.path == path)
+                            && self.group_at(position) == Some(group)
+                    }
+                    Row::Dir {
+                        group: dir_group,
+                        path: dir,
+                        ..
+                    } => *dir_group == group && *dir == path,
+                    Row::Header { .. } => false,
+                };
+                matches.then_some(position)
+            });
+            if let Some(index) = restored {
+                self.selected = index;
+            }
+        }
+        self.mark_anchor = previous_mark_anchor.and_then(|(group, path)| {
+            self.rows.iter().enumerate().find_map(|(position, row)| {
+                let matches = match row {
+                    Row::Entry { index, .. } => {
+                        self.snapshot
+                            .entries
+                            .get(*index)
+                            .is_some_and(|entry| entry.path == path)
+                            && group.is_none_or(|group| self.group_at(position) == Some(group))
+                    }
+                    Row::Dir {
+                        group: dir_group,
+                        path: dir,
+                        ..
+                    } => group.is_none_or(|group| *dir_group == group) && *dir == path,
+                    Row::Header { .. } => false,
+                };
+                matches.then_some(position)
+            })
+        });
+        self.keep_cursor_visible();
         self.prune_marks();
         if self.diff.is_some() {
             self.reload_diff();
@@ -1185,7 +1755,7 @@ impl App {
             _ => None,
         };
         if let Some(next) = next {
-            self.overlay = Some(Overlay::Help {
+            self.set_overlay(Overlay::Help {
                 offset: next.clamp(0, max) as usize,
             });
             return true;
@@ -1201,26 +1771,26 @@ impl App {
         let changed = match key.code {
             KeyCode::Char('j') | KeyCode::Down => {
                 self.settings_row = (selected + 1).min(last);
-                self.overlay = Some(Overlay::Settings {
+                self.set_overlay(Overlay::Settings {
                     selected: self.settings_row,
                 });
                 return true;
             }
             KeyCode::Char('k') | KeyCode::Up => {
                 self.settings_row = selected.saturating_sub(1);
-                self.overlay = Some(Overlay::Settings {
+                self.set_overlay(Overlay::Settings {
                     selected: self.settings_row,
                 });
                 return true;
             }
             KeyCode::Char('g') | KeyCode::Home => {
                 self.settings_row = 0;
-                self.overlay = Some(Overlay::Settings { selected: 0 });
+                self.set_overlay(Overlay::Settings { selected: 0 });
                 return true;
             }
             KeyCode::Char('G') | KeyCode::End => {
                 self.settings_row = last;
-                self.overlay = Some(Overlay::Settings { selected: last });
+                self.set_overlay(Overlay::Settings { selected: last });
                 return true;
             }
             KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
@@ -1231,28 +1801,34 @@ impl App {
                 self.overlay = None;
                 return true;
             }
+            KeyCode::Char('?') | KeyCode::F(2) => {
+                self.set_overlay(Overlay::Help { offset: 0 });
+                return true;
+            }
             _ => false,
         };
         if changed {
-            self.overlay = Some(Overlay::Settings { selected });
+            self.set_overlay(Overlay::Settings { selected });
             self.apply_settings();
             return true;
         }
         false
     }
 
-    /// Move one setting forward or back, in both the live view and the file.
+    /// Move one setting forward or back, in the file and the live view.
+    /// Only `stored` cycles: the effective config is then rebuilt from the
+    /// flags so a one-off `--layout`/`--no-syntax` keeps winning and the value
+    /// shown on the settings screen matches what gets saved.
     fn cycle_setting(&mut self, index: usize, forward: bool) -> bool {
         let Some(setting) = Setting::ALL.get(index).copied() else {
             return false;
         };
-        for target in [&mut self.config, &mut self.stored] {
-            if forward {
-                setting.next(target);
-            } else {
-                setting.previous(target);
-            }
+        if forward {
+            setting.next(&mut self.stored);
+        } else {
+            setting.previous(&mut self.stored);
         }
+        self.config = self.flags.apply(self.stored);
         true
     }
 
@@ -1264,28 +1840,9 @@ impl App {
             self.layout = self.config.layout;
             self.rebuild();
         }
-        if self.structure != self.config.structure {
-            self.structure = self.config.structure;
-            // A structure owns its own scroll windows and hit map; none of it
-            // carries over to a different arrangement of panes.
-            self.worktree_pane = match self.structure {
-                WorktreeStructure::SectionRail => WorktreePane::Bucket,
-                WorktreeStructure::HorizontalBand => WorktreePane::Band,
-                _ => WorktreePane::Files,
-            };
-            self.bucket_cursor = 0;
-            self.band_offset = 0;
-            self.section_scroll = PaneScroll::default();
-            self.bucket_scroll = PaneScroll::default();
-            self.stacked_changes_scroll = PaneScroll::default();
-            self.stacked_staged_scroll = PaneScroll::default();
-            self.hit_lists.clear();
-            self.hit_buckets.clear();
-            self.zoomed = false;
-            self.rebuild();
-        }
         if self.diff_layout != self.config.diff_layout {
             self.diff_layout = self.config.diff_layout;
+            self.history.layout = self.diff_layout;
             if let Some(diff) = &mut self.diff {
                 diff.relayout(self.diff_layout);
             }
@@ -1318,7 +1875,7 @@ impl App {
         }
         let depth = theme::detect(self.config.color);
         self.depth = depth;
-        self.theme = Theme::with_palette(depth, self.config.palette);
+        self.theme = Theme::with_theme(depth, self.config.theme, self.config.mode);
         match (self.config.watch, &self.watch) {
             (true, None) => match Watcher::new(self.repo.workdir()) {
                 Ok(watch) => self.watch = Some(watch),
@@ -1343,6 +1900,7 @@ impl App {
     }
 
     pub fn tick(&mut self) -> bool {
+        crate::editor::reap();
         let synced = self.poll_sync();
         let outcomes = self.jobs.pump();
         let finished = !outcomes.is_empty();
@@ -1350,6 +1908,9 @@ impl App {
         let busy = self.jobs.busy();
         let watched = self.watch.as_ref().is_some_and(|watch| watch.changed())
             && self.refresh_quiet().is_ok();
+        let stash_stats = self.place == Place::Stash
+            && self.stash.peek.is_none()
+            && self.stash.load_visible_stats(&self.repo, self.stash_height);
         // The preview is debounced with a clock, except in a headless replay:
         // there is no event loop there, and the frame must show what a person
         // would have seen.
@@ -1368,7 +1929,7 @@ impl App {
         };
         // `finished` matters on its own: a write that failed changes no file, so
         // without it the error would sit unpainted until the next keypress.
-        finished || busy || watched || synced || preview
+        finished || busy || watched || synced || preview || stash_stats
     }
 
     /// Drain the in-flight fetch/pull/push. Returns whether anything changed on
@@ -1412,6 +1973,7 @@ impl App {
                                     self.auth = Some(request);
                                 }
                             } else {
+                                self.auth = None;
                                 self.notice = Some(err);
                             }
                         }
@@ -1433,19 +1995,52 @@ impl App {
         if outcomes.is_empty() {
             return;
         }
+        // The write that needed a second ctrl-c is over; a later stuck write
+        // must be armed by a fresh press, not inherit this one's consent.
+        self.force_quit_armed = false;
         let mut message = None;
+        let mut push_after = false;
+        // Only the exact stage job queued by `m` may advance the resolver. A
+        // label match would let a later "stage hunk" trip a stale request.
+        let mut resolver_staged = false;
         for outcome in outcomes {
-            if outcome.label.starts_with("commit") {
-                // The commit outcome decides whether the draft is still needed.
+            if self.pending_resolver_stage == Some(outcome.id) {
+                resolver_staged = outcome.result.is_ok();
+                self.pending_resolver_stage = None;
+            }
+            if outcome.label.starts_with("commit") || outcome.label.starts_with("amend") {
+                // A commit (or amend) outcome decides whether the draft is
+                // still needed. `Op::label` prefixes amends with "amend:".
                 if outcome.result.is_ok() {
                     self.retry_composer = None;
+                    if self.push_after_commit {
+                        push_after = true;
+                    }
                 } else if let Some(draft) = self.retry_composer.take() {
-                    self.overlay = Some(Overlay::Composer(draft));
+                    self.set_overlay(Overlay::Composer(draft));
                 }
             }
             match outcome.result {
-                Ok(detail) => message = Some(detail),
+                Ok(detail) => {
+                    // Marks survive a rejected write: an op that did not run
+                    // must not quietly lose the selection it was built from.
+                    if is_mark_clearing_label(&outcome.label) {
+                        self.clear_marks();
+                    }
+                    if let Some(token) = self.pending_undo_branch.remove(&outcome.label) {
+                        self.undo_branch = Some(token);
+                    }
+                    if let Some(token) = self.pending_undo_stash.remove(&outcome.label) {
+                        self.undo_stash = Some(token);
+                    }
+                    message = Some(detail);
+                }
                 Err(err) => {
+                    // A failed delete must not leave the token waiting to be
+                    // installed by a later, unrelated outcome with the same
+                    // label.
+                    self.pending_undo_branch.remove(&outcome.label);
+                    self.pending_undo_stash.remove(&outcome.label);
                     self.notice = Some(err);
                     message = None;
                 }
@@ -1459,6 +2054,17 @@ impl App {
         self.notice = previous;
         if self.notice.is_none() {
             self.notice = message.filter(|text| !text.is_empty());
+        }
+        if resolver_staged {
+            self.advance_resolver();
+        }
+        if push_after {
+            // "Commit and Push" lands here: the commit is in, so the push the
+            // split-button promised starts now. Its own notice (progress or
+            // "no remote configured") replaces the commit sentence when it
+            // has something to say.
+            self.push_after_commit = false;
+            self.push_current();
         }
     }
 
@@ -1491,6 +2097,11 @@ impl App {
     /// Keys while the filter is being typed. `enter` keeps the filter and hands
     /// the list back; `esc` throws it away; anything else edits it.
     fn handle_filter_key(&mut self, key: KeyEvent) -> bool {
+        // `filtering` is checked before the global ctrl-c in `handle_key`, so
+        // this handler has to own it: without an arm here ctrl-c is swallowed.
+        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
+            return self.ctrl_c();
+        }
         // The ref places filter names, not paths, so they edit their own copy:
         // one pattern must not silently narrow a list it was never typed in.
         match self.place {
@@ -1526,6 +2137,9 @@ impl App {
     /// The same rules for the branch and stash lists, whose filter matches a
     /// name instead of a path.
     fn handle_name_filter_key(&mut self, key: KeyEvent, stash: bool) -> bool {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
+            return self.ctrl_c();
+        }
         let mut text = if stash {
             self.stash.filter.clone()
         } else {
@@ -1546,8 +2160,10 @@ impl App {
         }
         if stash {
             self.stash.set_filter(text);
+            self.stash.clamp_offset_to(self.stash_height);
         } else {
             self.branches.set_filter(text);
+            self.branches.clamp_offset_to(self.branches_height);
         }
         true
     }
@@ -1555,21 +2171,30 @@ impl App {
     /// Rebuild after a filter edit and put the cursor back on the file it was
     /// on, or on the nearest survivor of that group.
     fn keep_selection(&mut self) {
-        let before = self.selected_entry().map(|entry| entry.path.clone());
+        let before = self.selected_target();
         self.rebuild();
         self.select_after_filter(before);
     }
 
-    fn select_after_filter(&mut self, path: Option<String>) {
-        if let Some(path) = path
-            && let Some(index) = self.rows.iter().position(|row| match row {
-                Row::Entry { index, .. } => self
-                    .snapshot
-                    .entries
-                    .get(*index)
-                    .is_some_and(|entry| entry.path == path),
-                Row::Dir { .. } => false,
-                Row::Header { .. } => false,
+    fn select_after_filter(&mut self, target: Option<(Group, String)>) {
+        if let Some((group, path)) = target
+            && let Some(index) = self.rows.iter().enumerate().find_map(|(position, row)| {
+                let matches = match row {
+                    Row::Entry { index, .. } => {
+                        self.snapshot
+                            .entries
+                            .get(*index)
+                            .is_some_and(|entry| entry.path == path)
+                            && self.group_at(position) == Some(group)
+                    }
+                    Row::Dir {
+                        group: dir_group,
+                        path: dir,
+                        ..
+                    } => *dir_group == group && *dir == path,
+                    Row::Header { .. } => false,
+                };
+                matches.then_some(position)
             })
         {
             self.selected = index;
@@ -1625,24 +2250,11 @@ impl App {
             }
         }
         self.rows = rows;
+        // Tabs for files that left the snapshot (discarded, committed away)
+        // close themselves; a tab must never open a file that is not there.
+        self.open_tabs
+            .retain(|tab| self.snapshot.entries.iter().any(|e| e.path == tab.path));
 
-        // A filter that hides everything should not leave some other file's
-        // patch on screen pretending to be the selection. The same goes for a
-        // bucket or a band whose rows all disappeared.
-        let band_len = self
-            .rows
-            .iter()
-            .filter(|row| matches!(row, Row::Entry { .. }))
-            .count();
-        self.band_offset = self.band_offset.min(band_len.saturating_sub(1));
-        if self.structure == WorktreeStructure::SectionRail
-            && self
-                .section_positions()
-                .iter()
-                .all(|position| matches!(self.rows[*position], Row::Header { .. }))
-        {
-            self.diff = None;
-        }
         if self.rows.is_empty() && self.filtering_list() {
             self.diff = None;
         }
@@ -1684,121 +2296,13 @@ impl App {
 
     /// Keep the cursor on screen in whichever pane currently owns it.
     pub fn keep_cursor_visible(&mut self) {
-        match self.structure {
-            WorktreeStructure::Classic | WorktreeStructure::HorizontalBand => {
-                let height = self.list_height.max(1);
-                if self.selected < self.list_offset {
-                    self.list_offset = self.selected;
-                } else if self.selected >= self.list_offset + height {
-                    self.list_offset = self.selected + 1 - height;
-                }
-                self.list_offset = self.list_offset.min(self.rows.len().saturating_sub(height));
-            }
-            WorktreeStructure::SectionRail => {
-                let positions = self.section_positions();
-                keep_pane_cursor_visible(&mut self.section_scroll, &positions, self.selected);
-            }
-            WorktreeStructure::StackedWorkbench => {
-                if self.group_at(self.selected) == Some(Group::Staged) {
-                    let positions = self.stacked_positions(Group::Staged);
-                    keep_pane_cursor_visible(
-                        &mut self.stacked_staged_scroll,
-                        &positions,
-                        self.selected,
-                    );
-                } else {
-                    let positions = self.other_positions();
-                    keep_pane_cursor_visible(
-                        &mut self.stacked_changes_scroll,
-                        &positions,
-                        self.selected,
-                    );
-                }
-            }
+        let height = self.list_height.max(1);
+        if self.selected < self.list_offset {
+            self.list_offset = self.selected;
+        } else if self.selected >= self.list_offset + height {
+            self.list_offset = self.selected + 1 - height;
         }
-    }
-
-    /// Rows shown in the section-rail file pane: one bucket, header included.
-    pub fn section_positions(&self) -> Vec<usize> {
-        let group = Group::ALL
-            .get(self.bucket_cursor)
-            .copied()
-            .unwrap_or(Group::Staged);
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| self.group_at(*position) == Some(group))
-            .map(|(position, _)| position)
-            .collect()
-    }
-
-    /// Rows of one group in the stacked workbench (the staged half).
-    pub fn stacked_positions(&self, group: Group) -> Vec<usize> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| self.group_at(*position) == Some(group))
-            .map(|(position, _)| position)
-            .collect()
-    }
-
-    /// Rows of the stacked workbench's other half: everything not staged.
-    pub fn other_positions(&self) -> Vec<usize> {
-        self.rows
-            .iter()
-            .enumerate()
-            .filter(|(position, _)| self.group_at(*position) != Some(Group::Staged))
-            .map(|(position, _)| position)
-            .collect()
-    }
-
-    /// Pick the first real file of the selected bucket, so a bucket click or a
-    /// `j/k` in the rail has a file to preview. An empty bucket clears the patch.
-    pub fn select_bucket_first(&mut self) {
-        let positions = self.section_positions();
-        let first = positions
-            .iter()
-            .copied()
-            .find(|position| !matches!(self.rows[*position], Row::Header { .. }));
-        match first {
-            Some(position) => {
-                self.selected = position;
-                self.keep_cursor_visible();
-                self.queue_preview();
-            }
-            None => self.diff = None,
-        }
-    }
-
-    /// Move the bucket selection in `section-rail`, skipping no bucket: empty
-    /// ones are listed too, and say so when chosen.
-    pub fn move_bucket(&mut self, delta: isize) {
-        let next =
-            (self.bucket_cursor as isize + delta).clamp(0, Group::ALL.len() as isize - 1) as usize;
-        if next != self.bucket_cursor {
-            self.bucket_cursor = next;
-            self.select_bucket_first();
-        }
-    }
-
-    /// Keep the band scrolled far enough that `h/l` reveals the chip under the
-    /// cursor. The renderer does the final clamping against the real width.
-    fn scroll_band_to_cursor(&mut self) {
-        let positions: Vec<usize> = self
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| matches!(row, Row::Entry { .. }))
-            .map(|(position, _)| position)
-            .collect();
-        if let Some(position) = positions.iter().position(|row| *row == self.selected) {
-            if position < self.band_offset {
-                self.band_offset = position;
-            } else if position >= self.band_offset + 8 {
-                self.band_offset = position + 1 - 8;
-            }
-            self.band_offset = self.band_offset.min(positions.len().saturating_sub(1));
-        }
+        self.list_offset = self.list_offset.min(self.rows.len().saturating_sub(height));
     }
 
     /// The collapsed directories of one group, as plain paths: the tree builder
@@ -1828,7 +2332,7 @@ impl App {
         if let Some(index) = self
             .rows
             .iter()
-            .position(|row| matches!(row, Row::Dir { path: dir, .. } if *dir == path))
+            .position(|row| matches!(row, Row::Dir { group: g, path: dir, .. } if *g == group && *dir == path))
         {
             self.selected = index;
             self.keep_cursor_visible();
@@ -1873,7 +2377,14 @@ impl App {
             self.place = Place::Merge;
             return;
         }
-        self.load_diff(path, staged);
+        self.load_diff(path.clone(), staged);
+        if self
+            .diff
+            .as_ref()
+            .is_some_and(|diff| diff.path == path && diff.staged == staged)
+        {
+            self.pin_tab(&path, staged);
+        }
     }
 
     pub fn load_diff(&mut self, path: String, staged: bool) {
@@ -1884,12 +2395,19 @@ impl App {
     /// preview: the list keeps the keys, so `j` keeps walking the files.
     fn open_diff(&mut self, path: String, staged: bool, take_focus: bool) {
         match self.read_patch(&path, staged) {
-            Ok(patch) => {
-                let mut state = DiffState::new(path, staged, patch, self.diff_layout);
+            Ok((patch, source, truncated)) => {
+                let mut state =
+                    DiffState::with_source(path, staged, patch, source, self.diff_layout);
                 if self.no_syntax {
                     state.styles = syntax::PatchStyles::default();
                 }
                 self.diff = Some(state);
+                if truncated {
+                    self.notice = Some(
+                        "diff is larger than 2 MB or 200k lines — showing a truncated view"
+                            .to_owned(),
+                    );
+                }
                 if take_focus {
                     self.focus = Focus::Diff;
                 }
@@ -1902,17 +2420,34 @@ impl App {
 
     /// The patch for one file, from whichever side can answer: an untracked
     /// file has no index entry to diff against, so it is read from disk.
-    fn read_patch(&self, path: &str, staged: bool) -> Result<FilePatch, RepoError> {
+    fn read_patch(
+        &self,
+        path: &str,
+        staged: bool,
+    ) -> Result<(FilePatch, syntax::SyntaxSource, bool), RepoError> {
         let untracked = self
             .snapshot
             .entries
             .iter()
             .any(|entry| entry.path == path && entry.kind == Kind::Untracked);
-        if untracked && !staged {
-            self.repo.diff_untracked(path)
+        let patch = if untracked && !staged {
+            self.repo.diff_untracked(path)?
         } else {
-            self.repo.diff(path, staged, FULL_CONTEXT)
-        }
+            self.repo.diff(path, staged, FULL_CONTEXT)?
+        };
+        let truncated = patch.truncated;
+        let source = syntax::SyntaxSource::from_patch(&patch);
+        // A file longer than FULL_CONTEXT has holes between its hunks. Re-read
+        // it with enough context to cover every line; the patch on screen keeps
+        // its original shape. With syntax off, or a truncated patch, skip the
+        // second diff entirely.
+        let source =
+            if truncated || self.no_syntax || source.is_complete() || (untracked && !staged) {
+                source
+            } else {
+                syntax::SyntaxSource::from_patch(&self.repo.diff_full(path, staged)?)
+            };
+        Ok((patch, source, truncated))
     }
 
     /// Re-read the open diff with the current layout, keeping the cursor row.
@@ -1933,14 +2468,20 @@ impl App {
         else {
             return;
         };
-        if let Ok(patch) = self.read_patch(&path, staged) {
-            let mut state = DiffState::new(path, staged, patch, self.diff_layout);
+        if let Ok((patch, source, _truncated)) = self.read_patch(&path, staged) {
+            let mut state = DiffState::with_source(path, staged, patch, source, self.diff_layout);
             if self.no_syntax {
                 state.styles = syntax::PatchStyles::default();
             }
             let last = state.model.len().saturating_sub(1);
             state.row = row.min(last);
-            state.offset = offset.min(state.row);
+            // A shorter diff must not leave the view scrolled past its new
+            // bottom. Only on reload: interactive navigation keeps its own
+            // `ensure_visible` clamp semantics.
+            let height = self.page_height();
+            state.offset = offset
+                .min(state.row)
+                .min(state.model.len().saturating_sub(height));
             state.pan = pan;
             state.query = query;
             state.searching = searching;
@@ -1987,42 +2528,241 @@ impl App {
         let Some(path) = self.selected_path().map(str::to_owned) else {
             return;
         };
+        // An unmerged entry has three sides in the index, not a diff: parsing
+        // git's combined diff would fail. Show a pointer to the resolver.
+        if self.selected_is_unmerged() {
+            let patch = FilePatch::default();
+            let source = syntax::SyntaxSource::from_patch(&patch);
+            let mut state =
+                DiffState::with_source(path.clone(), false, patch, source, self.diff_layout);
+            state.set_note(&format!(
+                "{path} is unmerged — press Enter to open the resolver"
+            ));
+            self.diff = Some(state);
+            self.note_preview_tab(&path, false);
+            return;
+        }
         let staged = self.selected_staged_side();
-        self.open_diff(path, staged, false);
+        self.open_diff(path.clone(), staged, false);
+        if self
+            .diff
+            .as_ref()
+            .is_some_and(|diff| diff.path == path && diff.staged == staged)
+        {
+            self.note_preview_tab(&path, staged);
+        }
     }
 
-    /// Refuse to leave while a write is in flight: the process exiting under a
-    /// `git apply` is how an index ends up half-written. `ctrl-c` still forces
-    /// it, because a stuck child must never trap the terminal.
+    /// Record the preview tab for the file the cursor just landed on. A
+    /// pinned tab for the same file absorbs the preview; otherwise the one
+    /// preview tab is replaced in place (or appended when there is none).
+    fn note_preview_tab(&mut self, path: &str, staged: bool) {
+        if self
+            .open_tabs
+            .iter()
+            .any(|tab| !tab.preview && tab.path == path && tab.staged == staged)
+        {
+            self.open_tabs.retain(|tab| !tab.preview);
+            return;
+        }
+        if let Some(tab) = self.open_tabs.iter_mut().find(|tab| tab.preview) {
+            tab.path = path.to_owned();
+            tab.staged = staged;
+        } else {
+            self.open_tabs.push(EditorTab {
+                path: path.to_owned(),
+                staged,
+                preview: true,
+            });
+        }
+    }
+
+    /// Pin the tab for `path`: Enter turns a preview into a kept tab.
+    fn pin_tab(&mut self, path: &str, staged: bool) {
+        if let Some(tab) = self
+            .open_tabs
+            .iter_mut()
+            .find(|tab| tab.path == path && tab.staged == staged)
+        {
+            tab.preview = false;
+        } else {
+            self.open_tabs.push(EditorTab {
+                path: path.to_owned(),
+                staged,
+                preview: false,
+            });
+        }
+    }
+
+    /// Open the tab at `index`: move the list cursor to its file (on the
+    /// tab's side) and load its diff with the keys.
+    pub fn activate_tab(&mut self, index: usize) {
+        let Some(tab) = self.open_tabs.get(index).cloned() else {
+            return;
+        };
+        let row = self.rows.iter().enumerate().find_map(|(position, row)| {
+            let Row::Entry { index: entry, .. } = row else {
+                return None;
+            };
+            let entry = self.snapshot.entries.get(*entry)?;
+            let staged_side = self.group_at(position) == Some(Group::Staged);
+            (entry.path == tab.path && staged_side == tab.staged).then_some(position)
+        });
+        let Some(row) = row else {
+            // The file moved sides or left the snapshot: drop the stale tab
+            // instead of opening nothing with a confident click.
+            self.close_tab(index);
+            return;
+        };
+        self.selected = row;
+        self.load_diff(tab.path, tab.staged);
+    }
+
+    /// Close the tab at `index`. Closing the file on show activates its
+    /// neighbour; closing the last tab empties the editor.
+    pub fn close_tab(&mut self, index: usize) {
+        if index >= self.open_tabs.len() {
+            return;
+        }
+        let closed = self.open_tabs.remove(index);
+        let was_active = self
+            .diff
+            .as_ref()
+            .is_some_and(|diff| diff.path == closed.path && diff.staged == closed.staged);
+        if !was_active {
+            return;
+        }
+        if self.open_tabs.is_empty() {
+            self.diff = None;
+            self.focus = Focus::Worktree;
+        } else {
+            self.activate_tab(index.min(self.open_tabs.len() - 1));
+        }
+    }
+
+    /// Refuse to leave while a write is *running*: the process exiting under a
+    /// `git apply` is how an index ends up half-written. Only ctrl-c can force
+    /// that, and only on a second press. Queued-only work is cancelled here —
+    /// it has not been handed to the worker, so nothing is left behind.
     fn request_quit(&mut self) {
-        if self.jobs.busy() {
+        if self.jobs.running().is_some() {
             self.notice =
                 Some("a write is running — wait for it, or ctrl-k cancels what is queued".into());
             return;
         }
+        if self.jobs.busy() {
+            self.cancel_jobs();
+            if self.jobs.busy() {
+                return;
+            }
+        }
         self.should_quit = true;
+    }
+
+    /// One place for ctrl-c so the global handler and the text-field handlers
+    /// agree. A modal is always a cancel rather than an exit; on the bare
+    /// screen a running write needs two presses before it may be forced.
+    fn ctrl_c(&mut self) -> bool {
+        match self.overlay.take() {
+            // Dropping a draft is not a request to leave the app: return before
+            // the running-job and quit logic below.
+            Some(Overlay::Composer(_)) | Some(Overlay::CommitMenu { .. }) => return true,
+            Some(Overlay::Confirm(_)) | Some(Overlay::Prompt(_)) => {
+                self.notice = Some("cancelled".to_owned());
+            }
+            other => self.overlay = other,
+        }
+        if self.filtering {
+            self.filtering = false;
+            self.filter.clear();
+            self.rebuild();
+            self.select_after_filter(None);
+            return true;
+        }
+        if self.jobs.running().is_some() && !self.force_quit_armed {
+            self.force_quit_armed = true;
+            self.notice = Some("a write is in flight — ctrl-c again to force".into());
+            return true;
+        }
+        self.force_quit_armed = false;
+        if self.jobs.busy() {
+            self.cancel_jobs();
+        }
+        self.should_quit = true;
+        true
+    }
+
+    /// Open an overlay. A key prefix is only meaningful on the place that
+    /// started it: carrying `g` or `]` into a text field would eat its next key.
+    fn set_overlay(&mut self, overlay: Overlay) {
+        self.pending_g = false;
+        self.pending_bracket = None;
+        self.overlay = Some(overlay);
+    }
+
+    /// Overlays that own the screen to the exclusion of global shortcuts.
+    fn modal_overlay(&self) -> bool {
+        matches!(
+            self.overlay,
+            Some(
+                Overlay::Confirm(_) | Overlay::Prompt(_) | Overlay::Palette { .. } | Overlay::Jobs
+            )
+        )
+    }
+
+    /// Keys that only move inside an overlay. They must not erase a notice —
+    /// the frame replay has no clock, so a keypress is the only way it could
+    /// disappear.
+    fn overlay_navigation(&self, key: &KeyEvent) -> bool {
+        let movement = matches!(
+            key.code,
+            KeyCode::Char('j' | 'k' | 'g' | 'G')
+                | KeyCode::Down
+                | KeyCode::Up
+                | KeyCode::Home
+                | KeyCode::End
+                | KeyCode::PageDown
+                | KeyCode::PageUp
+        );
+        let paging = matches!(
+            key.code,
+            KeyCode::Char(' ') | KeyCode::PageDown | KeyCode::PageUp
+        );
+        match self.overlay {
+            Some(Overlay::Help { .. } | Overlay::Blame { .. }) => movement || paging,
+            Some(Overlay::Settings { .. }) => movement,
+            Some(Overlay::Hidden { .. }) => {
+                matches!(
+                    key.code,
+                    KeyCode::Char('j' | 'k') | KeyCode::Down | KeyCode::Up
+                )
+            }
+            Some(Overlay::CommitMenu { .. }) => {
+                matches!(
+                    key.code,
+                    KeyCode::Char('j' | 'k') | KeyCode::Down | KeyCode::Up
+                )
+            }
+            _ => false,
+        }
     }
 
     /// Handle one key press. Returns `true` if the screen needs a redraw.
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-        self.notice = None;
-
-        // While the list's filter is being typed it owns every key, including
-        // `z`, the digits and `f1`: a letter is a letter before it is a
-        // shortcut.
-        if self.filtering {
-            return self.handle_filter_key(key);
+        if !self.overlay_navigation(&key) {
+            self.notice = None;
         }
 
+        // While the list's filter is being typed it owns every letter, but a
+        // function key is never text: F1, F2 and F3 still work there.
         if ctrl && matches!(key.code, KeyCode::Char('c')) {
-            // Inside the composer, ctrl-c throws away the draft, not the app:
-            // a half-typed commit message is not worth an accidental exit.
-            if matches!(self.overlay, Some(Overlay::Composer(_))) {
-                self.overlay = None;
-                return true;
-            }
-            self.request_quit();
+            return self.ctrl_c();
+        }
+        // Undo last commit works from any place, not only while the worktree
+        // list owns the keys.
+        if ctrl && matches!(key.code, KeyCode::Char('z')) {
+            self.request_undo_commit();
             return true;
         }
 
@@ -2032,24 +2772,36 @@ impl App {
             self.cancel_sync();
             return true;
         }
-        if self.auth.is_some() && matches!(key.code, KeyCode::Char('p')) {
-            // The notice already says "press p"; taking it consumes the offer so
-            // a second press does not re-run a command that already succeeded.
-            return true;
-        }
-
         // Function keys can never be text, so they work even inside the
         // composer, where `?` and `,` are characters the user wants to type.
-        // F1 settings, F2 the key reference — the pair every desktop app has.
-        if key.code == KeyCode::F(1) && !matches!(self.overlay, Some(Overlay::Settings { .. })) {
-            self.overlay = Some(Overlay::Settings {
+        // F1 settings, F2 the key reference, F3 the job log — the row every
+        // desktop app has.
+        if key.code == KeyCode::F(1)
+            && !self.modal_overlay()
+            && !matches!(self.overlay, Some(Overlay::Settings { .. }))
+        {
+            self.set_overlay(Overlay::Settings {
                 selected: self.settings_row.min(Setting::ALL.len() - 1),
             });
             return true;
         }
-        if key.code == KeyCode::F(2) && !matches!(self.overlay, Some(Overlay::Help { .. })) {
-            self.overlay = Some(Overlay::Help { offset: 0 });
+        if key.code == KeyCode::F(2)
+            && !self.modal_overlay()
+            && !matches!(self.overlay, Some(Overlay::Help { .. }))
+        {
+            self.set_overlay(Overlay::Help { offset: 0 });
             return true;
+        }
+        if key.code == KeyCode::F(3)
+            && !self.modal_overlay()
+            && !matches!(self.overlay, Some(Overlay::Jobs))
+        {
+            self.set_overlay(Overlay::Jobs);
+            return true;
+        }
+
+        if self.filtering {
+            return self.handle_filter_key(key);
         }
 
         if self.overlay.is_some() {
@@ -2070,34 +2822,79 @@ impl App {
                     self.handle_blame_key(key, offset, height)
                 }
                 Some(Overlay::Hidden { .. }) => self.handle_hidden_key(key),
+                Some(Overlay::Palette { .. }) => self.handle_palette_key(key, ctrl),
+                Some(Overlay::CommitMenu { .. }) => self.handle_commit_menu_key(key),
                 None => false,
             };
+        }
+
+        // A search box is a text field and owns printable keys, except `:`
+        // on an empty query: the palette stays reachable there while a user
+        // can still type punctuation into a real query.
+        let diff_searching =
+            self.place == Place::Changes && self.diff.as_ref().is_some_and(|d| d.searching);
+        let inspector_searching = self.place == Place::History
+            && self
+                .history
+                .inspector
+                .as_ref()
+                .and_then(|inspector| inspector.patch.as_ref())
+                .is_some_and(|patch| patch.searching);
+        if matches!(key.code, KeyCode::Char(':')) && !self.filtering {
+            let empty_query = if diff_searching {
+                self.diff
+                    .as_ref()
+                    .and_then(|diff| diff.query.as_deref())
+                    .is_none_or(str::is_empty)
+            } else if inspector_searching {
+                self.history
+                    .inspector
+                    .as_ref()
+                    .and_then(|inspector| inspector.patch.as_ref())
+                    .and_then(|patch| patch.query.as_deref())
+                    .is_none_or(str::is_empty)
+            } else {
+                true
+            };
+            if empty_query {
+                self.set_overlay(Overlay::Palette {
+                    query: String::new(),
+                    selected: 0,
+                });
+                return true;
+            }
+        }
+        if diff_searching {
+            return self.handle_search_key(key);
+        }
+        if inspector_searching {
+            return self.handle_inspector_search_key(key);
         }
 
         // Settings sit beside the reference for the same reason: `,` is the
         // editor's muscle memory (Ctrl+,) and there is nothing else to bind it
         // to once the overlay is open.
-        if matches!(key.code, KeyCode::Char(','))
-            && !(self.place == Place::Changes && self.diff.as_ref().is_some_and(|d| d.searching))
-        {
-            self.overlay = Some(Overlay::Settings {
+        if matches!(key.code, KeyCode::Char(',')) {
+            self.set_overlay(Overlay::Settings {
                 selected: self.settings_row.min(Setting::ALL.len() - 1),
             });
             return true;
         }
 
-        // The reference is reachable from every surface, including from inside
-        // a search box, because "which key was it" is exactly what a user asks
-        // while stuck.
-        if matches!(key.code, KeyCode::Char('?')) || key.code == KeyCode::F(2) {
-            self.overlay = Some(Overlay::Help { offset: 0 });
+        // `?` asks for the key reference; F2 does the same even inside a text
+        // field because a function key is never text.
+        if matches!(key.code, KeyCode::Char('?')) && !self.modal_overlay() {
+            self.set_overlay(Overlay::Help { offset: 0 });
             return true;
         }
 
-        // A search box swallows digits: `1` in a query is a character, not a
-        // request to change place.
-        if self.place == Place::Changes && self.diff.as_ref().is_some_and(|diff| diff.searching) {
-            return self.handle_search_key(key);
+        // The notice already says "press p". Only plain lists see this key:
+        // above, overlays and the diff search box took it as text. Taking it
+        // here consumes the offer so a second press does not rerun a command
+        // that already succeeded.
+        if self.auth.is_some() && matches!(key.code, KeyCode::Char('p')) && !ctrl {
+            self.passthrough_requested = true;
+            return true;
         }
 
         // Places are switched from anywhere: they are navigation, not a mode
@@ -2194,10 +2991,14 @@ impl App {
 
         match self.place {
             Place::History => {
-                // The inspector is a pane with its own keys, so `Tab` moves
-                // between it and the list instead of guessing from what is open.
-                if self.history.inspector.is_some() && self.focus == Focus::Inspector {
-                    return self.handle_inspector_key(key, ctrl);
+                // While the inspector is open the commit list is not drawn, so
+                // its keys must never go there: `Worktree` drives the file
+                // column, `Inspector` the patch.
+                if self.history.inspector.is_some() {
+                    return match self.focus {
+                        Focus::Worktree => self.handle_inspector_files_key(key, ctrl),
+                        Focus::Inspector | Focus::Diff => self.handle_inspector_key(key, ctrl),
+                    };
                 }
                 return self.handle_history_key(key, ctrl);
             }
@@ -2220,67 +3021,14 @@ impl App {
         if self.filtering {
             return self.handle_filter_key(key);
         }
-        // A structure's own pane takes these keys before the ordinary list
-        // does: `j/k` in the bucket rail picks a bucket, and `h/l` in the band
-        // walks the chips sideways. Plain keys only — control combinations are
-        // global motions and must still reach their usual handlers.
-        if !ctrl
-            && self.structure == WorktreeStructure::SectionRail
-            && self.worktree_pane == WorktreePane::Bucket
-        {
-            match key.code {
-                KeyCode::Char('j') | KeyCode::Down => {
-                    self.move_bucket(1);
-                    return true;
-                }
-                KeyCode::Char('k') | KeyCode::Up => {
-                    self.move_bucket(-1);
-                    return true;
-                }
-                KeyCode::Char('g') | KeyCode::Home => {
-                    self.bucket_cursor = 0;
-                    self.select_bucket_first();
-                    return true;
-                }
-                KeyCode::Char('G') | KeyCode::End => {
-                    self.bucket_cursor = Group::ALL.len() - 1;
-                    self.select_bucket_first();
-                    return true;
-                }
-                KeyCode::Tab
-                | KeyCode::BackTab
-                | KeyCode::Enter
-                | KeyCode::Char('l')
-                | KeyCode::Right => {
-                    self.worktree_pane = WorktreePane::Files;
-                    self.keep_cursor_visible();
-                    return true;
-                }
-                _ => {}
-            }
-        }
-        if !ctrl && self.structure == WorktreeStructure::HorizontalBand {
-            match key.code {
-                KeyCode::Char('l') | KeyCode::Right => {
-                    self.move_selection(1);
-                    self.scroll_band_to_cursor();
-                    return true;
-                }
-                KeyCode::Char('h') | KeyCode::Left => {
-                    self.move_selection(-1);
-                    self.scroll_band_to_cursor();
-                    return true;
-                }
-                _ => {}
-            }
-        }
         match key.code {
             // `/` narrows the list, like `/` in the patch searches what is on
             // the right. It keeps whatever was typed so it can be amended.
             KeyCode::Char('/') => self.start_filter(),
-            // Control combinations first: `ctrl-k` must not fall through to the
-            // plain `k` arm below.
-            KeyCode::Char('k') if ctrl => self.cancel_jobs(),
+            // Ctrl+K cancels queued writes when there are any; otherwise it is
+            // the backward section jump. Shadowing it unconditionally made it
+            // impossible to walk back to Staged in the stacked workbench.
+            KeyCode::Char('k') if ctrl && self.jobs.busy() => self.cancel_jobs(),
             KeyCode::Char('z') if ctrl => self.request_undo_commit(),
             KeyCode::Char('f') if ctrl => self.page_selection(1),
             KeyCode::Char('b') if ctrl => self.page_selection(-1),
@@ -2293,7 +3041,6 @@ impl App {
             {
                 self.jump_group(false)
             }
-            KeyCode::F(3) => self.overlay = Some(Overlay::Jobs),
             // `esc` takes the filter off before it means anything else: a
             // narrowed list is the only thing on this screen `esc` can undo.
             KeyCode::Esc if self.filtering_list() => {
@@ -2368,6 +3115,7 @@ impl App {
             KeyCode::Char('W') => self.hide_selected(true),
             KeyCode::F(4) => self.open_hidden(),
             KeyCode::Char('c') => self.open_composer(false),
+            KeyCode::Char('C') if !ctrl => self.open_commit_menu(),
             KeyCode::Char('a') => self.open_composer(true),
             _ => return false,
         }
@@ -2389,13 +3137,13 @@ impl App {
             Place::History => {
                 if self.history.inspector.is_some() {
                     let height = self.history_height;
-                    let delta = if end {
-                        height as isize
-                    } else {
-                        -(height as isize)
-                    };
-                    self.history.inspector_select(delta, height);
-                    self.open_inspector_file(false);
+                    if self.focus == Focus::Worktree {
+                        self.history.inspector_edge(end, height);
+                        self.open_inspector_file(false);
+                    } else if let Some(diff) = self.active_diff_mut() {
+                        let last = diff.model.len().saturating_sub(1);
+                        self.diff_jump(if end { last } else { 0 });
+                    }
                 } else {
                     self.history.select_edge(end, self.history_height);
                 }
@@ -2404,19 +3152,29 @@ impl App {
             Place::Stash => {
                 if self.stash.peek.is_some() {
                     let height = self.stash_height;
-                    let delta = if end {
-                        height as isize
+                    if self.focus == Focus::Diff {
+                        let last = self
+                            .active_diff()
+                            .map_or(0, |diff| diff.model.len().saturating_sub(1));
+                        self.diff_jump(if end { last } else { 0 });
                     } else {
-                        -(height as isize)
-                    };
-                    self.stash.peek_move(delta, height, self.diff_layout);
+                        self.stash.peek_edge(end, height, self.diff_layout);
+                    }
                 } else {
                     let height = self.stash_height;
                     self.stash.selected = if end { last(self.stash.len()) } else { 0 };
                     self.stash.ensure_visible(height);
                 }
             }
-            Place::Merge => {}
+            Place::Merge => {
+                if let Some(resolver) = &mut self.resolver {
+                    resolver.selected = if end {
+                        resolver.conflicts().saturating_sub(1)
+                    } else {
+                        0
+                    };
+                }
+            }
         }
     }
 
@@ -2440,10 +3198,6 @@ impl App {
             KeyCode::Char('q') => self.request_quit(),
             KeyCode::Tab | KeyCode::BackTab => {
                 self.focus = Focus::Worktree;
-                if self.structure == WorktreeStructure::SectionRail {
-                    self.worktree_pane = WorktreePane::Files;
-                    self.keep_cursor_visible();
-                }
             }
             KeyCode::Esc | KeyCode::Char('h') | KeyCode::Left | KeyCode::Backspace => {
                 // Esc leaves line-selection mode before it leaves the pane: one
@@ -2554,13 +3308,13 @@ impl App {
     }
 
     fn diff_move(&mut self, delta: isize) {
-        if let Some(diff) = self.diff.as_mut() {
+        if let Some(diff) = self.active_diff_mut() {
             diff.move_row(delta);
         }
     }
 
     fn diff_jump(&mut self, row: usize) {
-        if let Some(diff) = self.diff.as_mut() {
+        if let Some(diff) = self.active_diff_mut() {
             diff.jump_to(row);
         }
     }
@@ -2614,7 +3368,7 @@ impl App {
         }
     }
 
-    fn active_diff(&self) -> Option<&DiffState> {
+    pub(crate) fn active_diff(&self) -> Option<&DiffState> {
         match self.place {
             Place::Changes => self.diff.as_ref(),
             Place::History => self
@@ -2680,7 +3434,12 @@ impl App {
                     query.pop();
                 }
             }
-            KeyCode::Char(ch) => {
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(query) = diff.query.as_mut() {
+                    query.clear();
+                }
+            }
+            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some(query) = diff.query.as_mut() {
                     query.push(ch);
                 }
@@ -2714,6 +3473,18 @@ impl App {
         })
     }
 
+    /// The (group, path) the cursor sits on, for entries and directories.
+    fn selected_target(&self) -> Option<(Group, String)> {
+        match self.rows.get(self.selected)? {
+            Row::Entry { index, .. } => {
+                let entry = self.snapshot.entries.get(*index)?;
+                Some((self.group_at(self.selected)?, entry.path.clone()))
+            }
+            Row::Dir { group, path, .. } => Some((*group, path.clone())),
+            Row::Header { .. } => None,
+        }
+    }
+
     /// Mark or unmark every file the cursor covers. On a directory that is
     /// everything beneath it, so `m` on `src/` then `space` stages the lot.
     pub fn toggle_mark(&mut self) {
@@ -2737,10 +3508,11 @@ impl App {
         }
     }
 
-    /// The (path, group) pairs the row under the cursor covers.
-    fn cursor_marks(&self) -> Vec<Mark> {
-        let group = self.group_at(self.selected);
-        match self.rows.get(self.selected) {
+    /// The (path, group) pairs a row covers: one mark for a file, every
+    /// filtered descendant for a directory, nothing for a header.
+    fn marks_for_row(&self, row: usize) -> Vec<Mark> {
+        let group = self.group_at(row);
+        match self.rows.get(row) {
             Some(Row::Entry { index, .. }) => {
                 let Some(entry) = self.snapshot.entries.get(*index) else {
                     return Vec::new();
@@ -2758,7 +3530,11 @@ impl App {
                 self.snapshot
                     .entries
                     .iter()
-                    .filter(|entry| entry.path.starts_with(&prefix) && belongs(entry, *group))
+                    .filter(|entry| {
+                        entry.path.starts_with(&prefix)
+                            && belongs(entry, *group)
+                            && self.matches_filter(entry)
+                    })
                     .map(|entry| Mark {
                         path: entry.path.clone(),
                         group: *group,
@@ -2767,6 +3543,11 @@ impl App {
             }
             _ => Vec::new(),
         }
+    }
+
+    /// The (path, group) pairs the row under the cursor covers.
+    fn cursor_marks(&self) -> Vec<Mark> {
+        self.marks_for_row(self.selected)
     }
 
     fn clear_marks(&mut self) {
@@ -2856,7 +3637,7 @@ impl App {
                 .get_or_insert_with(|| "nothing selected".to_owned());
             return;
         }
-        self.clear_marks();
+        // Marks are cleared only once the write is accepted: see `after_jobs`.
         if !stage.is_empty() {
             self.submit(Op::Stage(stage));
         }
@@ -2869,15 +3650,15 @@ impl App {
         self.discard_marks(self.selection());
     }
 
-    /// Every row of the section the cursor is in, headers included by virtue of
-    /// `group_at` finding the nearest one above the cursor.
+    /// Every visible row of the section the cursor is in, headers included by
+    /// virtue of `group_at` finding the nearest one above the cursor.
     fn section_marks(&self) -> Option<(Group, Vec<Mark>)> {
         let group = self.group_at(self.selected)?;
         let marks = self
             .snapshot
             .entries
             .iter()
-            .filter(|entry| belongs(entry, group))
+            .filter(|entry| belongs(entry, group) && self.matches_filter(entry))
             .map(|entry| Mark {
                 path: entry.path.clone(),
                 group,
@@ -2911,18 +3692,56 @@ impl App {
     }
 
     fn discard_marks(&mut self, marks: Vec<Mark>) {
-        if let Some((tracked, untracked)) = self.split_marks(marks) {
-            self.overlay = Some(Overlay::Confirm(
-                self.confirm_for(Pending::Discard { tracked, untracked }),
-            ));
+        let mut staged: Vec<String> = Vec::new();
+        let mut tracked: Vec<String> = Vec::new();
+        let mut untracked: Vec<String> = Vec::new();
+        let mut unmerged = None;
+        for mark in marks {
+            let entry = self
+                .snapshot
+                .entries
+                .iter()
+                .find(|entry| entry.path == mark.path);
+            if entry.is_some_and(|entry| entry.kind == Kind::Unmerged) {
+                unmerged = Some(mark.path.clone());
+                continue;
+            }
+            let target = if mark.group == Group::Staged {
+                &mut staged
+            } else if mark.group == Group::Untracked
+                || entry.is_some_and(|entry| entry.kind == Kind::Untracked)
+            {
+                &mut untracked
+            } else {
+                &mut tracked
+            };
+            if !target.contains(&mark.path) {
+                target.push(mark.path);
+            }
         }
+        // A path marked in both Staged and Changes is fully covered by the
+        // staged reset, so it must not be captured/discarded twice.
+        tracked.retain(|path| !staged.contains(path));
+        if let Some(path) = unmerged {
+            self.notice = Some(format!("{path} is unmerged — resolve it first"));
+        }
+        if tracked.is_empty() && untracked.is_empty() && staged.is_empty() {
+            self.notice
+                .get_or_insert_with(|| "nothing selected".to_owned());
+            return;
+        }
+        self.set_overlay(Overlay::Confirm(self.confirm_for(Pending::Discard {
+            tracked,
+            untracked,
+            staged,
+        })));
     }
 
     /// `D`: remove the files from disk. The prompt is the only difference from a
     /// discard — the selection rules are the same.
     pub fn delete_selection(&mut self) {
         if let Some((tracked, untracked)) = self.split_marks(self.selection()) {
-            self.overlay = Some(Overlay::Confirm(
+            self.set_overlay(Overlay::Confirm(
                 self.confirm_for(Pending::DeleteFiles { tracked, untracked }),
             ));
         }
@@ -2995,53 +3814,124 @@ impl App {
         Some((tracked, untracked))
     }
 
+    /// Snapshot one worktree file so a line discard can be put back. Same
+    /// limit and same refusal rule as [`Self::capture_undo`]: no copy, no
+    /// removal. The bytes go through `RestoreFiles`, which writes them back
+    /// without touching the index.
+    fn capture_file_undo(&mut self, path: &str) -> Result<UndoDiscard, ()> {
+        const LIMIT: u64 = 8 * 1024 * 1024;
+        self.undo_discard = None;
+        let full = self.repo.path(path);
+        if std::fs::metadata(&full).is_ok_and(|meta| meta.len() > LIMIT) {
+            return Err(());
+        }
+        match std::fs::read(&full) {
+            Ok(bytes) => Ok(UndoDiscard {
+                patch: String::new(),
+                files: vec![(path.to_owned(), bytes)],
+                staged_patch: String::new(),
+                remove: Vec::new(),
+            }),
+            Err(_) => Err(()),
+        }
+    }
+
     /// Take the copy that makes the coming discard reversible. Runs on the UI
     /// thread, before the job is queued: by the time the worker runs, the only
-    /// copy of those lines is gone.
-    fn capture_undo(&mut self, tracked: &[String], untracked: &[String]) {
+    /// copy of those lines is gone. On any failure the caller must refuse the
+    /// discard: an unrecoverable change must never be removed, and a failed
+    /// capture must not leave a stale undo slot behind.
+    fn capture_undo(
+        &mut self,
+        tracked: &[String],
+        untracked: &[String],
+        staged: &[String],
+    ) -> Result<UndoDiscard, ()> {
         const LIMIT: u64 = 8 * 1024 * 1024;
+        // Any previous undo belongs to a different change. Drop it before
+        // attempting a new capture so a failure never leaves a stale slot that
+        // a later `u` would apply to the wrong files.
         self.undo_discard = None;
         let patch = if tracked.is_empty() {
             String::new()
         } else {
             match self.repo.worktree_patch(tracked) {
                 Ok(patch) => patch,
-                Err(err) => {
-                    self.notice = Some(format!("cannot take an undo copy: {err}"));
-                    return;
-                }
+                Err(_) => return Err(()),
             }
         };
         if patch.len() as u64 > LIMIT {
-            self.notice = Some("the change is too large to undo".to_owned());
-            return;
+            return Err(());
+        }
+        let staged_patch = if staged.is_empty() {
+            String::new()
+        } else {
+            match self.repo.staged_patch(staged) {
+                Ok(patch) => patch,
+                Err(_) => return Err(()),
+            }
+        };
+        if staged_patch.len() as u64 > LIMIT {
+            return Err(());
         }
         let mut files = Vec::new();
         for path in untracked {
-            let full = self.repo.workdir().join(path);
+            let full = self.repo.path(path);
             if std::fs::metadata(&full).is_ok_and(|meta| meta.len() > LIMIT) {
-                self.notice = Some(format!("{path} is too large to undo"));
-                return;
+                return Err(());
             }
-            // Already gone: there is nothing to put back.
-            if let Ok(bytes) = std::fs::read(&full) {
-                files.push((path.clone(), bytes));
+            match std::fs::read(&full) {
+                Ok(bytes) => files.push((path.clone(), bytes)),
+                // An unreadable file cannot be put back. The one exception is
+                // a file that is already gone: there is nothing to restore.
+                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(()),
+                Err(_) => {}
             }
         }
-        if !patch.trim().is_empty() || !files.is_empty() {
-            self.undo_discard = Some(UndoDiscard { files, patch });
+        let mut remove = Vec::new();
+        for path in staged {
+            let full = self.repo.path(path);
+            match std::fs::read(&full) {
+                Ok(bytes) => {
+                    if bytes.len() as u64 > LIMIT {
+                        return Err(());
+                    }
+                    files.push((path.clone(), bytes));
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => remove.push(path.clone()),
+                Err(_) => return Err(()),
+            }
         }
+        Ok(UndoDiscard {
+            files,
+            patch,
+            staged_patch,
+            remove,
+        })
     }
 
     /// Put back what the last discard removed. The tracked half is replayed as
-    /// a patch, the untracked half is written back as bytes; both go through the
-    /// write queue so a stage queued behind them cannot interleave.
+    /// a patch, and whole files are written back as bytes — that half also
+    /// carries the snapshot a line discard takes, because the reverse patch
+    /// cannot be replayed forward once the unselected changes stay in place.
+    /// Both go through the write queue so a stage queued behind them cannot
+    /// interleave.
     pub fn restore_discarded(&mut self) {
         let Some(undo) = self.undo_discard.take() else {
             self.notice = Some("nothing to undo".to_owned());
             return;
         };
         let mut parts = Vec::new();
+        if !undo.staged_patch.trim().is_empty() {
+            self.submit(Op::ApplyCached {
+                patch: undo.staged_patch,
+                reverse: false,
+            });
+            parts.push("the staged changes");
+        }
+        if !undo.remove.is_empty() {
+            self.submit(Op::DeleteFiles(undo.remove));
+        }
         if !undo.patch.trim().is_empty() {
             self.submit(Op::ApplyWorktree {
                 patch: undo.patch,
@@ -3052,11 +3942,7 @@ impl App {
         if !undo.files.is_empty() {
             let count = undo.files.len();
             self.submit(Op::RestoreFiles(undo.files));
-            parts.push(if count == 1 {
-                "the untracked file"
-            } else {
-                "the untracked files"
-            });
+            parts.push(if count == 1 { "the file" } else { "the files" });
         }
         self.notice = Some(format!("restoring {}", parts.join(" and ")));
     }
@@ -3127,9 +4013,23 @@ impl App {
         // One file is one decision: a plain yes or no. Only a delete of
         // untracked files keeps a heavier confirmation below.
         let (verb, tracked, untracked) = match &pending {
-            Pending::Discard { tracked, untracked } => ("discard", tracked, untracked),
-            Pending::DeleteFiles { tracked, untracked } => ("delete", tracked, untracked),
-            _ => ("", &Vec::new(), &Vec::new()),
+            Pending::Discard {
+                tracked,
+                untracked,
+                staged,
+            } => {
+                let all: Vec<String> = tracked
+                    .iter()
+                    .chain(untracked)
+                    .chain(staged)
+                    .cloned()
+                    .collect();
+                ("discard", all, Vec::new())
+            }
+            Pending::DeleteFiles { tracked, untracked } => {
+                ("delete", tracked.clone(), untracked.clone())
+            }
+            _ => ("", Vec::new(), Vec::new()),
         };
         if !verb.is_empty() && tracked.len() + untracked.len() == 1 {
             let only = tracked.first().or_else(|| untracked.first());
@@ -3185,18 +4085,10 @@ impl App {
             (self.selected, anchor)
         };
         for row in start..=end {
-            let Some(Row::Entry { index, .. }) = self.rows.get(row) else {
-                continue;
-            };
-            let Some(group) = self.group_at(row) else {
-                continue;
-            };
-            let mark = Mark {
-                path: self.snapshot.entries[*index].path.clone(),
-                group,
-            };
-            if !self.marked.contains(&mark) {
-                self.marked.push(mark);
+            for mark in self.marks_for_row(row) {
+                if !self.marked.contains(&mark) {
+                    self.marked.push(mark);
+                }
             }
         }
     }
@@ -3209,13 +4101,23 @@ impl App {
         };
         match composer.handle_key(key) {
             crate::ui::commit::Action::None => {}
-            crate::ui::commit::Action::Cancel => self.overlay = None,
+            crate::ui::commit::Action::Cancel => {
+                self.overlay = None;
+                // A cancelled draft must not push whatever gets committed
+                // later by a different route.
+                self.push_after_commit = false;
+            }
             crate::ui::commit::Action::Submit => self.submit_composer(),
         }
         true
     }
 
     fn handle_confirm_key(&mut self, key: KeyEvent) -> bool {
+        // Both confirmations cancel on ctrl-c: a typed name and a plain yes/no
+        // are the same decision, and neither should append `c` to the buffer.
+        if key.modifiers.contains(KeyModifiers::CONTROL) && matches!(key.code, KeyCode::Char('c')) {
+            return self.ctrl_c();
+        }
         let Some(Overlay::Confirm(confirm)) = self.overlay.take() else {
             return false;
         };
@@ -3225,7 +4127,7 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc | KeyCode::Char('q') => {
                     self.notice = Some("cancelled".to_owned());
                 }
-                _ => self.overlay = Some(Overlay::Confirm(Confirm::YesNo { pending, hint })),
+                _ => self.set_overlay(Overlay::Confirm(Confirm::YesNo { pending, hint })),
             },
             Confirm::Typed {
                 pending,
@@ -3233,9 +4135,14 @@ impl App {
                 mut typed,
             } => match key.code {
                 KeyCode::Esc => self.notice = Some("cancelled".to_owned()),
+                // A branch name or path can contain `q`; only an empty buffer
+                // treats it as the cancel key.
+                KeyCode::Char('q') if typed.is_empty() => {
+                    self.notice = Some("cancelled".to_owned());
+                }
                 KeyCode::Backspace => {
                     typed.pop();
-                    self.overlay = Some(Overlay::Confirm(Confirm::Typed {
+                    self.set_overlay(Overlay::Confirm(Confirm::Typed {
                         pending,
                         expected,
                         typed,
@@ -3244,22 +4151,29 @@ impl App {
                 KeyCode::Enter if typed == expected => self.run_pending(pending),
                 KeyCode::Enter => {
                     self.notice = Some(format!("type {expected} exactly, then Enter"));
-                    self.overlay = Some(Overlay::Confirm(Confirm::Typed {
+                    self.set_overlay(Overlay::Confirm(Confirm::Typed {
                         pending,
                         expected,
                         typed: String::new(),
                     }));
                 }
-                KeyCode::Char(ch) => {
+                KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.set_overlay(Overlay::Confirm(Confirm::Typed {
+                        pending,
+                        expected,
+                        typed: String::new(),
+                    }));
+                }
+                KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                     typed.push(ch);
-                    self.overlay = Some(Overlay::Confirm(Confirm::Typed {
+                    self.set_overlay(Overlay::Confirm(Confirm::Typed {
                         pending,
                         expected,
                         typed,
                     }));
                 }
                 _ => {
-                    self.overlay = Some(Overlay::Confirm(Confirm::Typed {
+                    self.set_overlay(Overlay::Confirm(Confirm::Typed {
                         pending,
                         expected,
                         typed,
@@ -3280,7 +4194,27 @@ impl App {
     }
 
     pub fn cancel_jobs(&mut self) {
-        let cancelled = self.jobs.cancel_pending();
+        // Walk the cancelled ops *directly*: a queued commit still owns its
+        // draft, and a queued delete still owns its pending undo token. No
+        // synthetic outcome is produced for the running job — it keeps going.
+        let ops = self.jobs.cancel_pending_ops();
+        let cancelled = ops.len();
+        let mut labels = std::collections::HashSet::new();
+        let mut draft = None;
+        for op in &ops {
+            labels.insert(op.label());
+            if matches!(op, Op::Commit { .. }) && draft.is_none() {
+                draft = self.retry_composer.take();
+            }
+        }
+        if let Some(draft) = draft {
+            self.set_overlay(Overlay::Composer(draft));
+        }
+        self.pending_undo_branch
+            .retain(|label, _| !labels.contains(label));
+        self.pending_undo_stash
+            .retain(|label, _| !labels.contains(label));
+        // Notice last: cleanup above must not be mistaken for a user message.
         self.notice = Some(if cancelled == 0 {
             "no queued writes to cancel".to_owned()
         } else {
@@ -3290,23 +4224,54 @@ impl App {
 
     fn run_pending(&mut self, pending: Pending) {
         match pending {
-            Pending::Discard { tracked, untracked } => {
-                self.clear_marks();
-                self.capture_undo(&tracked, &untracked);
-                self.submit(Op::Discard { tracked, untracked });
+            Pending::Discard {
+                tracked,
+                untracked,
+                staged,
+            } => {
+                // Nothing is removed unless a full undo copy exists. `capture_undo`
+                // drops the old slot first so a failure can never leave a stale
+                // snapshot that a later `u` would apply to the wrong files.
+                match self.capture_undo(&tracked, &untracked, &staged) {
+                    Ok(undo) => {
+                        self.undo_discard = Some(undo);
+                        self.submit(Op::Discard {
+                            tracked,
+                            untracked,
+                            staged,
+                        });
+                    }
+                    Err(()) => {
+                        self.notice =
+                            Some("cannot make an undo copy; nothing was removed".to_owned());
+                    }
+                }
             }
             Pending::DeleteFiles { tracked, untracked } => {
                 let mut paths = tracked;
                 paths.extend(untracked);
-                self.clear_marks();
                 self.submit(Op::DeleteFiles(paths));
             }
-            Pending::DiscardPatch { patch } => {
+            Pending::DiscardPatch { path, patch } => {
                 self.end_line_selection();
-                self.submit(Op::ApplyWorktree {
-                    patch,
-                    reverse: true,
-                });
+                // A line discard is as undoable as a whole-file one. The patch
+                // cannot be replayed forward: it was built with the unselected
+                // changes kept on the far side, so `git apply` has nothing to
+                // match after they are already in the file. The file bytes are
+                // the exact inverse, so snapshot them instead.
+                match self.capture_file_undo(&path) {
+                    Ok(undo) => {
+                        self.undo_discard = Some(undo);
+                        self.submit(Op::ApplyWorktree {
+                            patch,
+                            reverse: true,
+                        });
+                    }
+                    Err(()) => {
+                        self.notice =
+                            Some("cannot make an undo copy; nothing was removed".to_owned());
+                    }
+                }
             }
             Pending::UndoCommit => self.submit(Op::UndoCommit),
             Pending::Reset { mode, rev } => self.submit(Op::Reset { mode, rev }),
@@ -3316,12 +4281,15 @@ impl App {
             Pending::DeleteBranch { name, force } => {
                 // Capture before the branch is gone: after `d` the name points
                 // at nothing, and the oid is the only handle on the commits.
-                self.undo_branch = self
-                    .repo
-                    .resolve_full_rev(&name)
-                    .ok()
-                    .map(|oid| (name.clone(), oid));
-                self.submit(Op::DeleteBranch { name, force });
+                // Install it only when the delete succeeds — see `after_jobs`.
+                let op = Op::DeleteBranch {
+                    name: name.clone(),
+                    force,
+                };
+                if let Ok(oid) = self.repo.resolve_full_rev(&name) {
+                    self.pending_undo_branch.insert(op.label(), (name, oid));
+                }
+                self.submit(op);
             }
             Pending::DeleteTag(name) => self.submit(Op::DeleteTag(name)),
             Pending::RemoveRemote(name) => self.submit(Op::RemoveRemote(name)),
@@ -3333,16 +4301,18 @@ impl App {
                     .find(|entry| entry.reference == reference)
                     .map(|entry| entry.subject.clone())
                     .unwrap_or_default();
-                self.undo_stash =
-                    self.repo
-                        .resolve_full_rev(&reference)
-                        .ok()
-                        .map(|oid| UndoStash {
+                let op = Op::StashDrop(reference.clone());
+                if let Ok(oid) = self.repo.resolve_full_rev(&reference) {
+                    self.pending_undo_stash.insert(
+                        op.label(),
+                        UndoStash {
                             reference: reference.clone(),
                             oid,
                             subject,
-                        });
-                self.submit(Op::StashDrop(reference));
+                        },
+                    );
+                }
+                self.submit(op);
             }
             Pending::Merge(rev) => self.submit(Op::Merge(rev)),
             Pending::Rebase(rev) => self.submit(Op::Rebase(rev)),
@@ -3360,13 +4330,60 @@ impl App {
 
     // ---- commit -------------------------------------------------------
 
+    /// The Commit split-button's three choices, in menu order.
+    pub const COMMIT_MENU_ITEMS: [&'static str; 3] = ["Commit", "Amend", "Commit and Push"];
+
+    /// Open the Commit split-button menu (chevron click, or `C` in the
+    /// changes list).
+    pub fn open_commit_menu(&mut self) {
+        self.set_overlay(Overlay::CommitMenu { selected: 0 });
+    }
+
+    fn handle_commit_menu_key(&mut self, key: KeyEvent) -> bool {
+        let Some(Overlay::CommitMenu { selected }) = self.overlay.take() else {
+            return false;
+        };
+        let last = Self::COMMIT_MENU_ITEMS.len() - 1;
+        match key.code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                let selected = (selected + 1).min(last);
+                self.set_overlay(Overlay::CommitMenu { selected });
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                let selected = selected.saturating_sub(1);
+                self.set_overlay(Overlay::CommitMenu { selected });
+            }
+            KeyCode::Enter => self.run_commit_menu_item(selected),
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('C') => {}
+            _ => self.set_overlay(Overlay::CommitMenu { selected }),
+        }
+        true
+    }
+
+    fn run_commit_menu_item(&mut self, selected: usize) {
+        self.overlay = None;
+        match selected {
+            1 => self.open_composer(true),
+            2 => {
+                self.push_after_commit = true;
+                self.open_composer(false);
+                if !matches!(self.overlay, Some(Overlay::Composer(_))) {
+                    // Nothing staged: the composer refused, so the push
+                    // promise must not outlive the attempt.
+                    self.push_after_commit = false;
+                }
+            }
+            _ => self.open_composer(false),
+        }
+    }
+
     pub fn open_composer(&mut self, amend: bool) {
         self.notice = None;
         if amend {
             match self.repo.last_commit_message() {
                 Ok(message) => {
                     let composer = Composer::from_message(&message, true);
-                    self.overlay = Some(Overlay::Composer(composer));
+                    self.set_overlay(Overlay::Composer(composer));
                 }
                 Err(err) => self.notice = Some(format!("could not read the last message: {err}")),
             }
@@ -3376,7 +4393,7 @@ impl App {
             self.notice = Some("nothing staged — stage a change first".to_owned());
             return;
         }
-        self.overlay = Some(Overlay::Composer(Composer::new()));
+        self.set_overlay(Overlay::Composer(Composer::new()));
     }
 
     fn submit_composer(&mut self) {
@@ -3417,7 +4434,7 @@ impl App {
             }
         }
         let pending = Pending::UndoCommit;
-        self.overlay = Some(Overlay::Confirm(Confirm::YesNo {
+        self.set_overlay(Overlay::Confirm(Confirm::YesNo {
             hint: "undo the last commit (keeps it staged)? y yes · n no".to_owned(),
             pending,
         }));
@@ -3587,6 +4604,7 @@ impl App {
             self.notice = Some("no lines selected".to_owned());
             return;
         }
+        let path = diff.path.clone();
         let patch_text = match crate::diff::patch::build_reverse(&diff.patch, &selections) {
             Ok(text) => text,
             Err(err) => {
@@ -3594,43 +4612,35 @@ impl App {
                 return;
             }
         };
-        let pending = Pending::DiscardPatch { patch: patch_text };
-        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
+        let pending = Pending::DiscardPatch {
+            path,
+            patch: patch_text,
+        };
+        self.set_overlay(Overlay::Confirm(self.confirm_for(pending)));
     }
 
     fn move_selection(&mut self, delta: isize) {
         if self.rows.is_empty() {
             return;
         }
-        let mut index = self.selected as isize;
-        loop {
-            index += delta;
-            if index < 0 || index as usize >= self.rows.len() {
-                // Walking off the end lands on the nearest entry instead of
-                // pretending the key did nothing.
-                let edge = if delta < 0 { 0 } else { self.rows.len() - 1 };
-                let found = if delta < 0 {
-                    (0..=edge)
-                        .rev()
-                        .find(|row| !matches!(self.rows[*row], Row::Header { .. }))
-                } else {
-                    (edge..self.rows.len())
-                        .find(|row| !matches!(self.rows[*row], Row::Header { .. }))
-                };
-                if let Some(row) = found {
-                    self.selected = row;
-                    self.keep_cursor_visible();
-                    self.queue_preview();
-                }
-                return;
-            }
-            if !matches!(self.rows[index as usize], Row::Header { .. }) {
-                self.selected = index as usize;
-                self.keep_cursor_visible();
-                self.queue_preview();
-                return;
-            }
+        let candidates: Vec<usize> = (0..self.rows.len())
+            .filter(|row| !matches!(self.rows[*row], Row::Header { .. }))
+            .collect();
+        if candidates.is_empty() {
+            return;
         }
+        let current = candidates
+            .iter()
+            .position(|row| *row == self.selected)
+            .unwrap_or(0);
+        let next = (current as isize + delta).clamp(0, candidates.len() as isize - 1) as usize;
+        let row = candidates[next];
+        if row == self.selected {
+            return;
+        }
+        self.selected = row;
+        self.keep_cursor_visible();
+        self.queue_preview();
     }
 
     /// Move the cursor to the first entry of the next (or previous) group.
@@ -3641,6 +4651,9 @@ impl App {
             Group::Conflicts,
             Group::Untracked,
         ];
+        // In stacked workbench a row value can appear in both panes, so the
+        // group must come from the selected *index*, not from searching for an
+        // equal row (that always found the first copy — usually Staged).
         let current = self.group_at(self.selected);
         let target = if forward {
             groups
@@ -3661,9 +4674,9 @@ impl App {
         let Some(group) = target else {
             return;
         };
-        if let Some(index) = self.rows.iter().position(|row| match row {
-            Row::Header { .. } => false,
-            _ => self.group_at_row(row) == Some(group),
+        if let Some(index) = self.rows.iter().enumerate().find_map(|(index, row)| {
+            (!matches!(row, Row::Header { .. }) && self.group_at(index) == Some(group))
+                .then_some(index)
         }) {
             self.selected = index;
             self.keep_cursor_visible();
@@ -3672,28 +4685,22 @@ impl App {
     }
 
     fn has_entries(&self, group: Group) -> bool {
-        self.rows
-            .iter()
-            .any(|row| !matches!(row, Row::Header { .. }) && self.group_at_row(row) == Some(group))
-    }
-
-    /// Which group a row belongs to, without needing its index.
-    fn group_at_row(&self, row: &Row) -> Option<Group> {
-        let position = self.rows.iter().position(|candidate| candidate == row)?;
-        self.group_at(position)
+        (0..self.rows.len()).any(|index| self.group_at(index) == Some(group))
     }
 
     fn select_edge(&mut self, last: bool) {
-        let position = if last {
-            self.rows
-                .iter()
-                .rposition(|row| !matches!(row, Row::Header { .. }))
+        let candidates: Vec<usize> = (0..self.rows.len())
+            .filter(|row| !matches!(self.rows[*row], Row::Header { .. }))
+            .collect();
+        let index = if last {
+            candidates.last().copied()
         } else {
-            self.rows
-                .iter()
-                .position(|row| !matches!(row, Row::Header { .. }))
+            candidates.first().copied()
         };
-        if let Some(index) = position {
+        if let Some(index) = index {
+            if index == self.selected {
+                return;
+            }
             self.selected = index;
             self.keep_cursor_visible();
             self.queue_preview();
@@ -3705,11 +4712,14 @@ impl App {
     /// Switch places. `Changes` refreshes the worktree on the way back, because
     /// a checkout or reset done from the history pane rewrites it.
     pub fn enter_place(&mut self, place: Place) {
+        self.pending_g = false;
+        self.pending_bracket = None;
         self.place = place;
         match place {
             Place::History => {
                 self.overlay = None;
                 self.focus = Focus::Worktree;
+                self.history.layout = self.diff_layout;
                 // Always re-read: a commit made in the worktree pane changes
                 // what the log should show, and `reload` keeps the cursor on
                 // the same commit when it is still in the list.
@@ -3720,31 +4730,37 @@ impl App {
                 // A pattern typed in a previous visit would narrow the list
                 // before the user has seen it; the place starts whole.
                 self.branches.set_filter(String::new());
+                self.branches.clamp_offset_to(self.branches_height);
                 self.branches.reload(&self.repo);
             }
             Place::Stash => {
                 self.overlay = None;
                 self.stash.set_filter(String::new());
+                self.stash.clamp_offset_to(self.stash_height);
                 self.stash.reload(&self.repo);
-                self.stash.load_stats(&self.repo);
+                let height = self.stash_height.max(self.screen_height);
+                self.stash.load_visible_stats(&self.repo, height);
             }
             Place::Merge => {
                 self.overlay = None;
-                // Entering the place is how a user says "show me the conflicts";
-                // the first one is the only sensible default, and an already
-                // open file is kept so a detour through another place does not
-                // throw the choices away.
-                let still = self
-                    .resolver
-                    .as_ref()
-                    .map(|resolver| resolver.path.clone())
-                    .filter(|path| !path.is_empty());
-                let path = still.or_else(|| self.first_conflict());
-                match path {
-                    Some(path) => self.open_resolver(&path),
-                    None => {
-                        self.resolver = None;
-                        self.notice = Some("no conflicted files".to_owned());
+                // Keep an already open resolver only while its file is still
+                // unmerged: reopening it would throw away unsaved choices. A
+                // resolved or stale file is replaced by the first conflict,
+                // with any still-valid decisions replayed by `reopen_resolver`.
+                let still_unmerged = self.resolver.as_ref().is_some_and(|resolver| {
+                    !resolver.path.is_empty()
+                        && self.snapshot.entries.iter().any(|entry| {
+                            entry.kind == Kind::Unmerged && entry.path == resolver.path
+                        })
+                });
+                if !still_unmerged {
+                    let old = self.resolver.take();
+                    match self.first_conflict() {
+                        Some(path) => self.reopen_resolver(&path, old),
+                        None => {
+                            self.resolver = None;
+                            self.notice = Some("no conflicted files".to_owned());
+                        }
                     }
                 }
             }
@@ -3764,23 +4780,57 @@ impl App {
         if let Err(err) = self.refresh_quiet() {
             self.notice = Some(format!("refresh failed: {err}"));
         }
-        self.history.reload(&self.repo);
-        self.branches.reload(&self.repo);
-        self.stash.reload(&self.repo);
+        // Only the visible place is reloaded after a write: the other places
+        // reload on `enter_place`, so paying for history/branches/stash git
+        // processes after every stage or commit is wasted on large repos.
+        match self.place {
+            Place::History => self.history.reload(&self.repo),
+            Place::Branches => self.branches.reload(&self.repo),
+            Place::Stash => {
+                self.stash.reload(&self.repo);
+                if self.stash.peek.is_none() {
+                    let height = self.stash_height.max(self.screen_height);
+                    self.stash.load_visible_stats(&self.repo, height);
+                }
+            }
+            Place::Changes | Place::Merge => {}
+        }
         // A finished continue/abort leaves the resolver stale: reload the file
         // that is open, and drop it when it is no longer conflicted at all.
-        if let Some(path) = self.resolver.as_ref().map(|resolver| resolver.path.clone()) {
-            let still = self
-                .snapshot
-                .entries
-                .iter()
-                .any(|entry| entry.kind == Kind::Unmerged && entry.path == path);
-            if still {
-                self.open_resolver(&path);
-            } else {
-                self.resolver = None;
+        // `reopen_resolver` is the single place that both checks the file is
+        // still unmerged and replays unchanged decisions, shared with entering
+        // the Merge place.
+        if let Some(old) = self.resolver.take() {
+            let path = old.path.clone();
+            self.reopen_resolver(&path, Some(old));
+        }
+    }
+
+    /// Reopen the resolver at `path` and replay decisions from `old` only onto
+    /// blocks that are provably the same conflict. A file that is no longer
+    /// unmerged leaves the resolver closed. Shared by `reload_places` and
+    /// `enter_place(Merge)` so the two cannot drift apart.
+    fn reopen_resolver(&mut self, path: &str, old: Option<Resolver>) {
+        let still_unmerged = self
+            .snapshot
+            .entries
+            .iter()
+            .any(|entry| entry.kind == Kind::Unmerged && entry.path == path);
+        if !still_unmerged {
+            self.resolver = None;
+            return;
+        }
+        self.open_resolver(path);
+        let (Some(old), Some(resolver)) = (old, self.resolver.as_mut()) else {
+            return;
+        };
+        for (index, choice, identity) in old.decisions() {
+            if identity.matches(resolver, index) {
+                resolver.file.choose(index, choice);
             }
         }
+        resolver.selected = old.selected.min(resolver.conflicts().saturating_sub(1));
+        resolver.saved = old.saved;
     }
 
     // ---- branches, remotes, tags ---------------------------------------
@@ -3795,6 +4845,7 @@ impl App {
                 // the same order `/` and `esc` have in the patch.
                 if self.branches.filtering_list() {
                     self.branches.set_filter(String::new());
+                    self.branches.clamp_offset_to(self.branches_height);
                 } else {
                     self.enter_place(Place::Changes);
                 }
@@ -3823,13 +4874,51 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => self.branches.select_edge(true, height),
             KeyCode::Char('r') => self.branches.reload(&self.repo),
             KeyCode::Char('f') => self.start_sync(SyncRequest::new(sync::Kind::Fetch)),
-            KeyCode::Char('p') => self.push_current(),
-            KeyCode::Char('P') => self.push_current_force(),
+            KeyCode::Char('p') => match self.branches.section {
+                Section::Tags => {
+                    let Some(tag) = self.branches.selected_tag().map(|t| t.name.clone()) else {
+                        return true;
+                    };
+                    let Some(remote) = self.branches.default_remote().map(str::to_owned) else {
+                        self.notice = Some("no remote configured".to_owned());
+                        return true;
+                    };
+                    self.submit(Op::PushTag { remote, tag });
+                }
+                _ => self.push_current(),
+            },
+            KeyCode::Char('P') => match self.branches.section {
+                Section::Remotes => {
+                    let mut request = SyncRequest::new(sync::Kind::Fetch);
+                    request.prune = true;
+                    self.start_sync(request);
+                }
+                _ => self.push_current_force(),
+            },
             KeyCode::Char('l') => self.start_sync(SyncRequest::new(sync::Kind::Pull)),
             KeyCode::Char('n') => self.new_ref_prompt(),
-            KeyCode::Char('R') => self.start_prompt(PromptKind::RenameBranch {
-                from: self.branches.selected_name().unwrap_or_default().to_owned(),
-            }),
+            KeyCode::Char('R') => match self.branches.section {
+                Section::Local => self.start_prompt(PromptKind::RenameBranch {
+                    from: self.branches.selected_name().unwrap_or_default().to_owned(),
+                }),
+                Section::Remotes => {
+                    if let Some(remote) = self.branches.selected_remote() {
+                        if remote.is_head {
+                            self.notice = Some(
+                                "that is a symbolic ref, not a remote you can rename".to_owned(),
+                            );
+                        } else {
+                            self.start_prompt(PromptKind::RenameRemote {
+                                from: remote.remote.clone(),
+                            });
+                        }
+                    }
+                }
+                Section::Tags => {
+                    self.notice =
+                        Some("tags cannot be renamed — delete it and make a new one".to_owned());
+                }
+            },
             KeyCode::Char('d') => self.delete_selected_ref(),
             // `U` is the second action of a section: upstream for a branch,
             // the url for a remote. `u` below is the undo, everywhere.
@@ -3857,6 +4946,7 @@ impl App {
         match self.branches.section {
             Section::Local => self.start_prompt(PromptKind::Branch {
                 at: "HEAD".to_owned(),
+                track: None,
             }),
             Section::Remotes => self.start_prompt(PromptKind::AddRemote {
                 name: String::new(),
@@ -3891,13 +4981,14 @@ impl App {
                     return;
                 };
                 if remote.is_head {
-                    self.notice = Some("that is a symbolic ref, not a branch".to_owned());
+                    self.notice = Some("that is a symbolic ref, not a remote".to_owned());
                     return;
                 }
-                self.notice = Some(
-                    "delete a remote-tracking branch with `git fetch --prune` on the remote"
-                        .to_owned(),
-                );
+                // `d` on a remote removes the remote itself (and its tracking
+                // branches with it). Deleting one tracking branch is a job for
+                // `fetch --prune`, which this list cannot express per row.
+                let pending = Pending::RemoveRemote(remote.remote.clone());
+                self.ask(pending);
             }
             Section::Tags => {
                 let Some(tag) = self.branches.selected_tag() else {
@@ -3938,10 +5029,11 @@ impl App {
                 if remote.is_head {
                     return;
                 }
-                // `origin/feature` → a local branch `feature` that tracks it, the
-                // same gesture VS Code offers for a remote branch.
+                // `origin/feature` → a local branch `feature` that tracks it,
+                // the same gesture VS Code offers for a remote branch.
                 self.start_prompt(PromptKind::Branch {
                     at: remote.name.clone(),
+                    track: Some(remote.name.clone()),
                 });
             }
             Section::Tags => {
@@ -3978,6 +5070,7 @@ impl App {
             KeyCode::Esc => {
                 if self.stash.filtering_list() {
                     self.stash.set_filter(String::new());
+                    self.stash.clamp_offset_to(self.stash_height);
                 } else {
                     self.enter_place(Place::Changes);
                 }
@@ -4002,13 +5095,11 @@ impl App {
             }
             KeyCode::Char('r') => {
                 self.stash.reload(&self.repo);
-                self.stash.load_stats(&self.repo);
+                self.stash.load_visible_stats(&self.repo, height);
             }
-            KeyCode::Char('s') => {
-                self.overlay = Some(Overlay::Scope(ScopeMenu {
-                    scope: self.stash.scope,
-                }))
-            }
+            KeyCode::Char('s') => self.set_overlay(Overlay::Scope(ScopeMenu {
+                scope: self.stash.scope,
+            })),
             KeyCode::Char('a') => {
                 if let Some(reference) = self.stash.selected_reference() {
                     self.submit(Op::StashApply(Some(reference.to_owned())));
@@ -4065,11 +5156,7 @@ impl App {
                 self.stash.open_selected_file(self.diff_layout);
             }
             KeyCode::Char('g') | KeyCode::Home => {
-                if let Some(peek) = &mut self.stash.peek {
-                    peek.selected = 0;
-                    peek.offset = 0;
-                }
-                self.stash.open_selected_file(self.diff_layout);
+                self.stash.peek_edge(false, height, self.diff_layout);
             }
             // Sideways, the same keys as in the worktree patch.
             KeyCode::Char('>') | KeyCode::Char('l') | KeyCode::Right => self.diff_scroll(8),
@@ -4078,16 +5165,7 @@ impl App {
             KeyCode::Char('L') => self.diff_scroll(self.page_width() as isize / 2),
             KeyCode::Char('0') => self.diff_scroll_start(),
             KeyCode::Char('G') | KeyCode::End => {
-                let last = self
-                    .stash
-                    .peek
-                    .as_ref()
-                    .map(|peek| peek.files.len().saturating_sub(1))
-                    .unwrap_or(0);
-                if let Some(peek) = &mut self.stash.peek {
-                    peek.selected = last;
-                }
-                self.stash.open_selected_file(self.diff_layout);
+                self.stash.peek_edge(true, height, self.diff_layout);
             }
             _ => return false,
         }
@@ -4109,7 +5187,7 @@ impl App {
                     KeyCode::Char('t') => Scope::Tracked,
                     _ => Scope::Untracked,
                 };
-                self.overlay = Some(Overlay::Scope(menu));
+                self.set_overlay(Overlay::Scope(menu));
                 return true;
             }
             KeyCode::Enter => {
@@ -4120,7 +5198,7 @@ impl App {
                 });
             }
             _ => {
-                self.overlay = Some(Overlay::Scope(menu));
+                self.set_overlay(Overlay::Scope(menu));
                 return false;
             }
         }
@@ -4164,6 +5242,13 @@ impl App {
     }
 
     fn handle_merge_key(&mut self, key: KeyEvent, _ctrl: bool) -> bool {
+        // `c` must work with no resolver open too: once every conflict is
+        // staged the resolver is closed, but the merge is still in progress.
+        // Handle it before the destructure below, which otherwise returns early.
+        if key.code == KeyCode::Char('c') {
+            self.request_continue();
+            return true;
+        }
         let Some(resolver) = self.resolver.as_mut() else {
             // Nothing to resolve: `esc` leaves, anything else explains why the
             // keys do nothing instead of failing silently.
@@ -4175,9 +5260,16 @@ impl App {
             return true;
         };
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => {
+            KeyCode::Char('q') => {
                 self.overlay = None;
                 self.request_quit();
+            }
+            KeyCode::Esc => {
+                // Esc walks back one level: it leaves the resolver (keeping
+                // its unsaved choices until the user comes back) without
+                // quitting the app.
+                self.overlay = None;
+                self.enter_place(Place::Changes);
             }
             KeyCode::Char('j') | KeyCode::Down => resolver.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => resolver.move_selection(-1),
@@ -4198,20 +5290,42 @@ impl App {
                 Err(err) => self.notice = Some(format!("save failed: {err}")),
             },
             KeyCode::Char('m') => {
-                let path = resolver.path.clone();
-                match resolver.save(&self.repo) {
-                    Ok(()) => {
-                        self.notice = Some(format!("saved and staged {path}"));
-                        // Staging clears the unmerged index entries, which is
-                        // what makes the file count as resolved downstream.
-                        self.submit(Op::Stage(vec![path]));
-                        self.advance_resolver();
+                // Refuse before touching the file: saving with markers still
+                // in it would stage a broken resolution. The resolver stays
+                // open so the user can pick the remaining sides.
+                let unresolved = resolver.unresolved();
+                if unresolved > 0 {
+                    self.notice = Some(Self::unresolved_continue_notice(unresolved));
+                } else {
+                    let path = resolver.path.clone();
+                    match resolver.save(&self.repo) {
+                        Ok(()) => {
+                            self.notice = Some(format!("saved and staged {path}"));
+                            // Staging clears the unmerged index entries, which is
+                            // what makes the file count as resolved downstream.
+                            // Defer closing the resolver until the stage lands:
+                            // in headless replay `submit` runs inline and the
+                            // outcome is delivered to `after_jobs` immediately.
+                            // Arm the latch before submitting: in frame replay
+                            // the outcome is delivered inline by `submit`.
+                            let id = self.jobs.peek_next_id();
+                            self.pending_resolver_stage = Some(id);
+                            if self.synchronous {
+                                let outcomes = self.jobs.run_blocking(Op::Stage(vec![path]));
+                                self.after_jobs(outcomes);
+                            } else {
+                                self.jobs.submit(Op::Stage(vec![path]));
+                            }
+                        }
+                        Err(err) => self.notice = Some(format!("save failed: {err}")),
                     }
-                    Err(err) => self.notice = Some(format!("save failed: {err}")),
                 }
             }
-            KeyCode::Char('c') => self.request_continue(),
             KeyCode::Char('a') => self.request_abort(),
+            KeyCode::Char('e') => {
+                let path = resolver.path.clone();
+                self.open_path_in_editor(&path, None);
+            }
             KeyCode::Char('n') => self.advance_resolver(),
             _ => return false,
         }
@@ -4237,26 +5351,33 @@ impl App {
         }
     }
 
+    /// One wording for refusing to continue with markers still in the tree.
+    /// Both `m` and `c` use it so the reason cannot drift between the two.
+    fn unresolved_continue_notice(count: usize) -> String {
+        format!(
+            "{count} conflict{} still unresolved — resolve them, then s to save and m to stage",
+            plural(count)
+        )
+    }
+
     fn request_continue(&mut self) {
-        let Some(resolver) = self.resolver.as_ref() else {
-            self.notice = Some("no conflicted file is open".to_owned());
-            return;
-        };
-        // Continuing with markers still in the tree is how a broken merge gets
-        // committed; the count is the reason, so name it.
-        if resolver.unresolved() > 0 {
-            self.notice = Some(format!(
-                "{} conflict{} still unresolved — resolve them, then s to save and m to stage",
-                resolver.unresolved(),
-                plural(resolver.unresolved())
-            ));
+        // A resolver with markers left refuses; one that is fully decided, or
+        // no resolver at all while an operation is in flight, continues. With
+        // no resolver and no operation there is nothing to continue.
+        if let Some(resolver) = self.resolver.as_ref() {
+            if resolver.unresolved() > 0 {
+                self.notice = Some(Self::unresolved_continue_notice(resolver.unresolved()));
+                return;
+            }
+        } else if self.repo.operation().is_none() {
+            self.notice = Some("no operation to continue".to_owned());
             return;
         }
         self.submit(Op::Continue);
     }
 
     fn request_abort(&mut self) {
-        self.overlay = Some(Overlay::Confirm(Confirm::YesNo {
+        self.set_overlay(Overlay::Confirm(Confirm::YesNo {
             pending: Pending::Abort,
             hint: "abort the operation — the work in it is lost? y yes · n no".to_owned(),
         }));
@@ -4321,6 +5442,7 @@ impl App {
                             ));
                             self.auth = self.sync_request.clone();
                         } else {
+                            self.auth = None;
                             self.notice = Some(err);
                         }
                     }
@@ -4346,6 +5468,9 @@ impl App {
         if !branch.is_empty() {
             request = request.with_branch(branch);
         }
+        // A branch with no upstream is being published for the first time:
+        // set it up so later pushes and ahead/behind counts have a target.
+        request.set_upstream = self.snapshot.upstream.is_none();
         self.start_sync(request);
     }
 
@@ -4380,6 +5505,10 @@ impl App {
     /// screen, git owns the tty and can ask for a password or a host-key
     /// confirmation, and the UI comes back with the result.
     pub fn take_passthrough(&mut self) -> Option<SyncRequest> {
+        if !self.passthrough_requested {
+            return None;
+        }
+        self.passthrough_requested = false;
         self.auth.take()
     }
 
@@ -4406,7 +5535,7 @@ impl App {
     /// when the file is saved; `GIT_DIFF_EDITOR_SUSPEND=1` opts into the
     /// handover instead.
     fn open_in_editor(&mut self) {
-        let Some(path) = self.selected_path() else {
+        let Some(path) = self.selected_path().map(str::to_owned) else {
             self.notice = Some(match self.rows.get(self.selected) {
                 Some(Row::Dir { .. }) => "a folder is not a file — pick one inside it".to_owned(),
                 _ => "nothing to open".to_owned(),
@@ -4418,8 +5547,20 @@ impl App {
             .as_ref()
             .filter(|diff| diff.path == path)
             .and_then(|diff| diff.cursor_line());
+        self.open_path_in_editor(&path, line);
+    }
+
+    /// Hand one repository path to `$EDITOR`. Shared by the worktree list, the
+    /// diff pane and the conflict resolver: all three hand the terminal over the
+    /// same way, so the suspend/resume path must not be copied.
+    fn open_path_in_editor(&mut self, path: &str, line: Option<u32>) {
         let editor = editor::editor();
-        let argv = editor::argv(&editor, path, line);
+        // Repository paths are workdir-relative, but the editor is spawned in
+        // this process's cwd: hand it the absolute path so it opens the file
+        // even when git-diff was pointed at a repository elsewhere.
+        let full = self.repo.path(path);
+        let full = full.to_string_lossy().into_owned();
+        let argv = editor::argv(&editor, &full, line);
         let name = editor::name(&editor);
         let where_ = match line {
             Some(line) => format!("{path} at line {line}"),
@@ -4467,7 +5608,7 @@ impl App {
     /// Ask once. The actions that cannot be taken back ask for a name instead
     /// of a letter; `confirm_for` decides which.
     fn ask(&mut self, pending: Pending) {
-        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
+        self.set_overlay(Overlay::Confirm(self.confirm_for(pending)));
     }
 
     // ---- history -------------------------------------------------------
@@ -4511,8 +5652,9 @@ impl App {
                 self.maybe_load_more();
             }
             KeyCode::Enter => {
+                let layout = self.diff_layout;
                 let history = &mut self.history;
-                history.open_inspector(&self.repo);
+                history.open_inspector(&self.repo, layout);
                 if history.inspector.is_some() {
                     self.focus = Focus::Inspector;
                 }
@@ -4523,8 +5665,9 @@ impl App {
                 if self.history.inspector.is_some() {
                     self.focus = Focus::Inspector;
                 } else {
+                    let layout = self.diff_layout;
                     let history = &mut self.history;
-                    history.open_inspector(&self.repo);
+                    history.open_inspector(&self.repo, layout);
                     if history.inspector.is_some() {
                         self.focus = Focus::Inspector;
                     }
@@ -4537,7 +5680,10 @@ impl App {
             KeyCode::Char('s') => self.start_prompt(PromptKind::Filter(FilterKind::Pickaxe)),
             KeyCode::Char('b') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
-                    self.start_prompt(PromptKind::Branch { at: oid });
+                    self.start_prompt(PromptKind::Branch {
+                        at: oid,
+                        track: None,
+                    });
                 }
             }
             KeyCode::Char('t') => {
@@ -4547,8 +5693,9 @@ impl App {
             }
             KeyCode::Char('y') => self.copy_sha(),
             KeyCode::Char('w') => {
+                let layout = self.diff_layout;
                 let history = &mut self.history;
-                history.open_inspector(&self.repo);
+                history.open_inspector(&self.repo, layout);
                 history.open_file(&self.repo, true);
                 if history.inspector.is_some() {
                     self.focus = Focus::Inspector;
@@ -4557,29 +5704,98 @@ impl App {
             KeyCode::Char('o') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
                     let pending = Pending::CheckoutCommit(oid);
-                    self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
+                    self.set_overlay(Overlay::Confirm(self.confirm_for(pending)));
                 }
             }
             KeyCode::Char('c') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
                     let pending = Pending::CherryPick(oid);
-                    self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
+                    self.set_overlay(Overlay::Confirm(self.confirm_for(pending)));
                 }
             }
             KeyCode::Char('v') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
                     let pending = Pending::Revert(oid);
-                    self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
+                    self.set_overlay(Overlay::Confirm(self.confirm_for(pending)));
                 }
             }
             KeyCode::Char('x') => {
                 if let Some(oid) = self.history.selected_commit().map(|c| c.oid.clone()) {
-                    self.overlay = Some(Overlay::Reset(ResetMenu { oid }));
+                    self.set_overlay(Overlay::Reset(ResetMenu { oid }));
                 }
             }
             _ => return false,
         }
         true
+    }
+
+    /// Keys for the file column of an open commit inspector. The commit list is
+    /// hidden while it is open, so `j`/`k` must move the files, not that list.
+    fn handle_inspector_files_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        let height = self.history_height;
+        match key.code {
+            KeyCode::Char('q') => self.request_quit(),
+            KeyCode::Esc => {
+                self.history.close_inspector();
+                self.focus = Focus::Worktree;
+            }
+            KeyCode::Tab
+            | KeyCode::BackTab
+            | KeyCode::Enter
+            | KeyCode::Char('l')
+            | KeyCode::Right => self.focus = Focus::Inspector,
+            KeyCode::Char('j') | KeyCode::Down => {
+                self.history.inspector_select(1, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                self.history.inspector_select(-1, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('g') | KeyCode::Home => {
+                self.history.inspector_edge(false, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('G') | KeyCode::End => {
+                self.history.inspector_edge(true, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('J') => self.inspector_files_half(1),
+            KeyCode::Char('K') => self.inspector_files_half(-1),
+            KeyCode::Char('d') if ctrl => self.inspector_files_half(1),
+            KeyCode::Char('u') if ctrl => self.inspector_files_half(-1),
+            KeyCode::PageDown => {
+                self.history.inspector_select(height as isize, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::PageUp => {
+                self.history.inspector_select(-(height as isize), height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('f') if ctrl => {
+                self.history.inspector_select(height as isize, height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('b') if ctrl => {
+                self.history.inspector_select(-(height as isize), height);
+                self.open_inspector_file(false);
+            }
+            KeyCode::Char('w') => self.toggle_inspector_side(),
+            KeyCode::Char('|') => {
+                self.diff_layout = self.diff_layout.next();
+                self.history.layout = self.diff_layout;
+                self.open_inspector_file(false);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn inspector_files_half(&mut self, direction: isize) {
+        let height = self.history_height;
+        let step = ((height as isize / 2).max(1)) * direction;
+        self.history.inspector_select(step, height);
+        self.open_inspector_file(false);
     }
 
     fn handle_inspector_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
@@ -4593,7 +5809,6 @@ impl App {
         {
             return self.handle_inspector_search_key(key);
         }
-        let height = self.history_height;
         match key.code {
             KeyCode::Char('q') => self.request_quit(),
             // `tab` moves the keys to the file column and keeps the inspector
@@ -4605,25 +5820,31 @@ impl App {
                 self.history.close_inspector();
                 self.focus = Focus::Worktree;
             }
-            KeyCode::Char('j') | KeyCode::Down => {
-                self.history.inspector_select(1, height);
-                self.open_inspector_file(false);
-            }
-            KeyCode::Char('k') | KeyCode::Up => {
-                self.history.inspector_select(-1, height);
-                self.open_inspector_file(false);
-            }
-            KeyCode::Char('g') | KeyCode::Home => {
-                self.history.inspector_select(-(height as isize), height);
-                self.open_inspector_file(false);
-            }
+            // The patch has the keys: j/k walk its lines exactly as they do in
+            // Changes. `tab` reaches the file column to pick another file.
+            KeyCode::Char('j') | KeyCode::Down => self.diff_move(1),
+            KeyCode::Char('k') | KeyCode::Up => self.diff_move(-1),
+            KeyCode::Char('g') | KeyCode::Home => self.diff_jump(0),
             KeyCode::Char('G') | KeyCode::End => {
-                self.history.inspector_select(height as isize, height);
-                self.open_inspector_file(false);
+                let last = self
+                    .active_diff()
+                    .map_or(0, |diff| diff.model.len().saturating_sub(1));
+                self.diff_jump(last);
             }
+            KeyCode::Char('J') => self.diff_half(1),
+            KeyCode::Char('K') => self.diff_half(-1),
+            KeyCode::Char('d') if ctrl => self.diff_half(1),
+            KeyCode::Char('u') if ctrl => self.diff_half(-1),
+            KeyCode::PageDown => self.diff_page(1),
+            KeyCode::PageUp => self.diff_page(-1),
+            KeyCode::Char('f') if ctrl => self.diff_page(1),
+            KeyCode::Char('b') if ctrl => self.diff_page(-1),
+            KeyCode::Char('n') => self.diff_next(),
+            KeyCode::Char('p') => self.diff_previous_hunk(),
             KeyCode::Char('w') => self.toggle_inspector_side(),
             KeyCode::Char('|') => {
                 self.diff_layout = self.diff_layout.next();
+                self.history.layout = self.diff_layout;
                 self.open_inspector_file(false);
             }
             KeyCode::Char('/') => {
@@ -4633,36 +5854,6 @@ impl App {
                     patch.searching = true;
                     patch.query = Some(String::new());
                 }
-            }
-            KeyCode::Char('d') if ctrl => {
-                self.history
-                    .inspector_select((height as isize / 2).max(1), height);
-                self.open_inspector_file(false);
-            }
-            KeyCode::Char('u') if ctrl => {
-                self.history
-                    .inspector_select(-(height as isize / 2).max(1), height);
-                self.open_inspector_file(false);
-            }
-            // A page of changed files, the way `Ctrl+F` works in the lists.
-            KeyCode::Char('f') if ctrl => {
-                self.history.inspector_select(height as isize, height);
-                self.open_inspector_file(false);
-            }
-            KeyCode::Char('b') if ctrl => {
-                self.history.inspector_select(-(height as isize), height);
-                self.open_inspector_file(false);
-            }
-            // `Shift` moves the selection by half a page, like `Ctrl+D`/`Ctrl+U`.
-            KeyCode::Char('J') => {
-                self.history
-                    .inspector_select((height as isize / 2).max(1), height);
-                self.open_inspector_file(false);
-            }
-            KeyCode::Char('K') => {
-                self.history
-                    .inspector_select(-(height as isize / 2).max(1), height);
-                self.open_inspector_file(false);
             }
             // Sideways, the same keys as in the worktree patch.
             KeyCode::Char('>') | KeyCode::Char('l') | KeyCode::Right => self.diff_scroll(8),
@@ -4717,7 +5908,12 @@ impl App {
                     query.pop();
                 }
             }
-            KeyCode::Char(ch) => {
+            KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(query) = patch.query.as_mut() {
+                    query.clear();
+                }
+            }
+            KeyCode::Char(ch) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 if let Some(query) = patch.query.as_mut() {
                     query.push(ch);
                 }
@@ -4760,7 +5956,7 @@ impl App {
             Ok(lines) => {
                 self.blame = Some(lines);
                 self.blame_path = path;
-                self.overlay = Some(Overlay::Blame { offset: 0 });
+                self.set_overlay(Overlay::Blame { offset: 0 });
             }
             Err(err) => self.notice = Some(format!("blame failed: {err}")),
         }
@@ -4768,7 +5964,8 @@ impl App {
 
     fn handle_blame_key(&mut self, key: KeyEvent, offset: usize, height: usize) -> bool {
         let count = self.blame.as_ref().map_or(0, Vec::len);
-        let visible = height.saturating_sub(2);
+        // The title takes one row in `draw_blame`; the rest are file lines.
+        let visible = height.saturating_sub(1);
         let max = count.saturating_sub(visible);
         let offset = match key.code {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('B') => {
@@ -4783,7 +5980,7 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => max,
             _ => return false,
         };
-        self.overlay = Some(Overlay::Blame { offset });
+        self.set_overlay(Overlay::Blame { offset });
         true
     }
 
@@ -4818,7 +6015,7 @@ impl App {
                     entries,
                     selected: 0,
                 });
-                self.overlay = Some(Overlay::Hidden { selected: 0 });
+                self.set_overlay(Overlay::Hidden { selected: 0 });
                 if empty {
                     self.notice = Some("nothing is hidden".to_owned());
                 }
@@ -4840,15 +6037,13 @@ impl App {
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(4) => self.overlay = None,
             KeyCode::Char('j') | KeyCode::Down => {
                 list.selected = (selected + 1).min(last);
-                self.overlay = Some(Overlay::Hidden {
-                    selected: list.selected,
-                });
+                let selected = list.selected;
+                self.set_overlay(Overlay::Hidden { selected });
             }
             KeyCode::Char('k') | KeyCode::Up => {
                 list.selected = selected.saturating_sub(1);
-                self.overlay = Some(Overlay::Hidden {
-                    selected: list.selected,
-                });
+                let selected = list.selected;
+                self.set_overlay(Overlay::Hidden { selected });
             }
             KeyCode::Char(' ') | KeyCode::Enter => {
                 let Some(entry) = list.entries.get(selected).cloned() else {
@@ -4857,7 +6052,7 @@ impl App {
                 list.entries.remove(selected);
                 let next = selected.min(list.entries.len().saturating_sub(1));
                 list.selected = next;
-                self.overlay = Some(Overlay::Hidden { selected: next });
+                self.set_overlay(Overlay::Hidden { selected: next });
                 self.submit(Op::SetHidden {
                     path: entry.path,
                     skip: entry.skip,
@@ -4872,7 +6067,13 @@ impl App {
     fn start_prompt(&mut self, kind: PromptKind) {
         let (title, hint) = match &kind {
             PromptKind::Filter(filter) => (filter.title(), filter.hint()),
-            PromptKind::Branch { .. } => ("new branch", " at the selected commit"),
+            PromptKind::Branch { track, .. } => {
+                if track.is_some() {
+                    ("new branch from remote", "  tracks the remote branch")
+                } else {
+                    ("new branch", " at the selected commit")
+                }
+            }
             PromptKind::Tag { .. } => ("new tag", " at the selected commit"),
             PromptKind::RenameBranch { .. } => ("rename branch", "  esc keeps the old name"),
             PromptKind::Upstream { .. } => (
@@ -4887,7 +6088,10 @@ impl App {
             ),
             PromptKind::RenameRemote { .. } => ("rename remote", "  tracking branches follow"),
             PromptKind::RenameFile { .. } => ("rename file", "  the new path, then enter"),
-            PromptKind::IgnoreFile { .. } => ("add to .gitignore", "  one pattern per line"),
+            PromptKind::IgnoreFile { .. } => (
+                "add to .gitignore",
+                "  one pattern (a path is a safe glob), enter appends",
+            ),
         };
         // Renaming starts from the current name: editing it is the common case,
         // and retyping a long branch name is not.
@@ -4899,7 +6103,7 @@ impl App {
             _ => String::new(),
         };
         self.notice = None;
-        self.overlay = Some(Overlay::Prompt(Prompt {
+        self.set_overlay(Overlay::Prompt(Prompt {
             kind,
             title,
             hint,
@@ -4912,12 +6116,30 @@ impl App {
     /// terminal's stand-in for a double click, without a second timer).
     pub fn handle_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
         use crossterm::event::{MouseButton, MouseEventKind};
-        if self.overlay.is_some() {
+        if self.overlay.is_some() && !matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
             return false;
+        }
+        // The Commit menu is the one overlay that also takes clicks: its
+        // items are mouse targets, and the wheel stays ignored while open.
+        if matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
+            return matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
+                && self.click(mouse.column, mouse.row);
         }
         match mouse.kind {
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = mouse.kind == MouseEventKind::ScrollDown;
+                // Ctrl + wheel is the mouse spelling of Ctrl+J/K: jump between
+                // change blocks in a patch, or between sections in the list.
+                if mouse.modifiers.contains(KeyModifiers::CONTROL) {
+                    if self.place == Place::Changes && self.focus == Focus::Worktree {
+                        self.jump_group(down);
+                    } else if down {
+                        self.diff_next();
+                    } else {
+                        self.diff_previous_hunk();
+                    }
+                    return true;
+                }
                 // Shift turns the wheel sideways, the way every editor does it.
                 if mouse.modifiers.contains(KeyModifiers::SHIFT) && self.active_diff().is_some() {
                     self.diff_scroll(if down { 4 } else { -4 });
@@ -4930,24 +6152,41 @@ impl App {
                         true
                     }
                     Place::Changes => {
-                        if self.structure == WorktreeStructure::SectionRail
-                            && self.worktree_pane == WorktreePane::Bucket
-                        {
-                            self.move_bucket(if down { 3 } else { -3 });
-                        } else if self.structure == WorktreeStructure::HorizontalBand {
-                            self.move_selection(step);
-                            self.scroll_band_to_cursor();
-                        } else {
-                            self.move_selection(step);
-                        }
+                        self.move_selection(step);
                         true
                     }
                     Place::History => {
-                        self.history.move_selection(step, self.history_height);
-                        self.maybe_load_more();
+                        if self.history.inspector.is_some() {
+                            // The commit list is hidden behind the inspector;
+                            // scrolling it would move a cursor nobody can see.
+                            if self.focus == Focus::Inspector {
+                                self.diff_move(step);
+                            } else {
+                                self.history.inspector_select(step, self.history_height);
+                                self.open_inspector_file(false);
+                            }
+                        } else {
+                            self.history.move_selection(step, self.history_height);
+                            self.maybe_load_more();
+                        }
                         true
                     }
-                    _ => false,
+                    // The wheel scrolls these lists exactly as j/k do. Without
+                    // these arms the wheel was silently dead on two whole places.
+                    Place::Branches => {
+                        self.branches.move_selection(step, self.branches_height);
+                        true
+                    }
+                    Place::Stash => {
+                        if self.stash.peek.is_some() {
+                            self.stash
+                                .peek_move(step, self.stash_height, self.diff_layout);
+                        } else {
+                            self.stash.move_selection(step, self.stash_height);
+                        }
+                        true
+                    }
+                    Place::Merge => false,
                 }
             }
             // A sideways wheel (or a horizontal trackpad gesture, which
@@ -4977,18 +6216,117 @@ impl App {
                 && row >= area.y
                 && row < area.y + area.height
         };
-        if self.structure == WorktreeStructure::SectionRail {
-            for (area, group) in &self.hit_buckets {
-                if inside(*area) {
-                    self.bucket_cursor = Group::ALL
-                        .iter()
-                        .position(|candidate| *candidate == *group)
-                        .unwrap_or(0);
-                    self.worktree_pane = WorktreePane::Bucket;
-                    self.focus = Focus::Worktree;
-                    self.select_bucket_first();
-                    return true;
+        for (area, place) in &self.hit_places {
+            if inside(*area) {
+                self.enter_place(*place);
+                return true;
+            }
+        }
+        if let Some(area) = self.hit_settings
+            && inside(area)
+        {
+            self.set_overlay(Overlay::Settings {
+                selected: self.settings_row.min(Setting::ALL.len() - 1),
+            });
+            return true;
+        }
+        if let Some(area) = self.hit_refresh
+            && inside(area)
+        {
+            if let Err(err) = self.refresh() {
+                self.notice = Some(format!("refresh failed: {err}"));
+            }
+            return true;
+        }
+        // Editor tabs sit above the list's own hit map: a click on a tab (or
+        // its close glyph) must not fall through to the row under it.
+        let tab_action = self
+            .hit_tab_close
+            .iter()
+            .find(|(area, _)| inside(*area))
+            .map(|(_, index)| (true, *index))
+            .or_else(|| {
+                self.hit_tabs
+                    .iter()
+                    .find(|(area, _)| inside(*area))
+                    .map(|(_, index)| (false, *index))
+            });
+        if let Some((close, index)) = tab_action {
+            if close {
+                self.close_tab(index);
+            } else {
+                self.activate_tab(index);
+            }
+            return true;
+        }
+        // Commit menu items and its chevron, while the menu is open.
+        if matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
+            if let Some((_, index)) = self
+                .hit_commit_items
+                .iter()
+                .find(|(area, _)| inside(*area))
+                .cloned()
+            {
+                self.run_commit_menu_item(index);
+                return true;
+            }
+            if let Some(area) = self.hit_commit_menu
+                && inside(area)
+            {
+                self.overlay = None;
+                return true;
+            }
+            return false;
+        }
+        // Section-header actions stage or unstage their whole section, like
+        // the `S` key spellings.
+        if let Some((_, group)) = self
+            .hit_section_actions
+            .iter()
+            .find(|(area, _)| inside(*area))
+            .cloned()
+        {
+            if let Some(index) = self.rows.iter().enumerate().find_map(|(position, row)| {
+                (!matches!(row, Row::Header { .. }) && self.group_at(position) == Some(group))
+                    .then_some(position)
+            }) {
+                self.selected = index;
+            }
+            self.stage_section();
+            return true;
+        }
+        // The selected row's hover actions: `+` stages it, `×` discards it
+        // (discard still confirms, like the `x` key).
+        if let Some(area) = self.hit_row_stage
+            && inside(area)
+        {
+            self.stage_selection();
+            return true;
+        }
+        if let Some(area) = self.hit_row_discard
+            && inside(area)
+        {
+            self.discard_selection();
+            return true;
+        }
+        for (area, place, row) in &self.hit_rows {
+            if inside(*area) {
+                match place {
+                    Place::Branches => {
+                        self.branches.selected = *row;
+                        self.branches.ensure_visible(self.branches_height);
+                    }
+                    Place::Stash => {
+                        self.stash.selected = *row;
+                        self.stash.ensure_visible(self.stash_height);
+                    }
+                    Place::History => {
+                        self.history.selected = *row;
+                        self.history.ensure_visible(self.history_height);
+                    }
+                    _ => {}
                 }
+                return true;
             }
         }
         for hit in &self.hit_lists {
@@ -5004,15 +6342,6 @@ impl App {
                     let already = self.selected == index;
                     self.selected = index.min(self.rows.len().saturating_sub(1));
                     self.focus = Focus::Worktree;
-                    self.worktree_pane = WorktreePane::Files;
-                    if self.structure == WorktreeStructure::SectionRail {
-                        self.bucket_cursor = self
-                            .group_at(self.selected)
-                            .and_then(|group| {
-                                Group::ALL.iter().position(|candidate| *candidate == group)
-                            })
-                            .unwrap_or(self.bucket_cursor);
-                    }
                     self.keep_cursor_visible();
                     if already {
                         self.open_selected();
@@ -5032,7 +6361,124 @@ impl App {
         false
     }
 
+    fn handle_palette_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        if ctrl && matches!(key.code, KeyCode::Char('c')) {
+            return self.ctrl_c();
+        }
+        let Some(Overlay::Palette {
+            mut query,
+            selected,
+        }) = self.overlay.take()
+        else {
+            return false;
+        };
+        if ctrl && matches!(key.code, KeyCode::Char('u')) {
+            query.clear();
+            let selected = selected.min(palette::count(&query).saturating_sub(1));
+            self.set_overlay(Overlay::Palette { query, selected });
+            return true;
+        }
+        match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Enter => {
+                if palette::count(&query) == 0 {
+                    self.notice = Some("no command matches".to_owned());
+                    self.set_overlay(Overlay::Palette { query, selected });
+                    return true;
+                }
+                let found = palette::COMMANDS
+                    .iter()
+                    .filter(|command| palette::matches(&query, command))
+                    .nth(selected)
+                    .expect("count and filter agree");
+                return self.run_command(found);
+            }
+            KeyCode::Backspace => {
+                let mut query = query;
+                query.pop();
+                let selected = selected.min(palette::count(&query).saturating_sub(1));
+                self.set_overlay(Overlay::Palette { query, selected });
+                return true;
+            }
+            KeyCode::Up => {
+                self.set_overlay(Overlay::Palette {
+                    query,
+                    selected: selected.saturating_sub(1),
+                });
+                return true;
+            }
+            KeyCode::Down => {
+                let selected = (selected + 1).min(palette::count(&query).saturating_sub(1));
+                self.set_overlay(Overlay::Palette { query, selected });
+                return true;
+            }
+            KeyCode::Char(ch) => {
+                let mut query = query;
+                query.push(ch);
+                let selected = selected.min(palette::count(&query).saturating_sub(1));
+                self.set_overlay(Overlay::Palette { query, selected });
+                return true;
+            }
+            _ => {
+                self.set_overlay(Overlay::Palette { query, selected });
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Replay the command's keys through the normal handler. The palette is not
+    /// a second dispatcher that could forget a case when a key is rebound.
+    fn run_command(&mut self, command: &'static palette::Command) -> bool {
+        self.overlay = None;
+        let mut tokens = command.keys.iter();
+        // Place digits are handled by `handle_key` before the diff search gets
+        // them, so replaying `1` while a diff search is open would swallow the
+        // palette command. Enter the place directly instead, without touching
+        // the search state, then replay the remaining keys (`1 c`, `3 p`, …).
+        let first_place = match tokens.clone().next().copied() {
+            Some("1") => Some(Place::Changes),
+            Some("2") => Some(Place::History),
+            Some("3") => Some(Place::Branches),
+            Some("4") => Some(Place::Stash),
+            Some("5") => Some(Place::Merge),
+            _ => None,
+        };
+        if let Some(place) = first_place {
+            self.enter_place(place);
+            tokens.next();
+        }
+        // A diff search owns every key until it is closed. Palette commands
+        // are not search text, so lift the search for the replay and put it
+        // back afterwards — including query and visual, which the search
+        // strip and cursor rendering read even while `searching` is false.
+        let search = self.diff.as_mut().map(|diff| {
+            (
+                diff.query.take(),
+                std::mem::replace(&mut diff.searching, false),
+                diff.visual.take(),
+            )
+        });
+        for token in tokens {
+            if self.should_quit {
+                break;
+            }
+            if let Some(key) = key_from_token(token) {
+                self.handle_key(key);
+            }
+        }
+        if let (Some((query, searching, visual)), Some(diff)) = (search, self.diff.as_mut()) {
+            diff.query = query;
+            diff.searching = searching;
+            diff.visual = visual;
+        }
+        true
+    }
+
     fn handle_prompt_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        if ctrl && matches!(key.code, KeyCode::Char('c')) {
+            return self.ctrl_c();
+        }
         let Some(Overlay::Prompt(mut prompt)) = self.overlay.take() else {
             return false;
         };
@@ -5040,11 +6486,11 @@ impl App {
             // A pre-filled path (rename, ignore) is easier to replace than to
             // backspace through.
             prompt.value.clear();
-            self.overlay = Some(Overlay::Prompt(prompt));
+            self.set_overlay(Overlay::Prompt(prompt));
             return true;
         }
         if ctrl && !matches!(key.code, KeyCode::Char('c')) {
-            self.overlay = Some(Overlay::Prompt(prompt));
+            self.set_overlay(Overlay::Prompt(prompt));
             return false;
         }
         match key.code {
@@ -5052,14 +6498,14 @@ impl App {
             KeyCode::Enter => self.apply_prompt(prompt),
             KeyCode::Backspace => {
                 prompt.value.pop();
-                self.overlay = Some(Overlay::Prompt(prompt));
+                self.set_overlay(Overlay::Prompt(prompt));
             }
             KeyCode::Char(ch) => {
                 prompt.value.push(ch);
-                self.overlay = Some(Overlay::Prompt(prompt));
+                self.set_overlay(Overlay::Prompt(prompt));
             }
             _ => {
-                self.overlay = Some(Overlay::Prompt(prompt));
+                self.set_overlay(Overlay::Prompt(prompt));
                 return false;
             }
         }
@@ -5072,12 +6518,19 @@ impl App {
             PromptKind::Filter(kind) => {
                 self.history.set_filter(kind, &value, &self.repo);
             }
-            PromptKind::Branch { at } => {
+            PromptKind::Branch { at, track } => {
                 if value.is_empty() {
                     self.notice = Some("a branch needs a name".to_owned());
                     return;
                 }
-                self.submit(Op::CreateBranch { name: value, at });
+                if let Some(remote) = track {
+                    self.submit(Op::CheckoutTrackingBranch {
+                        name: value,
+                        remote,
+                    });
+                } else {
+                    self.submit(Op::CreateBranch { name: value, at });
+                }
             }
             PromptKind::Tag { at } => {
                 if value.is_empty() {
@@ -5183,7 +6636,7 @@ impl App {
             KeyCode::Char('m') => self.request_reset(ResetMode::Mixed, menu.oid),
             KeyCode::Char('h') => self.request_reset(ResetMode::Hard, menu.oid),
             _ => {
-                self.overlay = Some(Overlay::Reset(menu));
+                self.set_overlay(Overlay::Reset(menu));
                 return false;
             }
         }
@@ -5194,7 +6647,7 @@ impl App {
     /// (or for the sha, for `--hard`).
     fn request_reset(&mut self, mode: ResetMode, rev: String) {
         let pending = Pending::Reset { mode, rev };
-        self.overlay = Some(Overlay::Confirm(self.confirm_for(pending)));
+        self.set_overlay(Overlay::Confirm(self.confirm_for(pending)));
     }
 
     /// Copy the selected sha with OSC 52, which every modern terminal turns into
@@ -5253,6 +6706,7 @@ fn matches_filter(pattern: &str, entry: &Entry) -> bool {
         .unwrap_or_default()
         .to_lowercase();
     pattern
+        .to_lowercase()
         .split_whitespace()
         .all(|word| path.contains(word) || old.contains(word))
 }
@@ -5275,23 +6729,6 @@ fn coalesce(lines: &BTreeSet<usize>) -> Vec<std::ops::RangeInclusive<usize>> {
 
 /// Scroll a pane the least it can while keeping `cursor` (an `app.rows` index)
 /// on screen. `positions` is that pane's slice of `app.rows`.
-fn keep_pane_cursor_visible(scroll: &mut PaneScroll, positions: &[usize], cursor: usize) {
-    // Before the first frame no pane has been measured; scrolling now would
-    // hide the rows the renderer is about to show. The draw pass owns it.
-    if scroll.height == 0 {
-        scroll.offset = 0;
-        return;
-    }
-    let height = scroll.height.max(1);
-    let cursor = positions.iter().position(|row| *row == cursor).unwrap_or(0);
-    if cursor < scroll.offset {
-        scroll.offset = cursor;
-    } else if cursor >= scroll.offset + height {
-        scroll.offset = cursor + 1 - height;
-    }
-    scroll.offset = scroll.offset.min(positions.len().saturating_sub(height));
-}
-
 fn belongs(entry: &Entry, group: Group) -> bool {
     match group {
         Group::Staged => entry.staged(),
@@ -5299,6 +6736,16 @@ fn belongs(entry: &Entry, group: Group) -> bool {
         Group::Conflicts => entry.kind == Kind::Unmerged,
         Group::Untracked => entry.kind == Kind::Untracked,
     }
+}
+
+/// Job labels whose success clears the worktree selection. Derived from the
+/// same `Op::label()` strings the job log shows, so stage, unstage, discard and
+/// delete all release marks exactly once the write is known to have landed.
+fn is_mark_clearing_label(label: &str) -> bool {
+    label.starts_with("stage ")
+        || label.starts_with("unstage ")
+        || label.starts_with("discard ")
+        || label.starts_with("delete ")
 }
 
 /// `plural(1) == ""`, `plural(2) == "s"`.

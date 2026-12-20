@@ -9,11 +9,13 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
 use crate::app::App;
 use crate::history::{History, Inspector, relative, short, timestamp};
 use crate::term::theme::Theme;
 use crate::ui::diff as diffpane;
-use crate::ui::layout::{GUTTER, divider};
+use crate::ui::layout::{GUTTER, divider, focus_treatment, pane_area};
 
 /// Column widths of the non-subject blocks on a list row.
 const AUTHOR_WIDTH: usize = 14;
@@ -43,6 +45,11 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     // Paging and cursor clamping happen in the key handler, which has no
     // terminal: the renderer records how many rows it can show.
     app.history_height = body.height as usize;
+    // `reload` may have moved the cursor (it follows the same commit when a new
+    // one lands) before the renderer knew the real height, leaving `offset`
+    // past the selection. Clamp once here, before anything is borrowed, so the
+    // row the cursor is on is always on screen.
+    app.history.ensure_visible(app.history_height);
     let history = &app.history;
     draw_list_header(frame, history, theme, header);
 
@@ -106,6 +113,13 @@ fn draw_list_header(frame: &mut Frame, history: &History, theme: &Theme, area: R
     }
     if let Some(path) = &history.filter.path {
         spans.push(Span::styled(format!("  path:{path}"), theme.modified));
+    }
+    // A pickaxe-only filter narrows the list too; show it so the reader knows
+    // why the commits are missing and that `esc` will clear it.
+    if let Some(pickaxe) = &history.filter.pickaxe
+        && !pickaxe.is_empty()
+    {
+        spans.push(Span::styled(format!("  code:{pickaxe}"), theme.modified));
     }
     if history.loading {
         spans.push(Span::styled("  loading…", theme.dim));
@@ -181,7 +195,7 @@ fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'sta
     let refs = ref_spans(app, &commit.refs);
     let refs_width: usize = refs
         .iter()
-        .map(|span| span.content.chars().count())
+        .map(|span| span.content.width())
         .sum::<usize>()
         .saturating_add(refs.len().saturating_sub(1));
     let used = graph_width + 1 + refs_width + usize::from(!refs.is_empty()) + right_width + 1;
@@ -255,7 +269,7 @@ fn ref_spans(app: &App, refs: &[String]) -> Vec<Span<'static>> {
 }
 
 fn spans_width(spans: &[Span<'static>]) -> usize {
-    spans.iter().map(|span| span.content.chars().count()).sum()
+    spans.iter().map(|span| span.content.width()).sum()
 }
 
 fn now_seconds() -> i64 {
@@ -266,14 +280,20 @@ fn truncate(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
+    if text.width() <= width {
+        return text.to_owned();
+    }
     let mut out = String::new();
-    for (taken, ch) in text.chars().enumerate() {
-        if taken + 1 >= width && text.chars().count() > width {
-            out.push('…');
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let w = ch.width().unwrap_or(0);
+        if used + w + 1 > width {
             break;
         }
         out.push(ch);
+        used += w;
     }
+    out.push('…');
     out
 }
 
@@ -314,26 +334,30 @@ fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     ])
     .split(body);
 
+    // In this place the commit list is `Worktree` focus and the inspector is
+    // `Inspector`: the file column belongs to the first.
+    let on_files = app.focus == crate::app::Focus::Worktree;
+    let style = app.config.focus;
+    let files_area = pane_area(columns[0], style);
+    let patch_area = pane_area(columns[2], style);
+    // The seam samples the patch, so it must be drawn before the inspector is
+    // borrowed mutably for its own columns.
+    divider(frame, columns[1], on_files, app);
     let Some(inspector) = app.history.inspector.as_mut() else {
         return;
     };
     draw_inspector_header(frame, inspector, &theme, header_area, true);
-    // In this place the commit list is `Worktree` focus and the inspector is
-    // `Inspector`: the file column belongs to the first.
-    let on_files = app.focus == crate::app::Focus::Worktree;
-    draw_inspector_side(frame, inspector, &theme, columns[0], on_files);
-    // The divider only speaks for the file column: heavy and accented while it
-    // owns the keys, plain otherwise. The patch says the same thing with the bar
-    // in its own header.
-    divider(frame, columns[1], on_files, &theme);
+    draw_inspector_side(frame, inspector, &theme, files_area, on_files);
     diffpane::draw_patch(
         frame,
         inspector.patch.as_mut(),
         &theme,
-        columns[2],
+        patch_area,
         "No file selected.",
         focused,
     );
+    focus_treatment(frame, columns[0], on_files, style, &theme);
+    focus_treatment(frame, columns[2], !on_files, style, &theme);
 }
 
 fn draw_inspector_header(
@@ -509,7 +533,7 @@ fn wrap_text(text: &str, width: usize) -> Vec<String> {
         for word in paragraph.split_whitespace() {
             if line.is_empty() {
                 line.push_str(word);
-            } else if line.chars().count() + 1 + word.chars().count() <= width {
+            } else if line.width() + 1 + word.width() <= width {
                 line.push(' ');
                 line.push_str(word);
             } else {

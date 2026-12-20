@@ -1,5 +1,6 @@
 //! Thin, predictable wrapper around `git`.
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -41,8 +42,10 @@ pub enum GitError {
 }
 
 impl GitError {
-    fn argv(args: &[&str]) -> Vec<String> {
-        args.iter().map(|arg| (*arg).to_owned()).collect()
+    fn argv<S: AsRef<OsStr>>(args: &[S]) -> Vec<String> {
+        args.iter()
+            .map(|arg| arg.as_ref().to_string_lossy().into_owned())
+            .collect()
     }
 }
 
@@ -102,7 +105,7 @@ impl Git {
     /// capture helpers cannot give them: a child whose stderr is streamed line by
     /// line (`git/sync.rs`), or one attached to the real terminal so git can
     /// prompt (`term::passthrough`).
-    pub fn command(&self, args: &[&str]) -> Command {
+    pub fn command<S: AsRef<OsStr>>(&self, args: &[S]) -> Command {
         let mut command = Command::new("git");
         command
             .arg("--no-pager")
@@ -119,7 +122,7 @@ impl Git {
     ///
     /// Used where a non-zero exit is an expected answer rather than a failure
     /// (`rev-parse --verify -q HEAD` on an unborn branch).
-    pub fn run(&self, args: &[&str]) -> Result<Output, GitError> {
+    pub fn run<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
         let mut command = Command::new("git");
         command
             .arg("--no-pager")
@@ -136,7 +139,7 @@ impl Git {
     }
 
     /// Run `git <args>`, mapping a non-zero exit to [`GitError::Exit`].
-    pub fn run_ok(&self, args: &[&str]) -> Result<Output, GitError> {
+    pub fn run_ok<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<Output, GitError> {
         let output = self.run(args)?;
         if output.status.success() {
             return Ok(output);
@@ -151,7 +154,11 @@ impl Git {
     /// Run `git <args>` and accept the listed non-zero exit codes as success.
     /// `git diff --no-index` reports "the files differ" as exit 1, which for
     /// that command is the normal answer rather than a failure.
-    pub fn run_allowing(&self, args: &[&str], allowed: &[i32]) -> Result<Output, GitError> {
+    pub fn run_allowing<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        allowed: &[i32],
+    ) -> Result<Output, GitError> {
         let output = self.run(args)?;
         if output.status.success()
             || output
@@ -169,7 +176,7 @@ impl Git {
     }
 
     /// Run and require UTF-8 stdout.
-    pub fn run_text(&self, args: &[&str]) -> Result<String, GitError> {
+    pub fn run_text<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<String, GitError> {
         let output = self.run_ok(args)?;
         String::from_utf8(output.stdout).map_err(|_| GitError::Utf8 {
             argv: GitError::argv(args),
@@ -179,7 +186,11 @@ impl Git {
     /// Run `git <args>` with `stdin` piped in. Used for `git apply` (a patch)
     /// and `git commit --file=-` (a message): parameters travel as data, never
     /// as argv or shell text.
-    pub fn run_with_input(&self, args: &[&str], stdin: &[u8]) -> Result<Output, GitError> {
+    pub fn run_with_input<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        stdin: &[u8],
+    ) -> Result<Output, GitError> {
         let mut command = Command::new("git");
         command
             .arg("--no-pager")
@@ -229,7 +240,11 @@ impl Git {
 
     /// [`Self::run_with_input`] plus the non-zero-exit check of
     /// [`Self::run_ok`].
-    pub fn run_ok_with_input(&self, args: &[&str], stdin: &[u8]) -> Result<Output, GitError> {
+    pub fn run_ok_with_input<S: AsRef<OsStr>>(
+        &self,
+        args: &[S],
+        stdin: &[u8],
+    ) -> Result<Output, GitError> {
         let output = self.run_with_input(args, stdin)?;
         if output.status.success() {
             return Ok(output);

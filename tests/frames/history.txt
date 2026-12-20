@@ -1,7 +1,6 @@
-repo  main
-3 commits
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ repo — main                                          ⌕ main — repo                                           ● watched
+ changes  history  branches  stash  merge                                                                              ⚙
+─────────━━━━━━━━━──────────────────────────────────────────────────────────────────────────────────────────────────────
  history  3 commits  enter inspect  a author  / message  p path  b branch  t tag  x reset  esc back
 ▌● HEAD→main fix off-by-one                                     git-diff tests 2021-03-01   5y ago 90ddd3e       +1 -1
  ● feature add the parser                                         git-diff tests 2021-02-01   5y ago 7910288          +1
@@ -35,6 +34,7 @@ repo  main
 
 
 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-repo │ 1 changes(0)  2 history(3)  3 branches(0)  4 stash(0)  5 merge(0)
+
+
+
 90ddd3e fix off-by-one   esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert  x reset

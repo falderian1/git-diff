@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Whole pane — dim</title>
+<style>
+:root{--bg:#151a1d;--panel:#20292d;--rule:#3a464b;--text:#e6e2d8;--dim:#8d9593;--focus:#d8b477;--add:#74b59a;--del:#cf8579;--mono:"Cascadia Code","JetBrains Mono",ui-monospace,monospace}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}
+body{background:#0d1113;color:var(--text);font:13px/1.55 var(--mono);padding:30px 20px 46px;display:flex;justify-content:center}
+.page{width:100%;max-width:112ch}
+.intro{border-bottom:1px solid var(--rule);padding-bottom:16px;margin-bottom:22px}
+h1{font-size:clamp(24px,4vw,34px);font-weight:500;letter-spacing:-.02em;margin:0 0 7px}
+.intro p,.note{margin:0;color:var(--dim);font-size:12.5px;max-width:72ch}
+.links{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:13px;font-size:11px}
+.links a{color:var(--dim);text-decoration:none;border-bottom:1px solid transparent}
+.links a:hover,.links a:focus-visible{color:var(--text);border-bottom-color:var(--focus);outline:none}
+.links a[aria-current]{color:var(--focus)}
+.frame{border:1px solid var(--rule);margin-top:20px}
+.frame h2{font-size:11px;font-weight:400;color:var(--dim);margin:0;padding:7px 12px;border-bottom:1px solid var(--rule)}
+.frame h2 b{font-weight:500;color:var(--text)}
+.topline{display:flex;gap:16px;flex-wrap:wrap;padding:7px 12px;background:var(--panel);font-size:11px;color:var(--dim)}
+.tabs{display:flex;flex-wrap:wrap;border-top:1px solid var(--rule);border-bottom:1px solid var(--rule);font-size:11px}
+.tabs span{padding:6px 12px;border-right:1px solid var(--rule);color:var(--dim)}
+.tabs span.on{background:var(--panel);color:var(--text)}
+.body{display:grid;grid-template-columns:minmax(0,32%) 1ch minmax(0,68%);min-height:310px}
+.tree,.diff{padding:8px 0;min-width:0;transition:opacity .12s ease}
+.frame.tree-active .diff,.frame.diff-active .tree{opacity:.38}
+.frame.tree-active .tree .title,.frame.diff-active .diff .title{color:var(--text)}
+.title{display:flex;justify-content:space-between;gap:8px;padding:0 11px 7px;border-bottom:1px solid var(--rule);font-size:11px;color:var(--text);white-space:nowrap}
+.title span{color:var(--dim)}
+.row{display:flex;gap:8px;padding:4px 11px;font-size:11.5px;color:var(--dim);white-space:nowrap}
+.row .mark{width:1ch;color:var(--add)}.row .mark.a{color:var(--del)}
+.row .stat{margin-left:auto;color:var(--rule);font-size:10.5px}
+.row.on{background:var(--panel);color:var(--text)}
+.gutter{border-left:1px solid var(--rule);border-right:1px solid var(--rule);color:var(--rule);font-size:11px;display:flex;flex-direction:column;align-items:center;justify-content:space-evenly;user-select:none}
+.gutter i{font-style:normal}
+.pl{display:grid;grid-template-columns:3ch 1ch 1fr;gap:7px;padding:4px 11px;font-size:11.5px;white-space:pre;color:var(--text)}
+.pl .num{text-align:right;color:var(--rule)}
+.pl .sig{text-align:center;color:var(--dim)}
+.pl.add{background:rgba(116,181,154,.08)}.pl.add .sig{color:var(--add)}
+.pl.del{background:rgba(207,131,121,.08)}.pl.del .sig{color:var(--del)}
+.pl.on{background:var(--panel)}
+.foot{border-top:1px solid var(--rule);background:var(--panel);padding:8px 12px;font-size:10.5px;color:var(--dim)}
+.note{margin-top:24px;border-top:1px solid var(--rule);padding-top:13px;font-size:11px}
+.note b{color:var(--text);font-weight:500}
+@media(max-width:760px){body{padding:18px 10px 36px}.body{grid-template-columns:1fr;grid-template-rows:auto 1ch auto}.gutter{flex-direction:row;height:1ch}.tree,.diff{min-height:190px}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main class="page">
+ <header class="intro">
+  <h1>Two: dim the other</h1>
+  <p>Focus is relative. The pane without the cursor drops back in contrast, so the active one reads first without adding any new decoration at all.</p>
+  <nav class="links"><a href="index.html">All five</a><a href="wash.html">Wash</a><a href="dim.html" aria-current="page">Dim</a><a href="frame.html">Frame</a><a href="rail.html">Rail</a><a href="bands.html">Bands</a></nav>
+ </header>
+
+ <section class="frame tree-active">
+  <h2>Cursor in <b>tree explorer</b></h2>
+  <div class="topline"><span>master</span><span>git-diff</span><span>0 staged  46 changes  0 conflicts  15 untracked</span></div>
+  <nav class="tabs"><span class="on">1 changes(61)</span><span>2 history(0)</span><span>3 branches(0)</span><span>4 stash(0)</span><span>5 merge(0)</span></nav>
+  <div class="body">
+   <div class="tree">
+    <div class="title"><span>files</span><span>61</span></div>
+    <div class="row on"><span class="mark">M</span><span>PLAN.md</span><span class="stat">+2 -2</span></div>
+    <div class="row"><span class="mark">M</span><span>README.md</span><span class="stat">+22 -11</span></div>
+    <div class="row"><span class="mark">M</span><span>src/app.rs</span><span class="stat">+302 -66</span></div>
+    <div class="row"><span class="mark">M</span><span>src/syntax.rs</span><span class="stat">+281 -197</span></div>
+    <div class="row"><span class="mark a">A</span><span>src/session.rs</span><span class="stat">+91</span></div>
+   </div>
+   <div class="gutter" aria-hidden="true"><i>·</i><i>·</i><i>▐</i><i>·</i><i>·</i><i>·</i><i>·</i></div>
+   <div class="diff">
+    <div class="title"><span>Cargo.toml</span><span>(Working Tree) split</span></div>
+    <div class="pl"><span class="num">1</span><span class="sig"> </span><span>[package]</span></div>
+    <div class="pl add"><span class="num">2</span><span class="sig">+</span><span>name = "demo"</span></div>
+    <div class="pl del"><span class="num">3</span><span class="sig">-</span><span>version = "0.1.0"</span></div>
+    <div class="pl add"><span class="num">3</span><span class="sig">+</span><span>version = "0.2.0"</span></div>
+   </div>
+  </div>
+  <div class="foot">PLAN.md   q quit  space stage  tab diff  z zoom  c commit  a amend</div>
+ </section>
+
+ <section class="frame diff-active">
+  <h2>Cursor in <b>diff view</b></h2>
+  <div class="topline"><span>master</span><span>git-diff</span><span>0 staged  46 changes  0 conflicts  15 untracked</span></div>
+  <nav class="tabs"><span class="on">1 changes(61)</span><span>2 history(0)</span><span>3 branches(0)</span><span>4 stash(0)</span><span>5 merge(0)</span></nav>
+  <div class="body">
+   <div class="tree">
+    <div class="title"><span>files</span><span>61</span></div>
+    <div class="row on"><span class="mark">M</span><span>PLAN.md</span><span class="stat">+2 -2</span></div>
+    <div class="row"><span class="mark">M</span><span>README.md</span><span class="stat">+22 -11</span></div>
+    <div class="row"><span class="mark">M</span><span>src/app.rs</span><span class="stat">+302 -66</span></div>
+    <div class="row"><span class="mark">M</span><span>src/syntax.rs</span><span class="stat">+281 -197</span></div>
+    <div class="row"><span class="mark a">A</span><span>src/session.rs</span><span class="stat">+91</span></div>
+   </div>
+   <div class="gutter" aria-hidden="true"><i>·</i><i>·</i><i>├</i><i>·</i><i>·</i><i>·</i><i>·</i></div>
+   <div class="diff">
+    <div class="title"><span>Cargo.toml</span><span>(Working Tree) split</span></div>
+    <div class="pl"><span class="num">1</span><span class="sig"> </span><span>[package]</span></div>
+    <div class="pl add"><span class="num">2</span><span class="sig">+</span><span>name = "demo"</span></div>
+    <div class="pl del"><span class="num">3</span><span class="sig">-</span><span>version = "0.1.0"</span></div>
+    <div class="pl add on"><span class="num">3</span><span class="sig">+</span><span>version = "0.2.0"</span></div>
+   </div>
+  </div>
+  <div class="foot">Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines</div>
+ </section>
+
+ <p class="note"><b>Tradeoff.</b> Strongest in a real terminal, weakest in a frame export that strips style. Pair it with the gutter pointer if frames matter.</p>
+</main>
+</body>
+</html>

@@ -67,14 +67,12 @@ fn draw_header(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme,
     } else {
         let hint = match branches.section {
             Section::Local => {
-                "  / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  m/b merge  ?"
+                "  / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  p push  P force  ?"
             }
             Section::Remotes => {
-                "  / filter  f fetch  P prune  n add  R rename  U url  d remove  p push  ?"
+                "  / filter  f fetch  P prune  n add  R rename  U url  d remove  p push current  ?"
             }
-            Section::Tags => {
-                "  / filter  n new tag  d delete  p push tag  enter shows the commit  ?"
-            }
+            Section::Tags => "  / filter  n new tag  d delete  p push tag  enter explains  ?",
         };
         spans.push(Span::styled(hint, theme.dim));
     }

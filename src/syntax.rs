@@ -5,27 +5,37 @@
 //!
 //! * Highlighting the whole file when it is opened costs ~45 µs per line
 //!   (measured, see `tests/perf.rs`), so a 50 000-line rewrite would add 2.3 s
-//!   before the first paint. Capping the work instead (`MAX_LINES`) threw the
-//!   colours away exactly where a diff is hardest to read.
+//!   before the first paint. Capping the work instead threw the colours away
+//!   exactly where a diff is hardest to read.
 //! * Highlighting one line in isolation is wrong: syntect's parser is
 //!   sequential, and a `/*` three hundred lines up decides what this line is.
 //!
-//! So each side of the patch is a line stream with a `ParseState`, and the state
-//! is snapshotted every `CHECKPOINT_EVERY` lines. Scrolling forward costs one
-//! line of parsing per new visible line; jumping backwards replays at most one
-//! checkpoint (~9 ms). Results are cached per line, so a frame that redraws the
-//! same rows does no parsing at all.
+//! So each side gets the *real* pre- or post-image of the file (when it can be
+//! obtained), a line stream with a `ParseState`, and checkpoints every
+//! `CHECKPOINT_EVERY` lines. Scrolling forward costs one line of parsing per
+//! new visible line; jumping backwards replays at most one checkpoint.
+//! Results are cached per line, so a frame that redraws the same rows does no
+//! parsing at all.
 //!
-//! The old and new side of a hunk are two different files: feeding `-old +new`
-//! into one stream would produce nonsense scopes, so each side gets its own
-//! pass. The `syntax` cargo feature can be turned off to drop syntect and
-//! two-face (~1.7 MB).
+//! A plain patch only carries hunk lines, which are not a file: a block comment
+//! opened on a deleted line is missing from the new side, and a history patch
+//! with three lines of context misses almost everything. Callers therefore pass
+//! a [`SyntaxSource`] built from a full-context patch when one is available.
+//! When it is not, the patch's own sides are used, which is exact for a
+//! worktree diff read with full context.
+//!
+//! A jump further than `MAX_REPLAY` lines cannot replay in reasonable time
+//! (~4.5 s for 100 000 lines). The parser restarts at the target, but the lines
+//! it paints are deliberately **uncoloured** until the scope stack looks like
+//! ordinary file scope again. A fresh state cannot know about a construct that
+//! opened above the jump, and guessing would be worse than leaving the line to
+//! the caller's diff wash.
 
 use std::cell::{Ref, RefCell};
 #[cfg(feature = "syntax")]
 use std::sync::{Arc, OnceLock};
 
-use crate::diff::unified::FilePatch;
+use crate::diff::unified::{FilePatch, Line, LineKind};
 
 /// A single line longer than this keeps its text but loses its colours: a
 /// minified bundle is one enormous line, and the regex engine would spend the
@@ -37,13 +47,17 @@ pub const MAX_LINE_LEN: usize = 4096;
 #[cfg(feature = "syntax")]
 const CHECKPOINT_EVERY: usize = 200;
 
-/// Furthest the parser will ever replay to reach a line (~2 000 × 45 µs ≈
-/// 90 ms). Beyond this a jump restarts the parser at the target instead: the
-/// scopes of multi-line constructs that began earlier can be wrong for a few
-/// lines, but `G` in a 100 000-line file answers in milliseconds instead of
-/// re-parsing the whole file for 4.5 s.
+/// Furthest the parser will parse forward in one jump before restarting. Past
+/// this the work is measured in seconds, so the jumped-to lines are left
+/// uncoloured instead of being coloured from a state that cannot be right.
 #[cfg(feature = "syntax")]
 const MAX_REPLAY: usize = 2_000;
+
+/// How many lines after a restart must be painted without colour before the
+/// parser is trusted again. Bounds the window in which a construct opened above
+/// the jump could still be in scope.
+#[cfg(feature = "syntax")]
+const TRUST_AFTER: usize = 200;
 
 /// Which file a line belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,7 +74,8 @@ pub struct Segment {
     pub start: usize,
     pub end: usize,
     /// `None` means "no opinion": the caller uses its own colour for the line
-    /// kind. Used when the line could not be parsed or was too long to paint.
+    /// kind. Used when the line could not be parsed, was too long to paint, or
+    /// was reached by a jump whose parser state cannot be trusted.
     pub color: Option<Rgb>,
     pub bold: bool,
 }
@@ -70,6 +85,93 @@ pub struct Rgb {
     pub r: u8,
     pub g: u8,
     pub b: u8,
+}
+
+/// The full text of both sides of a diff, indexed by line number.
+///
+/// Built from a patch read with enough context to contain the whole file. A
+/// navigational patch with three lines of context is not enough: its lines are
+/// not a file, and parsing them produces scopes that do not belong to anything.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyntaxSource {
+    old: Option<String>,
+    new: Option<String>,
+    complete: bool,
+}
+
+impl SyntaxSource {
+    /// No full text is available. The highlighter falls back to the patch's own
+    /// sides, which are exact when the patch was read with full context.
+    pub fn empty() -> Self {
+        Self {
+            old: None,
+            new: None,
+            complete: false,
+        }
+    }
+
+    /// Reconstruct both sides from a patch. Holes in the line numbering (a file
+    /// longer than the requested context) are filled with blank lines so the
+    /// parser stays in step; `is_complete` reports whether that happened.
+    pub fn from_patch(patch: &FilePatch) -> Self {
+        let (old, old_complete) = side_text(patch, true);
+        let (new, new_complete) = side_text(patch, false);
+        Self {
+            old,
+            new,
+            complete: old_complete && new_complete,
+        }
+    }
+
+    /// Whether both sides contain every line of their file.
+    pub fn is_complete(&self) -> bool {
+        self.complete
+    }
+}
+
+fn side_text(patch: &FilePatch, old_side: bool) -> (Option<String>, bool) {
+    let number = |line: &Line| if old_side { line.old_no } else { line.new_no };
+    let wanted = |line: &Line| {
+        if old_side {
+            matches!(line.kind, LineKind::Context | LineKind::Del)
+        } else {
+            matches!(line.kind, LineKind::Context | LineKind::Add)
+        }
+    };
+    let max = patch
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| wanted(line))
+        .filter_map(number)
+        .max()
+        .unwrap_or(0) as usize;
+
+    let lines = patch.hunks.iter().flat_map(|hunk| &hunk.lines);
+    if max == 0 {
+        let exists = lines.into_iter().any(wanted);
+        return (exists.then(String::new), true);
+    }
+
+    let mut slots: Vec<Option<&str>> = vec![None; max];
+    for line in patch.hunks.iter().flat_map(|hunk| &hunk.lines) {
+        if line.kind == LineKind::NoNewline || !wanted(line) {
+            continue;
+        }
+        if let Some(no) = number(line)
+            && no > 0
+            && (no as usize) <= max
+        {
+            slots[no as usize - 1] = Some(&line.text);
+        }
+    }
+    let complete = slots.iter().all(Option::is_some);
+    let mut text = String::new();
+    for slot in slots {
+        text.push_str(slot.unwrap_or(""));
+        text.push('\n');
+    }
+    (Some(text), complete)
 }
 
 #[cfg(feature = "syntax")]
@@ -98,10 +200,18 @@ impl Default for PatchStyles {
 }
 
 impl PatchStyles {
-    /// Build the line streams for `patch`. Cheap: no parsing happens here.
+    /// Use the patch's own sides as the full image. This is exact for a patch
+    /// read with full context; use [`Self::with_source`] when a richer source
+    /// is available.
     pub fn new(patch: &FilePatch, dark: bool) -> Self {
+        Self::with_source(patch, &SyntaxSource::from_patch(patch), dark)
+    }
+
+    /// Build the line streams for `patch` from `source`. Cheap: no parsing
+    /// happens here.
+    pub fn with_source(patch: &FilePatch, source: &SyntaxSource, dark: bool) -> Self {
         Self {
-            state: RefCell::new(make_state(patch, dark)),
+            state: RefCell::new(make_state(patch, source, dark)),
         }
     }
 
@@ -126,8 +236,8 @@ impl PatchStyles {
 }
 
 #[cfg(feature = "syntax")]
-fn make_state(patch: &FilePatch, dark: bool) -> Option<State> {
-    State::new(patch, dark)
+fn make_state(patch: &FilePatch, source: &SyntaxSource, dark: bool) -> Option<State> {
+    State::new(patch, source, dark)
 }
 
 #[cfg(not(feature = "syntax"))]
@@ -138,16 +248,112 @@ impl State {
 }
 
 #[cfg(not(feature = "syntax"))]
-fn make_state(_patch: &FilePatch, _dark: bool) -> Option<State> {
+fn make_state(_patch: &FilePatch, _source: &SyntaxSource, _dark: bool) -> Option<State> {
     None
 }
 
 #[cfg(feature = "syntax")]
 mod imp {
-    use super::{Arc, CHECKPOINT_EVERY, MAX_LINE_LEN, MAX_REPLAY, OnceLock, Rgb, Segment, Source};
-    use crate::diff::unified::{FilePatch, LineKind};
-    use syntect::highlighting::{FontStyle, Highlighter, Theme, ThemeSet};
+    use super::{
+        Arc, CHECKPOINT_EVERY, MAX_LINE_LEN, MAX_REPLAY, OnceLock, Rgb, Segment, Source,
+        SyntaxSource, TRUST_AFTER,
+    };
+    use crate::diff::unified::{FilePatch, Line};
+    use syntect::highlighting::{Color, FontStyle, Highlighter, Theme, ThemeSet};
     use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
+
+    /// Fold every foreground colour in a syntect theme onto the terminal
+    /// palette the rest of the UI draws from. Dark+ hues are classified to
+    /// their Gruvbox role (red keywords, yellow types, green functions and
+    /// strings, grey comments, magenta numbers, blue variables); anything
+    /// unknown snaps to the nearest palette cell.
+    fn terminalize(theme: &mut Theme, dark: bool) {
+        const DARK: [(u8, u8, u8); 9] = [
+            (0xfb, 0x49, 0x34),
+            (0xfa, 0xbd, 0x2f),
+            (0xb8, 0xbb, 0x26),
+            (0x83, 0xa5, 0x98),
+            (0x8e, 0xc0, 0x7c),
+            (0xd3, 0x86, 0x9b),
+            (0xfe, 0x80, 0x19),
+            (0xeb, 0xdb, 0xb2),
+            (0x92, 0x83, 0x74),
+        ];
+        const LIGHT: [(u8, u8, u8); 9] = [
+            (0x9d, 0x00, 0x06),
+            (0xb5, 0x76, 0x14),
+            (0x79, 0x74, 0x0e),
+            (0x07, 0x66, 0x78),
+            (0x42, 0x7b, 0x58),
+            (0x8f, 0x3f, 0x71),
+            (0xaf, 0x3a, 0x03),
+            (0x3c, 0x38, 0x36),
+            (0x92, 0x83, 0x74),
+        ];
+        const ROLES: [((u8, u8, u8), usize); 20] = [
+            ((0x56, 0x9c, 0xd6), 0), // keyword blue -> red
+            ((0xc5, 0x86, 0xc0), 0), // control flow -> red
+            ((0x00, 0x00, 0xff), 0),
+            ((0x4e, 0xc9, 0xb0), 1), // type teal -> yellow
+            ((0x26, 0x7f, 0x99), 1),
+            ((0xdc, 0xdc, 0xaa), 2), // function yellow -> green
+            ((0xd7, 0xba, 0x7d), 2),
+            ((0xce, 0x91, 0x78), 2), // string orange -> green
+            ((0xa3, 0x15, 0x15), 2),
+            ((0x6a, 0x99, 0x55), 8), // comment green -> grey
+            ((0x00, 0x80, 0x00), 8),
+            ((0xb5, 0xce, 0xa8), 5), // number green -> magenta
+            ((0x09, 0x86, 0x58), 5),
+            ((0x9c, 0xdc, 0xfe), 3), // variable blue -> blue
+            ((0x00, 0x10, 0x80), 3),
+            ((0x4f, 0xc1, 0xff), 3),
+            ((0xd4, 0xd4, 0xd4), 7), // plain -> ink
+            ((0x00, 0x00, 0x00), 7),
+            ((0xff, 0xff, 0xff), 7),
+            ((0x80, 0x80, 0x80), 8),
+        ];
+        let map = |fg: Color| -> Color {
+            let palette: &[(u8, u8, u8)] = if dark { &DARK } else { &LIGHT };
+            let target = if dark {
+                ROLES
+                    .iter()
+                    .find(|(src, _)| *src == (fg.r, fg.g, fg.b))
+                    .map(|(_, role)| *palette.get(*role).unwrap_or(&palette[7]))
+            } else {
+                None
+            }
+            .unwrap_or_else(|| {
+                // Nearest palette cell by RGB distance.
+                let mut best = palette[7];
+                let mut best_d = u32::MAX;
+                for &p in palette {
+                    let dr = fg.r as i32 - p.0 as i32;
+                    let dg = fg.g as i32 - p.1 as i32;
+                    let db = fg.b as i32 - p.2 as i32;
+                    let d = (dr * dr + dg * dg + db * db) as u32;
+                    if d < best_d {
+                        best_d = d;
+                        best = p;
+                    }
+                }
+                best
+            });
+            Color {
+                r: target.0,
+                g: target.1,
+                b: target.2,
+                a: 0xff,
+            }
+        };
+        for scope in &mut theme.scopes {
+            if let Some(fg) = scope.style.foreground {
+                scope.style.foreground = Some(map(fg));
+            }
+        }
+        if let Some(fg) = theme.settings.foreground {
+            theme.settings.foreground = Some(map(fg));
+        }
+    }
 
     pub struct State {
         syntax_set: &'static SyntaxSet,
@@ -159,8 +365,8 @@ mod imp {
     struct SideState {
         /// The side's own file, one line per stream entry, newline included.
         texts: Vec<Arc<str>>,
-        /// `[hunk][line] -> stream index`; `None` when the line belongs to the
-        /// other side. Kept rectangular so lookups need no search.
+        /// `[hunk][line] -> stream index`; `None` when there is no line of
+        /// this file at that number. Kept rectangular so lookups need no search.
         map: Vec<Vec<Option<usize>>>,
         results: Vec<Option<Vec<Segment>>>,
         stream: Stream,
@@ -168,43 +374,37 @@ mod imp {
 
     struct Stream {
         syntax: &'static SyntaxReference,
-        /// Whether to paint with the VS Code Dark+ palette or let the syntect
-        /// theme decide (the light theme uses the latter).
-        dark: bool,
         parser: ParseState,
         stack: ScopeStack,
         /// Next stream index to parse.
         cursor: usize,
         checkpoints: Vec<Checkpoint>,
+        /// True while the parser was restarted at a deep target and may still
+        /// be in a construct that opened above it.
+        untrusted: bool,
+        /// Line at which a restarted stream becomes eligible for trust again.
+        trust_after: usize,
     }
 
     struct Checkpoint {
         at: usize,
         parser: ParseState,
         stack: ScopeStack,
+        untrusted: bool,
+        trust_after: usize,
     }
 
     impl State {
-        pub fn new(patch: &FilePatch, dark: bool) -> Option<Self> {
+        pub fn new(patch: &FilePatch, source: &SyntaxSource, dark: bool) -> Option<Self> {
             let syntax_set = syntax_set();
-            let theme_set = theme_set();
-            let name = if dark {
-                "base16-ocean.dark"
-            } else {
-                "InspiredGitHub"
-            };
-            let theme = theme_set.themes.get(name)?;
+            let theme = theme(dark);
             let syntax = resolve_syntax(syntax_set, patch);
 
             Some(Self {
                 syntax_set,
                 theme,
-                old: SideState::new(patch, syntax, dark, |kind| {
-                    matches!(kind, LineKind::Context | LineKind::Del)
-                }),
-                new: SideState::new(patch, syntax, dark, |kind| {
-                    matches!(kind, LineKind::Context | LineKind::Add)
-                }),
+                old: SideState::new(patch, source.old.as_deref(), syntax, |line| line.old_no),
+                new: SideState::new(patch, source.new.as_deref(), syntax, |line| line.new_no),
             })
         }
 
@@ -230,27 +430,23 @@ mod imp {
     impl SideState {
         fn new(
             patch: &FilePatch,
+            text: Option<&str>,
             syntax: &'static SyntaxReference,
-            dark: bool,
-            wanted: impl Fn(LineKind) -> bool,
+            number: impl Fn(&Line) -> Option<u32>,
         ) -> Self {
-            let mut texts = Vec::new();
+            let texts: Vec<Arc<str>> = match text {
+                Some(text) => text.split_inclusive('\n').map(Arc::from).collect(),
+                None => Vec::new(),
+            };
             let mut map = Vec::with_capacity(patch.hunks.len());
             for hunk in &patch.hunks {
                 let mut row = Vec::with_capacity(hunk.lines.len());
                 for line in &hunk.lines {
-                    if wanted(line.kind) {
-                        // `LinesWithEndings` keeps the newline: syntect's
-                        // parsers use it to decide whether a construct
-                        // continues onto the next line.
-                        let mut text = String::with_capacity(line.text.len() + 1);
-                        text.push_str(&line.text);
-                        text.push('\n');
-                        row.push(Some(texts.len()));
-                        texts.push(Arc::from(text.as_str()));
-                    } else {
-                        row.push(None);
-                    }
+                    let flat = number(line)
+                        .and_then(|no| no.checked_sub(1))
+                        .filter(|index| *index < texts.len() as u32)
+                        .map(|index| index as usize);
+                    row.push(flat);
                 }
                 map.push(row);
             }
@@ -259,7 +455,7 @@ mod imp {
                 texts,
                 map,
                 results,
-                stream: Stream::new(syntax, dark),
+                stream: Stream::new(syntax),
             }
         }
 
@@ -297,21 +493,21 @@ mod imp {
     }
 
     impl Stream {
-        fn new(syntax: &'static SyntaxReference, dark: bool) -> Self {
+        fn new(syntax: &'static SyntaxReference) -> Self {
             Self {
                 syntax,
-                dark,
                 parser: ParseState::new(syntax),
                 stack: ScopeStack::new(),
                 cursor: 0,
                 checkpoints: Vec::new(),
+                untrusted: false,
+                trust_after: 0,
             }
         }
 
-        /// Put the parser in a position to reach `target` in as few lines as
-        /// possible: stay put if the target is ahead and close, rewind through a
-        /// checkpoint if it is behind and close, restart at the target if it is
-        /// far away in either direction.
+        /// Put the parser in a position to reach `target` correctly, or as
+        /// cheaply as honesty allows. A checkpoint behind the target is always
+        /// worth replaying: it is at most `CHECKPOINT_EVERY` lines away.
         fn seek(&mut self, target: usize) {
             if target >= self.cursor {
                 if target - self.cursor <= MAX_REPLAY {
@@ -320,31 +516,33 @@ mod imp {
                 self.restart_at(target);
                 return;
             }
-            if self.cursor - target <= MAX_REPLAY
-                && let Some(checkpoint) = self
-                    .checkpoints
-                    .iter()
-                    .rev()
-                    .find(|checkpoint| checkpoint.at <= target)
+            if let Some(checkpoint) = self
+                .checkpoints
+                .iter()
+                .rev()
+                .find(|checkpoint| checkpoint.at <= target)
             {
                 self.parser = checkpoint.parser.clone();
                 self.stack = checkpoint.stack.clone();
                 self.cursor = checkpoint.at;
+                self.untrusted = checkpoint.untrusted;
+                self.trust_after = checkpoint.trust_after;
                 return;
             }
             if self.cursor - target <= MAX_REPLAY {
-                let (syntax, dark) = (self.syntax, self.dark);
-                *self = Self::new(syntax, dark);
+                let syntax = self.syntax;
+                *self = Self::new(syntax);
                 return;
             }
             self.restart_at(target);
         }
 
         fn restart_at(&mut self, target: usize) {
-            let (syntax, dark) = (self.syntax, self.dark);
-            *self = Self::new(syntax, dark);
+            let syntax = self.syntax;
+            *self = Self::new(syntax);
             self.cursor = target;
-            self.checkpoints.clear();
+            self.untrusted = true;
+            self.trust_after = target + TRUST_AFTER;
         }
 
         /// Parse lines from `cursor` up to and including `upto`, caching each
@@ -361,34 +559,50 @@ mod imp {
                 let text = &texts[self.cursor];
                 let segments = paint(
                     highlighter,
-                    self.dark,
                     syntax_set,
                     &mut self.parser,
                     &mut self.stack,
                     text,
                 );
-                results[self.cursor] = Some(segments);
+                let trusted = !self.untrusted;
+                if self.untrusted && self.cursor >= self.trust_after && base_stack(&self.stack) {
+                    self.untrusted = false;
+                }
+                results[self.cursor] = Some(if trusted { segments } else { single_span(text) });
                 self.cursor += 1;
                 if self.cursor.is_multiple_of(CHECKPOINT_EVERY)
-                    && self
+                    && !self
                         .checkpoints
                         .iter()
-                        .all(|checkpoint| checkpoint.at != self.cursor)
+                        .any(|checkpoint| checkpoint.at == self.cursor)
                 {
                     self.checkpoints.push(Checkpoint {
                         at: self.cursor,
                         parser: self.parser.clone(),
                         stack: self.stack.clone(),
+                        untrusted: self.untrusted,
+                        trust_after: self.trust_after,
                     });
                 }
             }
         }
     }
 
+    /// A fresh parser cannot know about a construct opened above a jump. Once
+    /// no comment, string or markup scope is active, ordinary scopes are safe
+    /// to paint again.
+    fn base_stack(stack: &ScopeStack) -> bool {
+        !stack.as_slice().iter().any(|scope| {
+            let name = scope.build_string();
+            ["comment", "string", "markup", "text.html"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+        })
+    }
+
     /// Colour one line, advancing the parser state.
     fn paint(
         highlighter: &Highlighter<'_>,
-        dark: bool,
         syntax_set: &SyntaxSet,
         parser: &mut ParseState,
         stack: &mut ScopeStack,
@@ -410,49 +624,34 @@ mod imp {
         for (offset, op) in &ops {
             let at = (*offset).min(text.len());
             if at > region_start {
-                push(highlighter, dark, stack, &mut segments, region_start, at);
+                push(highlighter, stack, &mut segments, region_start, at);
                 region_start = at;
             }
             let _ = stack.apply(op);
         }
         if region_start < text.len() {
-            push(
-                highlighter,
-                dark,
-                stack,
-                &mut segments,
-                region_start,
-                text.len(),
-            );
+            push(highlighter, stack, &mut segments, region_start, text.len());
         }
         trim_trailing_newline(&mut segments, text.trim_end_matches('\n').len());
         segments
     }
 
-    /// Append `start..end` painted with the style the current scope stack
-    /// resolves to, merging with the previous segment when the colour repeats.
+    /// Append `start..end` painted with the style the scope stack resolves to,
+    /// merging with the previous segment when the colour repeats.
     fn push(
         highlighter: &Highlighter<'_>,
-        dark: bool,
         stack: &ScopeStack,
         segments: &mut Vec<Segment>,
         start: usize,
         end: usize,
     ) {
-        let (color, bold) = if dark {
-            let (color, bold) = dark_plus(stack);
-            (color, bold)
-        } else {
-            let style = highlighter.style_for_stack(stack.as_slice());
-            (
-                Some(Rgb {
-                    r: style.foreground.r,
-                    g: style.foreground.g,
-                    b: style.foreground.b,
-                }),
-                style.font_style.contains(FontStyle::BOLD),
-            )
-        };
+        let style = highlighter.style_for_stack(stack.as_slice());
+        let color = Some(Rgb {
+            r: style.foreground.r,
+            g: style.foreground.g,
+            b: style.foreground.b,
+        });
+        let bold = style.font_style.contains(FontStyle::BOLD);
         if let Some(last) = segments.last_mut()
             && last.end == start
             && last.color == color
@@ -467,88 +666,6 @@ mod imp {
             color,
             bold,
         });
-    }
-
-    /// VS Code's Dark+ colours, resolved by scope prefix.
-    ///
-    /// syntect's bundled dark theme is base16-ocean, which is blue-grey and
-    /// looks nothing like the editor this app copies. Instead of shipping a
-    /// `.tmTheme`, the scopes the parsers actually produce are mapped onto the
-    /// dozen colours Dark+ uses — syntect keeps doing the hard part, which is
-    /// deciding what a line is.
-    fn dark_plus(stack: &ScopeStack) -> (Option<Rgb>, bool) {
-        // The innermost scope is the specific one (`keyword.control.if.rust`),
-        // the outermost is `source.rust`; eight is more than any stack in
-        // practice and stops a pathological one from costing a walk.
-        for scope in stack.as_slice().iter().rev().take(8) {
-            let name = scope.build_string();
-            if let Some((color, bold)) = pick(&name) {
-                return (Some(color), bold);
-            }
-        }
-        (Some(rgb(0xd4d4d4)), false)
-    }
-
-    /// First matching prefix wins, so the table runs specific → general.
-    fn pick(scope: &str) -> Option<(Rgb, bool)> {
-        const TABLE: &[(&str, u32, bool)] = &[
-            ("markup.bold", 0xd4d4d4, true),
-            ("markup.heading", 0x569cd6, true),
-            ("markup.raw", 0xce9178, false),
-            ("invalid", 0xf44747, false),
-            ("comment", 0x6a9955, false),
-            ("string.regexp", 0xd16969, false),
-            ("constant.character.escape", 0xd7ba7d, false),
-            ("string", 0xce9178, false),
-            ("constant.numeric", 0xb5cea8, false),
-            ("constant.language", 0x569cd6, false),
-            ("constant.other", 0x4fc1ff, false),
-            ("keyword.operator", 0xd4d4d4, false),
-            ("keyword.control", 0xc586c0, false),
-            ("keyword.directive", 0xc586c0, false),
-            ("meta.preprocessor", 0xc586c0, false),
-            ("storage.type.primitive", 0x4ec9b0, false),
-            ("storage.type.numeric", 0x4ec9b0, false),
-            ("storage.type.built-in", 0x4ec9b0, false),
-            ("storage.type", 0x569cd6, false),
-            ("storage", 0x569cd6, false),
-            ("keyword", 0x569cd6, false),
-            ("entity.name.function", 0xdcdcaa, false),
-            ("entity.name.tag", 0x569cd6, false),
-            ("entity.other.attribute-name", 0x9cdcfe, false),
-            ("entity.name.type", 0x4ec9b0, false),
-            ("entity.name.class", 0x4ec9b0, false),
-            ("entity.name.namespace", 0x4ec9b0, false),
-            ("entity.name", 0xdcdcaa, false),
-            ("support.function", 0xdcdcaa, false),
-            ("support.type", 0x4ec9b0, false),
-            ("support.class", 0x4ec9b0, false),
-            ("support.constant", 0x4fc1ff, false),
-            ("variable.parameter", 0x9cdcfe, false),
-            ("variable.other", 0x9cdcfe, false),
-            ("variable", 0x9cdcfe, false),
-            ("constant", 0x4fc1ff, false),
-            ("punctuation.definition.string", 0xce9178, false),
-            ("punctuation.definition.comment", 0x6a9955, false),
-            ("punctuation", 0xd4d4d4, false),
-        ];
-
-        for (prefix, hex, bold) in TABLE {
-            if let Some(rest) = scope.strip_prefix(prefix)
-                && (rest.is_empty() || rest.starts_with('.'))
-            {
-                return Some((rgb(*hex), *bold));
-            }
-        }
-        None
-    }
-
-    const fn rgb(hex: u32) -> Rgb {
-        Rgb {
-            r: ((hex >> 16) & 0xff) as u8,
-            g: ((hex >> 8) & 0xff) as u8,
-            b: (hex & 0xff) as u8,
-        }
     }
 
     fn single_span(text: &str) -> Vec<Segment> {
@@ -574,9 +691,42 @@ mod imp {
         SET.get_or_init(two_face::syntax::extra_newlines)
     }
 
-    fn theme_set() -> &'static ThemeSet {
+    fn dark_theme_set() -> &'static ThemeSet {
         static SET: OnceLock<ThemeSet> = OnceLock::new();
-        SET.get_or_init(ThemeSet::load_defaults)
+        SET.get_or_init(|| {
+            let mut reader = std::io::Cursor::new(include_str!("../assets/dark-plus.tmTheme"));
+            let mut theme =
+                ThemeSet::load_from_reader(&mut reader).expect("bundled Dark+ theme must parse");
+            terminalize(&mut theme, true);
+            let mut set = ThemeSet::new();
+            set.themes.insert("Dark+".to_owned(), theme);
+            set
+        })
+    }
+
+    fn light_theme_set() -> &'static ThemeSet {
+        static SET: OnceLock<ThemeSet> = OnceLock::new();
+        SET.get_or_init(|| {
+            let mut set = ThemeSet::load_defaults();
+            if let Some(theme) = set.themes.get_mut("InspiredGitHub") {
+                terminalize(theme, false);
+            }
+            set
+        })
+    }
+
+    fn theme(dark: bool) -> &'static Theme {
+        if dark {
+            dark_theme_set()
+                .themes
+                .get("Dark+")
+                .expect("bundled Dark+ theme name")
+        } else {
+            light_theme_set()
+                .themes
+                .get("InspiredGitHub")
+                .expect("bundled light theme name")
+        }
     }
 
     fn resolve_syntax(set: &'static SyntaxSet, patch: &FilePatch) -> &'static SyntaxReference {
@@ -650,6 +800,35 @@ mod tests {
 
     #[cfg(feature = "syntax")]
     #[test]
+    fn full_source_seeds_state_from_lines_outside_the_hunk() {
+        let full = crate::diff::unified::parse(
+            "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -1,4 +1,4 @@\n /* open\n-old\n+new\n inside\n */\n",
+        )
+        .unwrap();
+        let source = SyntaxSource::from_patch(&full[0]);
+        assert!(source.is_complete(), "full patch should cover both sides");
+
+        let display = crate::diff::unified::parse(
+            "diff --git a/x.rs b/x.rs\n--- a/x.rs\n+++ b/x.rs\n@@ -2,2 +2,2 @@\n-old\n+new\n inside\n",
+        )
+        .unwrap();
+        let styles = PatchStyles::with_source(&display[0], &source, true);
+        // The context line at index 2 is line 3 of the new file: a comment
+        // opened on line 1, which the display hunk never shows.
+        let inside = styles.line(Source::New, 0, 2);
+        assert!(
+            inside.iter().any(|segment| segment.color
+                == Some(Rgb {
+                    r: 0x92,
+                    g: 0x83,
+                    b: 0x74
+                })),
+            "new-side context should inherit the comment colour: {inside:?}"
+        );
+    }
+
+    #[cfg(feature = "syntax")]
+    #[test]
     fn resuming_from_a_checkpoint_matches_a_forward_pass() {
         // Long enough to cross several checkpoints, and starting with a block
         // comment: a line's colour depends on state from hundreds of lines
@@ -689,7 +868,7 @@ mod tests {
 
     #[cfg(feature = "syntax")]
     #[test]
-    fn far_jumps_still_colour_instead_of_replaying_the_whole_file() {
+    fn far_jumps_degrade_without_guessing_colours() {
         // Longer than MAX_REPLAY, so asking for the last line first has to
         // restart the parser at that line rather than read everything before.
         let count = MAX_REPLAY + 500;
@@ -700,13 +879,18 @@ mod tests {
         let started = std::time::Instant::now();
         let tail = styles.line(Source::New, 0, last).to_vec();
         let elapsed = started.elapsed();
-        assert!(!tail.is_empty(), "the jump target should be painted");
-        assert!(tail.iter().any(|segment| segment.color.is_some()));
-        // A fresh parse of one line is microseconds; replaying MAX_REPLAY lines
-        // would be ~90 ms, the whole file an order of magnitude more.
+        assert!(!tail.is_empty(), "the jump target should still have a span");
+        assert!(
+            tail.iter().all(|segment| segment.color.is_none()),
+            "a restarted parser must not guess colours: {tail:?}"
+        );
         assert!(elapsed.as_millis() < 60, "far jump took {elapsed:?}");
 
-        // Continuing forward from the restart point keeps working.
+        // Continuing forward from the restart point eventually trains the
+        // parser again, and never freezes a frame.
+        for index in (last - TRUST_AFTER)..last {
+            let _ = styles.line(Source::New, 0, index).to_vec();
+        }
         let before = styles.line(Source::New, 0, last - 1).to_vec();
         assert!(!before.is_empty());
     }
@@ -781,50 +965,50 @@ mod palette_tests {
     }
 
     #[test]
-    fn colours_follow_the_dark_plus_palette() {
+    fn colours_follow_the_terminal_palette() {
         let keyword = colours("fn main() {}");
         assert!(
             keyword
                 .iter()
-                .any(|(text, hex)| text == "fn" && hex == "#569cd6"),
-            "`fn` should be Dark+ keyword blue: {keyword:?}"
+                .any(|(text, hex)| text == "fn" && hex == "#fb4934"),
+            "`fn` should be a Gruvbox red keyword: {keyword:?}"
         );
         assert!(
             keyword
                 .iter()
-                .any(|(text, hex)| text == "main" && hex == "#dcdcaa"),
-            "a function name should be yellow: {keyword:?}"
+                .any(|(text, hex)| text == "main" && hex == "#b8bb26"),
+            "a function name should be green: {keyword:?}"
         );
 
         let string = colours("let name = \"value\";");
         assert!(
             string
                 .iter()
-                .any(|(text, hex)| text == "\"value\"" && hex == "#ce9178"),
-            "a string should be orange: {string:?}"
+                .any(|(text, hex)| text == "\"value\"" && hex == "#b8bb26"),
+            "a string should be olive green: {string:?}"
         );
 
         let number = colours("let count = 42;");
         assert!(
             number
                 .iter()
-                .any(|(text, hex)| text == "42" && hex == "#b5cea8"),
-            "a number should be green: {number:?}"
+                .any(|(text, hex)| text == "42" && hex == "#d3869b"),
+            "a number should be magenta: {number:?}"
         );
 
         let comment = colours("// a note");
         assert_eq!(
             comment,
-            vec![("// a note".to_owned(), "#6a9955".to_owned())],
-            "a comment should be the one green"
+            vec![("// a note".to_owned(), "#928374".to_owned())],
+            "a comment should be the terminal grey"
         );
 
         let control = colours("if ready { return 1; }");
         assert!(
             control
                 .iter()
-                .any(|(text, hex)| text == "if" && hex == "#c586c0"),
-            "control flow should be pink: {control:?}"
+                .any(|(text, hex)| text == "if" && hex == "#fb4934"),
+            "control flow should be red: {control:?}"
         );
     }
 }

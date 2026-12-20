@@ -27,6 +27,7 @@ cd "$target"
 mkdir -p src
 printf 'fn main() {\n    println!("hello");\n}\n' >src/main.rs
 printf 'pub fn greet() {}\n' >src/lib.rs
+printf 'base\n' >conflict.txt
 printf '[package]\nname = "demo"\n' >Cargo.toml
 printf '# demo\n\nA throwaway repo.\n' >README.md
 git add -A
@@ -35,6 +36,19 @@ git commit -qm "initial commit"
 # A second commit, so the graph has something to draw later.
 printf 'pub fn greet() {\n    println!("hi");\n}\n' >src/lib.rs
 git commit -qam "greet: say hi"
+
+# One stash entry, so the stash place is not empty.
+printf '# demo\n\nWork in progress.\n' >README.md
+git stash push -qm "wip: readme notes"
+
+# A conflicted merge on its own file, so the worktree states below survive.
+git checkout -q -b topic
+printf 'theirs\n' >conflict.txt
+git commit -qam "topic: change conflict"
+git checkout -q main
+printf 'ours\n' >conflict.txt
+git commit -qam "main: change conflict"
+git merge topic >/dev/null 2>&1 || true
 
 # Staged: a new file, ready to commit.
 printf 'fn helper() {}\n' >src/helper.rs
@@ -58,15 +72,6 @@ git mv src/lib.rs src/core.rs
 mkdir -p notes
 printf 'todo\n' >notes/todo.md
 printf 'scratch\n' >Untracked.txt
-
-# A conflicted merge: same line changed on both branches.
-git checkout -q -b topic
-printf 'pub fn greet() {\n    println!("topic");\n}\n' >src/core.rs
-git commit -qam "topic: change greeting"
-git checkout -q main
-printf 'pub fn greet() {\n    println!("main");\n}\n' >src/core.rs
-git commit -qam "main: change greeting"
-git merge topic >/dev/null 2>&1 || true
 
 printf '\n%s\n' "$target" >&2
 printf 'run:  git-diff %s\n' "$target" >&2

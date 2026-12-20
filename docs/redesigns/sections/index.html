@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Active section studies</title>
+<style>
+:root{--bg:#10161a;--panel:#19242a;--rule:#30424b;--text:#dfe5e2;--dim:#84969c;--focus:#8fc5d4;--mono:"IBM Plex Mono","JetBrains Mono",ui-monospace,monospace}
+*{box-sizing:border-box}html,body{margin:0;min-height:100%}
+body{background:var(--bg);color:var(--text);font:13px/1.6 var(--mono);padding:36px 20px 56px;display:flex;justify-content:center}
+.page{width:100%;max-width:96ch}
+header{border-bottom:1px solid var(--rule);padding-bottom:18px;margin-bottom:26px}
+h1{font:500 clamp(26px,4.6vw,38px)/1.1 var(--mono);letter-spacing:-.03em;margin:0 0 10px}
+.intro{margin:0;color:var(--dim);max-width:68ch;font-size:12.5px}
+.item{display:grid;grid-template-columns:3ch 1fr;gap:12px;padding:14px 0;border-bottom:1px solid var(--rule);align-items:baseline}
+.mark{color:var(--focus);font-size:13px}
+.item h2{font-size:15px;font-weight:500;margin:0 0 4px}
+.item h2 a{color:var(--text);text-decoration:none;border-bottom:1px solid transparent}
+.item h2 a:hover,.item h2 a:focus-visible{border-bottom-color:var(--focus);outline:none}
+.item p{margin:0;color:var(--dim);font-size:12px;max-width:72ch}
+footer{margin-top:26px;color:var(--dim);font-size:11.5px;max-width:74ch}
+footer b{color:var(--text);font-weight:500}
+@media(max-width:640px){body{padding:18px 12px 36px}.item{grid-template-columns:1fr;gap:2px}}
+</style>
+</head>
+<body>
+<main class="page">
+ <header>
+  <h1>Active section studies</h1>
+  <p class="intro">Five different ways to show the same thing: the cursor highlights the whole section, not one line or one pane. Every study uses the real repository state (0 staged, 46 changes, 15 untracked) and shows the cursor in Changes, then in Untracked.</p>
+ </header>
+
+ <div class="item"><span class="mark">▐</span><div><h2><a href="main-view-frame.html">Main view frame</a></h2><p>The full main view with the rail variant, both cursor positions.</p></div></div>
+ <div class="item"><span class="mark">▐</span><div><h2><a href="section-rail.html">One: section rail</a></h2><p>A bar on the left edge of every row of the active section, heading included.</p></div></div>
+ <div class="item"><span class="mark">▸</span><div><h2><a href="header-wash.html">Two: section wash</a></h2><p>Every row of the active section gets the same wash; the cursor row keeps a thin bar.</p></div></div>
+ <div class="item"><span class="mark">+2</span><div><h2><a href="count-chip.html">Three: count and edge</a></h2><p>The count inverts and every row of the section gains a right edge and brighter text.</p></div></div>
+ <div class="item"><span class="mark">│</span><div><h2><a href="indent-guide.html">Four: indent guide</a></h2><p>A guide cell beside every row of the active section; idle sections write it as a space.</p></div></div>
+ <div class="item"><span class="mark">⟦</span><div><h2><a href="bracket-heading.html">Five: bracket block</a></h2><p>Every row of the active section sits between two vertical glyphs.</p></div></div>
+
+ <footer><b>Ground rules.</b> One monospace family per study, left aligned rows, dark palette, no cards or decorative labels. Each cue is made of terminal cells, so it survives a browser with no colour and a terminal with only box drawing.</footer>
+</main>
+</body>
+</html>

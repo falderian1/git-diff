@@ -1,40 +1,40 @@
-repo  main
-3 staged  1 changes  0 conflicts  1 untracked
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-  files                  │  ▌ Cargo.toml (Working Tree)                                                    +1 -1 inline
- ▎ Staged (3)       +2   │  ▌1  [package]
-▌  M Cargo.toml      +1  │   2  name = "demo"
-  M README.md       +1   │   3- version = "0.1.0"                                                                     ▌
-  R src/core.rs  <- sr…  │   3+ version = "0.2.0"                                                                     ▌
-                         │   4  edition = "2021"
- ▎ Changes (1)   +1 -1   │   5  license = "MIT"
-  M Cargo.toml   +1 -1   │   6  description = "demo crate"
-                         │   7
- ▎ Untracked (1)    +1   │   8  [dependencies]
-  ? notes.txt       +1  ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
-                        │   file list       flat     one flat list, or folders that fold       │
-                        │ › diff pane       inline   side by side, or inline                   │
-                        │   colour          never    auto follows NO_COLOR and TERM            │
-                        │   palette         dark     dark, or light for a light terminal       │
-                        │   syntax colours  on       highlight code, lazily parsed             │
-                        │   watch files     on       refresh when files change                 │
-                        │   file layout     classic  where the file lists sit around the patch │
-                        │   chrome          ledger   where the place navigation sits           │
-                        │   frame gaps      air      air and rules around the body             │
+ repo — main                                          ⌕ main — repo                                           ● watched
+ changes 5  history  branches  stash  merge                                                                            ⚙
+━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ SOURCE CONTROL                      ⟳ ▌ Cargo.toml (Working Tree) ×
+ ⎇ main                                  Cargo.toml (Working Tree)   Ln 1/9                                +1 -1 inline
+ Message                 ctrl+enter/f5  ▌1  [package]
+                                         2  name = "demo"
+                                         3- version = "0.1.0"                                                         ▌
+ ✓ Commit                 3 files +2 │⌄  3+ version = "0.2.0"                                                         ▌
+ STAGED CHANGES  3                − ⋯    4  edition = "2021"
+   Cargo.toml                  +1 + × M  5  license = "MIT"
+  README.md                       +1 M   6  description = "demo crate"                                              ██
+  core.rs src  <- src/lib.rs         R   7
+                                         8  [dependencies]
+ CHANGES  2             ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
+  Cargo.toml            │   file list       flat       one flat list, or folders that fold     │                    ██
+                        │ › diff pane       inline     side by side, or inline                 │
+                        │   colour          never      auto follows NO_COLOR and TERM          │
+  notes.txt             │   theme           gruvbox    vscode, kanagawa, kaolin, gruvbox, eve… │
+                        │   mode            dark       dark or light variant of the theme      │
+                        │   syntax colours  on         highlight code, lazily parsed           │
+                        │   watch files     on         refresh when files change               │
+                        │   active pane     dim        border, dim, or wash on the active pane │
                         │  space or ←/→ change · j/k move · esc closes · ? keys                │
                         └──────────────────────────────────────────────────────────────────────┘
-                         │
-                         │
-                         │
-                         │
-                         │
-                         │
-                         │
-                         │
-                         │
-                         │
 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-repo │ 1 changes(4)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(0)
+
+
+
+
+
+
+
+
+
+
+
+
+ j/k move  space stage  c commit
 Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  | layout  / find

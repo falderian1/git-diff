@@ -1,6 +1,6 @@
 //! Settings that survive a restart.
 //!
-//! There are nine of them and they are all on one screen (` , `), because a
+//! There are ten of them and they are all on one screen (` , `), because a
 //! terminal app that needs a config file edited by hand to change a colour is a
 //! bad terminal app. The file is:
 //!
@@ -19,9 +19,18 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{Chrome, Cli, ColorMode, FrameStyle, Layout, WorktreeStructure};
+use crate::cli::{Cli, ColorMode, FocusStyle, Layout};
 use crate::diff::view::Layout as DiffLayout;
-use crate::term::theme::Palette;
+use crate::term::theme::{ThemeFamily, ThemeMode};
+
+/// Old `palette` values accepted from pre-theme config files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LegacyPalette {
+    Dark,
+    Light,
+    Terminal,
+}
 
 /// The whole settings surface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -29,36 +38,39 @@ use crate::term::theme::Palette;
 pub struct Config {
     /// Flat list or directory tree in the changes pane.
     pub layout: Layout,
-    /// How the file lists sit around the patch.
-    pub structure: WorktreeStructure,
-    /// How the header and footer present places and status.
-    pub chrome: Chrome,
-    /// How the header, body and footer are held apart.
-    pub frame_style: FrameStyle,
     /// Diff pane: side by side, like the editor, or inline.
     pub diff_layout: DiffLayout,
     /// Auto (honour `NO_COLOR`), always, or never.
     pub color: ColorMode,
-    /// Dark or light: the diff washes invert with it.
-    pub palette: Palette,
+    /// Colour theme family: vscode, kanagawa, kaolin, gruvbox, everforest,
+    /// flexoki or terminal (follows the terminal's own ANSI palette).
+    pub theme: ThemeFamily,
+    /// Dark or light variant of the chosen theme.
+    pub mode: ThemeMode,
+    /// Old single-value `palette = "dark|light|terminal"` setting, migrated on
+    /// load and never written back.
+    #[serde(rename = "palette", default, skip_serializing)]
+    pub legacy_palette: Option<LegacyPalette>,
     /// Syntax colouring; needs a build with the `syntax` feature.
     pub syntax: bool,
     /// Refresh by itself when the worktree changes.
     pub watch: bool,
+    /// How the pane holding the keys is marked.
+    pub focus: FocusStyle,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             layout: Layout::Flat,
-            structure: WorktreeStructure::Classic,
-            chrome: Chrome::Ledger,
-            frame_style: FrameStyle::Spaced,
             diff_layout: DiffLayout::Split,
             color: ColorMode::Auto,
-            palette: Palette::Dark,
+            theme: ThemeFamily::Gruvbox,
+            mode: ThemeMode::Dark,
+            legacy_palette: None,
             syntax: true,
             watch: true,
+            focus: FocusStyle::Dim,
         }
     }
 }
@@ -69,15 +81,6 @@ impl Config {
         if let Some(layout) = cli.layout {
             self.layout = layout;
         }
-        if let Some(structure) = cli.structure {
-            self.structure = structure;
-        }
-        if let Some(chrome) = cli.chrome {
-            self.chrome = chrome;
-        }
-        if let Some(frame_style) = cli.frame_style {
-            self.frame_style = frame_style;
-        }
         if let Some(color) = cli.color {
             self.color = color;
         }
@@ -85,6 +88,24 @@ impl Config {
             self.syntax = false;
         }
         self
+    }
+
+    /// Translate the pre-family `palette = "..."` field into the new
+    /// `theme` + `mode` pair so existing config files keep their look.
+    pub fn migrate(&mut self) {
+        if let Some(palette) = self.legacy_palette.take() {
+            match palette {
+                LegacyPalette::Light => {
+                    self.theme = ThemeFamily::Vscode;
+                    self.mode = ThemeMode::Light;
+                }
+                LegacyPalette::Terminal => self.theme = ThemeFamily::Terminal,
+                LegacyPalette::Dark => {
+                    self.theme = ThemeFamily::Gruvbox;
+                    self.mode = ThemeMode::Dark;
+                }
+            }
+        }
     }
 }
 
@@ -94,38 +115,35 @@ pub enum Setting {
     Layout,
     DiffLayout,
     Color,
-    Palette,
+    Theme,
+    Mode,
     Syntax,
     Watch,
-    Structure,
-    Chrome,
-    FrameStyle,
+    Focus,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 9] = [
+    pub const ALL: [Setting; 8] = [
         Setting::Layout,
         Setting::DiffLayout,
         Setting::Color,
-        Setting::Palette,
+        Setting::Theme,
+        Setting::Mode,
         Setting::Syntax,
         Setting::Watch,
-        Setting::Structure,
-        Setting::Chrome,
-        Setting::FrameStyle,
+        Setting::Focus,
     ];
 
     pub fn label(self) -> &'static str {
         match self {
             Setting::Layout => "file list",
-            Setting::Structure => "file layout",
-            Setting::Chrome => "chrome",
-            Setting::FrameStyle => "frame gaps",
             Setting::DiffLayout => "diff pane",
             Setting::Color => "colour",
-            Setting::Palette => "palette",
+            Setting::Theme => "theme",
+            Setting::Mode => "mode",
             Setting::Syntax => "syntax colours",
             Setting::Watch => "watch files",
+            Setting::Focus => "active pane",
         }
     }
 
@@ -133,28 +151,26 @@ impl Setting {
     pub fn short(self) -> &'static str {
         match self {
             Setting::Layout => "list",
-            Setting::Structure => "layout",
-            Setting::Chrome => "chrome",
-            Setting::FrameStyle => "frame",
             Setting::DiffLayout => "diff",
             Setting::Color => "colour",
-            Setting::Palette => "palette",
+            Setting::Theme => "theme",
+            Setting::Mode => "mode",
             Setting::Syntax => "syntax",
             Setting::Watch => "watch",
+            Setting::Focus => "focus",
         }
     }
 
     pub fn hint(self) -> &'static str {
         match self {
             Setting::Layout => "one flat list, or folders that fold",
-            Setting::Structure => "where the file lists sit around the patch",
-            Setting::Chrome => "where the place navigation sits",
-            Setting::FrameStyle => "air and rules around the body",
             Setting::DiffLayout => "side by side, or inline",
             Setting::Color => "auto follows NO_COLOR and TERM",
-            Setting::Palette => "dark, or light for a light terminal",
+            Setting::Theme => "vscode, kanagawa, kaolin, gruvbox, everforest, flexoki, terminal",
+            Setting::Mode => "dark or light variant of the theme",
             Setting::Syntax => "highlight code, lazily parsed",
             Setting::Watch => "refresh when files change",
+            Setting::Focus => "border, dim, or wash on the active pane",
         }
     }
 
@@ -163,23 +179,6 @@ impl Setting {
             Setting::Layout => match config.layout {
                 Layout::Flat => "flat",
                 Layout::Tree => "tree",
-            },
-            Setting::Structure => match config.structure {
-                WorktreeStructure::Classic => "classic",
-                WorktreeStructure::SectionRail => "rail",
-                WorktreeStructure::HorizontalBand => "band",
-                WorktreeStructure::StackedWorkbench => "stacked",
-            },
-            Setting::Chrome => match config.chrome {
-                Chrome::Ledger => "ledger",
-                Chrome::Breadcrumb => "crumb",
-                Chrome::SignalDeck => "keys",
-            },
-            Setting::FrameStyle => match config.frame_style {
-                FrameStyle::Tight => "tight",
-                FrameStyle::Hairline => "line",
-                FrameStyle::Spaced => "air",
-                FrameStyle::Heavy => "heavy",
             },
             Setting::DiffLayout => match config.diff_layout {
                 DiffLayout::Split => "split",
@@ -190,7 +189,13 @@ impl Setting {
                 ColorMode::Always => "always",
                 ColorMode::Never => "never",
             },
-            Setting::Palette => config.palette.name(),
+            Setting::Theme => config.theme.name(),
+            Setting::Mode => config.mode.name(),
+            Setting::Focus => match config.focus {
+                FocusStyle::Border => "border",
+                FocusStyle::Dim => "dim",
+                FocusStyle::Wash => "wash",
+            },
             Setting::Syntax | Setting::Watch => {
                 let on = match self {
                     Setting::Syntax => config.syntax,
@@ -210,29 +215,6 @@ impl Setting {
                     Layout::Tree => Layout::Flat,
                 }
             }
-            Setting::Structure => {
-                config.structure = match config.structure {
-                    WorktreeStructure::Classic => WorktreeStructure::SectionRail,
-                    WorktreeStructure::SectionRail => WorktreeStructure::HorizontalBand,
-                    WorktreeStructure::HorizontalBand => WorktreeStructure::StackedWorkbench,
-                    WorktreeStructure::StackedWorkbench => WorktreeStructure::Classic,
-                }
-            }
-            Setting::Chrome => {
-                config.chrome = match config.chrome {
-                    Chrome::Ledger => Chrome::Breadcrumb,
-                    Chrome::Breadcrumb => Chrome::SignalDeck,
-                    Chrome::SignalDeck => Chrome::Ledger,
-                }
-            }
-            Setting::FrameStyle => {
-                config.frame_style = match config.frame_style {
-                    FrameStyle::Tight => FrameStyle::Hairline,
-                    FrameStyle::Hairline => FrameStyle::Spaced,
-                    FrameStyle::Spaced => FrameStyle::Heavy,
-                    FrameStyle::Heavy => FrameStyle::Tight,
-                }
-            }
             Setting::DiffLayout => config.diff_layout = config.diff_layout.next(),
             Setting::Color => {
                 config.color = match config.color {
@@ -241,14 +223,17 @@ impl Setting {
                     ColorMode::Never => ColorMode::Auto,
                 }
             }
-            Setting::Palette => {
-                config.palette = match config.palette {
-                    Palette::Dark => Palette::Light,
-                    Palette::Light => Palette::Dark,
-                }
-            }
+            Setting::Theme => config.theme = config.theme.next(),
+            Setting::Mode => config.mode = config.mode.next(),
             Setting::Syntax => config.syntax = !config.syntax,
             Setting::Watch => config.watch = !config.watch,
+            Setting::Focus => {
+                config.focus = match config.focus {
+                    FocusStyle::Border => FocusStyle::Dim,
+                    FocusStyle::Dim => FocusStyle::Wash,
+                    FocusStyle::Wash => FocusStyle::Border,
+                }
+            }
         }
         true
     }
@@ -257,23 +242,15 @@ impl Setting {
     /// same thing.
     pub fn previous(self, config: &mut Config) -> bool {
         match self {
-            Setting::Structure | Setting::FrameStyle => {
-                // Four values: one step back is three steps forward. This is
-                // deliberately not the two/three-value shortcut below.
-                for _ in 0..3 {
-                    self.next(config);
-                }
+            Setting::Color | Setting::Focus => {
+                // Three values: cycling backwards is two forward steps.
+                self.next(config);
+                self.next(config);
                 true
             }
-            Setting::Layout | Setting::Color | Setting::Chrome => {
-                // Two or three values: cycling backwards is cycling forward far
-                // enough — for `colour` and `chrome` that is two steps, not one.
-                let steps = if matches!(self, Setting::Color | Setting::Chrome) {
-                    2
-                } else {
-                    1
-                };
-                for _ in 0..steps {
+            Setting::Theme => {
+                // Seven families: six forward steps is one step back.
+                for _ in 0..(ThemeFamily::ALL.len() - 1) {
                     self.next(config);
                 }
                 true
@@ -312,7 +289,10 @@ pub fn load(explicit: Option<&Path>) -> (Config, Option<String>) {
     };
     match std::fs::read_to_string(&path) {
         Ok(text) => match toml::from_str::<Config>(&text) {
-            Ok(config) => (config, None),
+            Ok(mut config) => {
+                config.migrate();
+                (config, None)
+            }
             Err(err) => (
                 Config::default(),
                 Some(format!(
@@ -347,8 +327,9 @@ pub fn save(explicit: Option<&Path>, config: &Config) -> Result<PathBuf, String>
             .map_err(|err| format!("cannot create {} ({err})", parent.display()))?;
     }
     // Write beside the target and rename, so a crash mid-write cannot leave a
-    // half a file that the next start would refuse.
-    let temporary = path.with_extension("toml.tmp");
+    // half a file that the next start would refuse. The pid keeps two instances
+    // from sharing one temporary name.
+    let temporary = path.with_extension(format!("toml.tmp.{}", std::process::id()));
     std::fs::write(&temporary, text)
         .map_err(|err| format!("cannot write {} ({err})", temporary.display()))?;
     std::fs::rename(&temporary, &path)
@@ -448,188 +429,37 @@ mod tests {
         assert_eq!(Setting::Syntax.value(&config), "off");
         Setting::Watch.next(&mut config);
         assert_eq!(Setting::Watch.value(&config), "off");
+
+        assert_eq!(Setting::Theme.value(&config), "gruvbox");
+        Setting::Theme.next(&mut config);
+        assert_eq!(Setting::Theme.value(&config), "everforest");
+        Setting::Theme.previous(&mut config);
+        assert_eq!(Setting::Theme.value(&config), "gruvbox");
+        Setting::Mode.next(&mut config);
+        assert_eq!(Setting::Mode.value(&config), "light");
+        Setting::Mode.previous(&mut config);
+        assert_eq!(Setting::Mode.value(&config), "dark");
     }
 
     #[test]
-    fn every_structure_round_trips_without_touching_other_settings() {
-        for structure in [
-            WorktreeStructure::Classic,
-            WorktreeStructure::SectionRail,
-            WorktreeStructure::HorizontalBand,
-            WorktreeStructure::StackedWorkbench,
-        ] {
-            let path = temp(&format!("structure-{structure:?}"));
-            let config = Config {
-                structure,
-                ..Config::default()
-            };
-            save(Some(&path), &config).expect("save");
-            let (loaded, warning) = load(Some(&path));
-            assert_eq!(warning, None);
-            assert_eq!(loaded, config);
-            assert_eq!(loaded.layout, Layout::Flat);
-            assert_eq!(loaded.diff_layout, DiffLayout::Split);
-            assert_eq!(loaded.palette, Palette::Dark);
-        }
-    }
-
-    #[test]
-    fn an_old_config_without_structure_stays_classic() {
-        let path = temp("old-structure");
-        std::fs::write(&path, "layout = \"tree\"\n").expect("write");
-        let (config, warning) = load(Some(&path));
+    fn legacy_palette_setting_migrates_to_theme_and_mode() {
+        let path = temp("legacy-palette");
+        std::fs::write(&path, "palette = \"light\"\n").expect("write");
+        let (loaded, warning) = load(Some(&path));
         assert_eq!(warning, None);
-        assert_eq!(config.structure, WorktreeStructure::Classic);
-        assert_eq!(config.layout, Layout::Tree);
-    }
+        assert_eq!(loaded.theme, ThemeFamily::Vscode);
+        assert_eq!(loaded.mode, ThemeMode::Light);
+        assert_eq!(loaded.legacy_palette, None);
+        // Saving writes the new keys, not the old palette field.
+        save(Some(&path), &loaded).expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("theme = \"vscode\""), "{text}");
+        assert!(text.contains("mode = \"light\""), "{text}");
+        assert!(!text.contains("palette"), "{text}");
 
-    #[test]
-    fn an_unknown_structure_warns_and_falls_back_to_classic() {
-        let path = temp("bad-structure");
-        std::fs::write(&path, "structure = \"sideways\"\n").expect("write");
-        let (config, warning) = load(Some(&path));
-        assert_eq!(config, Config::default());
-        assert!(
-            warning
-                .expect("a bad structure should warn")
-                .contains("not valid settings")
-        );
-    }
-
-    #[test]
-    fn cycling_structure_reaches_every_value_and_previous_steps_back() {
-        let mut config = Config::default();
-        assert_eq!(Setting::Structure.value(&config), "classic");
-        Setting::Structure.next(&mut config);
-        assert_eq!(config.structure, WorktreeStructure::SectionRail);
-        Setting::Structure.next(&mut config);
-        assert_eq!(config.structure, WorktreeStructure::HorizontalBand);
-        Setting::Structure.next(&mut config);
-        assert_eq!(config.structure, WorktreeStructure::StackedWorkbench);
-        Setting::Structure.next(&mut config);
-        assert_eq!(config.structure, WorktreeStructure::Classic);
-        // One step back from classic is three steps forward: stacked.
-        Setting::Structure.previous(&mut config);
-        assert_eq!(config.structure, WorktreeStructure::StackedWorkbench);
-        Setting::Structure.next(&mut config);
-        assert_eq!(config.structure, WorktreeStructure::Classic);
-    }
-
-    #[test]
-    fn every_chrome_round_trips_without_touching_other_settings() {
-        for chrome in [Chrome::Ledger, Chrome::Breadcrumb, Chrome::SignalDeck] {
-            let path = temp(&format!("chrome-{chrome:?}"));
-            let config = Config {
-                chrome,
-                ..Config::default()
-            };
-            save(Some(&path), &config).expect("save");
-            let (loaded, warning) = load(Some(&path));
-            assert_eq!(warning, None);
-            assert_eq!(loaded, config);
-            assert_eq!(loaded.structure, WorktreeStructure::Classic);
-            assert_eq!(loaded.layout, Layout::Flat);
-        }
-    }
-
-    #[test]
-    fn an_old_config_without_chrome_stays_ledger() {
-        let path = temp("old-chrome");
-        std::fs::write(&path, "layout = \"tree\"\n").expect("write");
-        let (config, warning) = load(Some(&path));
-        assert_eq!(warning, None);
-        assert_eq!(config.chrome, Chrome::Ledger);
-        assert_eq!(config.layout, Layout::Tree);
-    }
-
-    #[test]
-    fn an_unknown_chrome_warns_and_falls_back_to_ledger() {
-        let path = temp("bad-chrome");
-        std::fs::write(&path, "chrome = \"sideways\"\n").expect("write");
-        let (config, warning) = load(Some(&path));
-        assert_eq!(config, Config::default());
-        assert!(
-            warning
-                .expect("a bad chrome should warn")
-                .contains("not valid settings")
-        );
-    }
-
-    #[test]
-    fn cycling_chrome_reaches_every_value_and_previous_steps_back() {
-        let mut config = Config::default();
-        assert_eq!(Setting::Chrome.value(&config), "ledger");
-        Setting::Chrome.next(&mut config);
-        assert_eq!(config.chrome, Chrome::Breadcrumb);
-        assert_eq!(Setting::Chrome.value(&config), "crumb");
-        Setting::Chrome.next(&mut config);
-        assert_eq!(config.chrome, Chrome::SignalDeck);
-        assert_eq!(Setting::Chrome.value(&config), "keys");
-        Setting::Chrome.next(&mut config);
-        assert_eq!(config.chrome, Chrome::Ledger);
-        Setting::Chrome.previous(&mut config);
-        assert_eq!(config.chrome, Chrome::SignalDeck);
-        Setting::Chrome.previous(&mut config);
-        assert_eq!(config.chrome, Chrome::Breadcrumb);
-    }
-
-    #[test]
-    fn every_frame_style_round_trips_without_touching_other_settings() {
-        for frame_style in [
-            FrameStyle::Tight,
-            FrameStyle::Hairline,
-            FrameStyle::Spaced,
-            FrameStyle::Heavy,
-        ] {
-            let path = temp(&format!("frame-{frame_style:?}"));
-            let config = Config {
-                frame_style,
-                ..Config::default()
-            };
-            save(Some(&path), &config).expect("save");
-            let (loaded, warning) = load(Some(&path));
-            assert_eq!(warning, None);
-            assert_eq!(loaded, config);
-            assert_eq!(loaded.chrome, Chrome::Ledger);
-        }
-    }
-
-    #[test]
-    fn an_old_config_without_frame_style_stays_spaced() {
-        let path = temp("old-frame");
-        std::fs::write(&path, "layout = \"tree\"\n").expect("write");
-        let (config, warning) = load(Some(&path));
-        assert_eq!(warning, None);
-        assert_eq!(config.frame_style, FrameStyle::Spaced);
-    }
-
-    #[test]
-    fn an_unknown_frame_style_warns_and_falls_back_to_spaced() {
-        let path = temp("bad-frame");
-        std::fs::write(&path, "frame_style = \"sideways\"\n").expect("write");
-        let (config, warning) = load(Some(&path));
-        assert_eq!(config, Config::default());
-        assert!(
-            warning
-                .expect("a bad frame style should warn")
-                .contains("not valid settings")
-        );
-    }
-
-    #[test]
-    fn cycling_frame_style_reaches_every_value_and_previous_steps_back() {
-        let mut config = Config::default();
-        assert_eq!(Setting::FrameStyle.value(&config), "air");
-        Setting::FrameStyle.next(&mut config);
-        assert_eq!(config.frame_style, FrameStyle::Heavy);
-        Setting::FrameStyle.next(&mut config);
-        assert_eq!(config.frame_style, FrameStyle::Tight);
-        Setting::FrameStyle.next(&mut config);
-        assert_eq!(config.frame_style, FrameStyle::Hairline);
-        Setting::FrameStyle.next(&mut config);
-        assert_eq!(config.frame_style, FrameStyle::Spaced);
-        Setting::FrameStyle.previous(&mut config);
-        assert_eq!(config.frame_style, FrameStyle::Hairline);
+        std::fs::write(&path, "palette = \"terminal\"\n").expect("write");
+        let (loaded, _) = load(Some(&path));
+        assert_eq!(loaded.theme, ThemeFamily::Terminal);
     }
 
     #[test]

@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use git_diff::app::{App, Group, Row, WorktreePane};
-use git_diff::cli::{Chrome, Cli, ColorMode, FrameStyle, Layout, WorktreeStructure};
+use git_diff::app::{App, Focus, Place, Row};
+use git_diff::cli::{Cli, ColorMode, Layout};
 use git_diff::git::Repo;
 
 struct Fixture {
@@ -268,40 +268,77 @@ fn render(root: &Path, keys: Option<&str>) -> String {
     render_with(root, keys, |_| {})
 }
 
-fn render_structure(root: &Path, structure: WorktreeStructure, keys: Option<&str>) -> String {
-    render_with(root, keys, |cli| {
-        cli.structure = Some(structure);
-    })
+#[test]
+fn session_state_survives_a_restart() {
+    let fixture = busy_repo();
+    let config_dir = tempfile::tempdir().expect("temporary config directory");
+    let config = config_dir.path().join("config.toml");
+    let cli = Cli {
+        path: fixture.root.clone(),
+        frame: false,
+        keys: None,
+        layout: None,
+        color: Some(ColorMode::Never),
+        no_syntax: false,
+        config: Some(config.clone()),
+        no_config: false,
+    };
+
+    let saved = git_diff::session::Session {
+        repo: fixture.root.to_string_lossy().into_owned(),
+        place: Some(Place::History),
+        filter: String::new(),
+        ..Default::default()
+    };
+    std::fs::write(
+        config.with_file_name("session.toml"),
+        toml::to_string_pretty(&saved).expect("session serialises"),
+    )
+    .expect("write session");
+
+    let repo = Repo::discover(&fixture.root).expect("repository");
+    let mut app = App::new(repo, &cli).expect("app");
+    assert_eq!(app.place, Place::History, "the place should be restored");
+
+    app.place = Place::Stash;
+    app.save_session();
+    let reread = git_diff::session::load(Some(&config));
+    assert_eq!(reread.place, Some(Place::Stash), "quit should save state");
 }
 
-fn render_chrome(root: &Path, chrome: Chrome) -> String {
-    render_with(root, None, |cli| {
-        cli.chrome = Some(chrome);
-    })
+#[test]
+fn the_command_palette_runs_the_command_its_name_matches() {
+    let fixture = busy_repo();
+    // Each character is a token, the way `--keys` is fed by a script.
+    let frame = render(&fixture.root, Some(":,s,e,t,t,i,n,g,s,enter"));
+    assert!(
+        frame.contains("file list") && frame.contains("syntax colours"),
+        "the palette should have opened settings:\n{frame}"
+    );
+
+    let frame = render(&fixture.root, Some(":,g,c,h,enter"));
+    assert!(
+        frame.contains("STAGED CHANGES") && !frame.contains("command  ·"),
+        "a fuzzy name should still run its command:\n{frame}"
+    );
 }
 
-fn render_frame_style(root: &Path, frame_style: FrameStyle) -> String {
-    render_with(root, None, |cli| {
-        cli.frame_style = Some(frame_style);
-    })
-}
-
-fn app_with_structure(root: &Path, structure: WorktreeStructure) -> App {
+fn app_without_overrides(root: &Path) -> App {
     let cli = Cli {
         path: root.to_path_buf(),
         frame: true,
         keys: None,
-        layout: Some(Layout::Flat),
-        structure: Some(structure),
-        chrome: None,
-        frame_style: None,
+        layout: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
         no_config: true,
     };
-    let repo = Repo::discover(root).expect("fixture should be a repository");
-    App::new(repo, &cli).expect("app")
+    App::new(
+        Repo::discover(root).expect("fixture should be a repository"),
+        &cli,
+    )
+    .expect("app")
 }
 
 fn render_with(root: &Path, keys: Option<&str>, adjust: impl FnOnce(&mut Cli)) -> String {
@@ -310,9 +347,6 @@ fn render_with(root: &Path, keys: Option<&str>, adjust: impl FnOnce(&mut Cli)) -
         frame: true,
         keys: keys.map(str::to_owned),
         layout: Some(Layout::Flat),
-        structure: None,
-        chrome: None,
-        frame_style: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
@@ -358,19 +392,15 @@ fn busy_worktree_renders_every_section() {
     let fixture = busy_repo();
     let frame = render(&fixture.root, None);
 
-    assert!(frame.contains("Staged"), "missing Staged section:\n{frame}");
     assert!(
-        frame.contains("Changes"),
+        frame.contains("STAGED CHANGES"),
+        "missing Staged section:\n{frame}"
+    );
+    assert!(
+        frame.contains("CHANGES"),
         "missing Changes section:\n{frame}"
     );
-    assert!(
-        frame.contains("Untracked"),
-        "missing Untracked section:\n{frame}"
-    );
-    assert!(
-        frame.contains("src/core.rs"),
-        "missing rename target:\n{frame}"
-    );
+    assert!(frame.contains("core.rs"), "missing rename target:\n{frame}");
     assert!(
         frame.contains("<- src/lib.rs"),
         "missing rename origin:\n{frame}"
@@ -403,131 +433,9 @@ fn clean_worktree_renders_an_empty_state() {
 }
 
 #[test]
-fn section_rail_narrows_the_files_to_one_bucket() {
-    let fixture = busy_repo();
-    let frame = render_structure(&fixture.root, WorktreeStructure::SectionRail, None);
-    assert!(frame.contains("buckets"), "missing bucket rail:\n{frame}");
-    assert!(frame.contains("Staged 3 files"), "missing counts:\n{frame}");
-    assert!(
-        frame.contains("Cargo.toml"),
-        "missing selected file:\n{frame}"
-    );
-    assert_snapshot("worktree_section_rail.txt", &frame);
-}
-
-#[test]
-fn horizontal_band_puts_files_above_the_patch() {
-    let fixture = busy_repo();
-    let frame = render_structure(&fixture.root, WorktreeStructure::HorizontalBand, None);
-    assert!(
-        frame.contains("Staged (3)"),
-        "missing inline group labels:\n{frame}"
-    );
-    assert!(frame.contains("notes.txt"), "missing chips:\n{frame}");
-    assert_snapshot("worktree_horizontal_band.txt", &frame);
-}
-
-#[test]
-fn horizontal_band_wraps_into_two_rows_on_a_narrow_terminal() {
-    let fixture = busy_repo();
-    let mut app = app_with_structure(&fixture.root, WorktreeStructure::HorizontalBand);
-    let backend = ratatui::backend::TestBackend::new(70, 30);
-    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
-    terminal
-        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
-        .expect("draw");
-    let rows: std::collections::BTreeSet<u16> = app
-        .hit_lists
-        .iter()
-        .flat_map(|hit| hit.rows.iter().map(move |_| hit.area.y))
-        .collect();
-    assert!(rows.len() >= 2, "the band should wrap: {rows:?}");
-}
-
-#[test]
-fn stacked_workbench_has_two_permanent_file_panes() {
-    let fixture = busy_repo();
-    let frame = render_structure(&fixture.root, WorktreeStructure::StackedWorkbench, None);
-    assert!(frame.contains("staged"), "missing staged pane:\n{frame}");
-    assert!(frame.contains("changes"), "missing changes pane:\n{frame}");
-    assert!(
-        frame.contains("c commit"),
-        "missing composer hint:\n{frame}"
-    );
-    assert_snapshot("worktree_stacked_workbench.txt", &frame);
-}
-
-#[test]
-fn section_rail_jk_moves_buckets_and_tab_cycles_the_panes() {
-    let fixture = busy_repo();
-    let mut app = app_with_structure(&fixture.root, WorktreeStructure::SectionRail);
-    assert_eq!(app.bucket_cursor, 0);
-    app.handle_key(key(KeyCode::Char('j')));
-    assert_eq!(app.bucket_cursor, 1);
-    assert_eq!(app.group_at(app.selected), Some(Group::Changes));
-    app.handle_key(key(KeyCode::Tab));
-    assert_eq!(app.worktree_pane, WorktreePane::Files);
-    let before = app.selected;
-    app.handle_key(key(KeyCode::Char('j')));
-    assert_ne!(app.selected, before, "j should still move the file cursor");
-    app.handle_key(key(KeyCode::Tab));
-    assert_eq!(app.focus, git_diff::app::Focus::Diff);
-    app.handle_key(key(KeyCode::Tab));
-    assert_eq!(app.focus, git_diff::app::Focus::Worktree);
-    assert_eq!(app.worktree_pane, WorktreePane::Files);
-}
-
-#[test]
-fn horizontal_band_hl_walks_the_chips_without_changing_focus() {
-    let fixture = busy_repo();
-    let mut app = app_with_structure(&fixture.root, WorktreeStructure::HorizontalBand);
-    let before = app.selected;
-    app.handle_key(key(KeyCode::Char('l')));
-    assert_ne!(app.selected, before);
-    assert_eq!(app.focus, git_diff::app::Focus::Worktree);
-    app.handle_key(key(KeyCode::Char('h')));
-    assert_eq!(app.selected, before);
-    app.handle_key(key(KeyCode::Char('j')));
-    assert_ne!(app.selected, before, "j/k still moves the file cursor");
-}
-
-#[test]
-fn stacked_workbench_shares_one_cursor_and_resolves_group_actions() {
-    let fixture = busy_repo();
-    let app = app_with_structure(&fixture.root, WorktreeStructure::StackedWorkbench);
-    assert_eq!(app.group_at(app.selected), Some(Group::Staged));
-    assert!(!app.stacked_positions(Group::Staged).is_empty());
-    assert!(!app.other_positions().is_empty());
-    let marks = app.selection();
-    assert_eq!(marks.len(), 1);
-    assert_eq!(marks[0].group, Group::Staged);
-}
-
-#[test]
-fn filter_and_marks_survive_a_structure_switch() {
-    let fixture = busy_repo();
-    let mut app = app_with_structure(&fixture.root, WorktreeStructure::Classic);
-    app.handle_key(key(KeyCode::Char('/')));
-    app.handle_key(key(KeyCode::Char('c')));
-    app.handle_key(key(KeyCode::Enter));
-    app.handle_key(key(KeyCode::Char('m')));
-    assert!(!app.filter.is_empty() && !app.marked.is_empty());
-    // `,` opens settings; `G` reaches frame gaps, two `k`s step back to file
-    // layout; space cycles it once, from classic to the rail.
-    app.handle_key(key(KeyCode::Char(',')));
-    app.handle_key(key(KeyCode::Char('G')));
-    app.handle_key(key(KeyCode::Char('k')));
-    app.handle_key(key(KeyCode::Char('k')));
-    app.handle_key(key(KeyCode::Char(' ')));
-    assert_eq!(app.structure, WorktreeStructure::SectionRail);
-    assert_eq!(app.filter, "c");
-    assert!(!app.marked.is_empty());
-}
-
-#[test]
 fn a_click_selects_the_row_in_the_pane_under_the_pointer() {
     let fixture = busy_repo();
-    let mut app = app_with_structure(&fixture.root, WorktreeStructure::SectionRail);
+    let mut app = app_without_overrides(&fixture.root);
     let backend = ratatui::backend::TestBackend::new(120, 40);
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
     terminal
@@ -554,42 +462,243 @@ fn a_click_selects_the_row_in_the_pane_under_the_pointer() {
 }
 
 #[test]
-fn the_settings_popup_shows_the_chrome_row() {
-    let fixture = busy_repo();
-    let frame = render(&fixture.root, Some("comma,G"));
-    assert!(
-        frame.contains("chrome") && frame.contains("ledger"),
-        "the chrome row should be visible:\n{frame}"
+fn the_commit_inspector_paints_syntax_colours() {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(root.join("src")).expect("dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(
+        &root,
+        "src/main.rs",
+        "fn main() {\n    let text = \"hello\";\n    println!(\"{text}\");\n}\n",
     );
-    assert_snapshot("settings_chrome.txt", &frame);
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "first"]);
+
+    let cli = Cli {
+        path: root.clone(),
+        frame: false,
+        keys: None,
+        layout: Some(Layout::Flat),
+        color: Some(ColorMode::Always),
+        no_syntax: false,
+        config: None,
+        no_config: true,
+    };
+    let mut app = App::new(Repo::discover(&root).expect("repo"), &cli).expect("app");
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    app.handle_key(key(KeyCode::Char('2')));
+    app.handle_key(key(KeyCode::Enter));
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    let buffer = terminal.backend().buffer();
+    let keyword = ratatui::style::Color::Rgb(251, 73, 52);
+    let painted = (0..40).any(|y| (0..120).any(|x| buffer[(x, y)].fg == keyword));
+    assert!(
+        painted,
+        "the inspector patch should paint terminal-palette keywords"
+    );
+
+    let patch = app
+        .history
+        .inspector
+        .as_ref()
+        .and_then(|inspector| inspector.patch.as_ref())
+        .expect("patch");
+    assert!(patch.syntax_source.is_complete());
+    let segments = patch.styles.line(git_diff::syntax::Source::New, 0, 0);
+    assert!(
+        segments.iter().any(|segment| segment.color
+            == Some(git_diff::syntax::Rgb {
+                r: 251,
+                g: 73,
+                b: 52,
+            })),
+        "`fn` should be a keyword: {segments:?}"
+    );
 }
 
 #[test]
-fn each_chrome_style_draws_a_different_place_navigation() {
-    let fixture = busy_repo();
-    let ledger = render_chrome(&fixture.root, Chrome::Ledger);
-    let breadcrumb = render_chrome(&fixture.root, Chrome::Breadcrumb);
-    let signal = render_chrome(&fixture.root, Chrome::SignalDeck);
-    assert!(ledger.contains("1 changes"), "ledger:\n{ledger}");
-    assert!(breadcrumb.contains(" / "), "breadcrumb:\n{breadcrumb}");
-    assert!(signal.contains("[1 changes"), "signal deck:\n{signal}");
-    assert_snapshot("chrome_ledger.txt", &ledger);
-    assert_snapshot("chrome_breadcrumb.txt", &breadcrumb);
-    assert_snapshot("chrome_signal_deck.txt", &signal);
+fn scrolling_in_a_commit_inspector_never_moves_the_hidden_commit_list() {
+    let temp = tempfile::tempdir().expect("temporary repository");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    let long = (0..60)
+        .map(|number| format!("line {number}\n"))
+        .collect::<String>();
+    write(&root, "a.txt", &long);
+    write(&root, "b.txt", "two\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "two files"]);
+
+    let mut app = app_without_overrides(&root);
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    app.handle_key(key(KeyCode::Char('2')));
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.history.inspector.is_some(), "inspector opens");
+    assert_eq!(app.focus, Focus::Inspector);
+
+    let commit = app.history.selected;
+    // j/k with the patch focused scroll its lines: they used to pick files.
+    let before_file = app.history.inspector.as_ref().expect("inspector").selected;
+    let start = app
+        .history
+        .inspector
+        .as_ref()
+        .and_then(|inspector| inspector.patch.as_ref())
+        .expect("patch")
+        .row;
+    app.handle_key(key(KeyCode::Char('j')));
+    assert!(
+        app.history
+            .inspector
+            .as_ref()
+            .and_then(|inspector| inspector.patch.as_ref())
+            .expect("patch")
+            .row
+            > start,
+        "j should scroll the patch"
+    );
+    assert_eq!(
+        app.history.inspector.as_ref().expect("inspector").selected,
+        before_file,
+        "j in the patch must not change files"
+    );
+    assert_eq!(app.history.selected, commit, "nor the commit list");
+
+    // The wheel in the patch scrolls the patch, not the hidden commit list.
+    let row = app
+        .history
+        .inspector
+        .as_ref()
+        .and_then(|inspector| inspector.patch.as_ref())
+        .expect("patch")
+        .row;
+    app.handle_mouse(MouseEvent {
+        column: 80,
+        row: 10,
+        kind: MouseEventKind::ScrollDown,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert!(
+        app.history
+            .inspector
+            .as_ref()
+            .and_then(|inspector| inspector.patch.as_ref())
+            .expect("patch")
+            .row
+            > row,
+        "the wheel should scroll the patch"
+    );
+    assert_eq!(
+        app.history.selected, commit,
+        "the commit list must stay put"
+    );
+
+    // Tab moves to the file column: j must walk files, not the hidden log.
+    app.handle_key(key(KeyCode::Tab));
+    let file = app.history.inspector.as_ref().expect("inspector").selected;
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_ne!(
+        app.history.inspector.as_ref().expect("inspector").selected,
+        file,
+        "j should move the file cursor"
+    );
+    assert_eq!(
+        app.history.selected, commit,
+        "the commit list must not move"
+    );
 }
 
 #[test]
-fn frame_styles_change_the_header_body_footer_gaps() {
+fn ctrl_wheel_jumps_to_the_next_change_block() {
     let fixture = busy_repo();
-    for (style, golden) in [
-        (FrameStyle::Tight, "frame_tight.txt"),
-        (FrameStyle::Hairline, "frame_hairline.txt"),
-        (FrameStyle::Spaced, "frame_spaced.txt"),
-        (FrameStyle::Heavy, "frame_heavy.txt"),
-    ] {
-        let frame = render_frame_style(&fixture.root, style);
-        assert_snapshot(golden, &frame);
-    }
+    let mut app = app_without_overrides(&fixture.root);
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    app.handle_key(key(KeyCode::Char('l')));
+    let before = app.diff.as_ref().expect("diff").row;
+    app.handle_mouse(MouseEvent {
+        column: 80,
+        row: 10,
+        kind: MouseEventKind::ScrollDown,
+        modifiers: KeyModifiers::CONTROL,
+    });
+    let after = app.diff.as_ref().expect("diff").row;
+    assert!(
+        after > before,
+        "ctrl+wheel should jump down: {before} → {after}"
+    );
+}
+
+#[test]
+fn clicking_a_place_tab_switches_places() {
+    let fixture = busy_repo();
+    let mut app = app_without_overrides(&fixture.root);
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+
+    let (area, place) = app
+        .hit_places
+        .iter()
+        .find(|(_, place)| *place == Place::History)
+        .map(|(area, place)| (*area, *place))
+        .expect("the history tab should be clickable");
+    app.handle_mouse(MouseEvent {
+        column: area.x + 1,
+        row: area.y,
+        kind: MouseEventKind::Down(MouseButton::Left),
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.place, place);
+}
+
+#[test]
+fn focus_style_is_selectable_in_settings() {
+    let fixture = busy_repo();
+    let base = render(&fixture.root, Some("l"));
+    assert!(!base.contains("┌"), "dim is the default:\n{base}");
+
+    // G goes to the last settings row, Enter cycles dim → wash → border.
+    let wash = render(&fixture.root, Some("f1,G,enter"));
+    assert!(
+        wash.contains("active pane"),
+        "the new row is visible:\n{wash}"
+    );
+    assert!(wash.contains("wash"), "wash is selectable:\n{wash}");
+
+    let border = render(&fixture.root, Some("f1,G,enter,enter"));
+    assert!(border.contains("border"), "border is selectable:\n{border}");
+
+    let bordered = render(&fixture.root, Some("f1,G,enter,enter,esc,l"));
+    assert!(
+        bordered.contains("┌"),
+        "border is drawn after switching:\n{bordered}"
+    );
+    assert!(
+        bordered.contains("STAGED CHANGES"),
+        "the border must not eat section names:\n{bordered}"
+    );
 }
 
 #[test]
@@ -656,6 +765,95 @@ fn diff_pane_shows_the_patch_for_the_selected_file() {
         "missing added line:\n{frame}"
     );
     assert_snapshot("diff_inline.txt", &frame);
+}
+
+#[test]
+fn diff_header_pins_cursor_line_and_enclosing_symbol() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(root.join("src")).expect("src dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(
+        &root,
+        "src/calc.rs",
+        "pub fn total(items: &[i32]) -> i32 {\n    let base = 1;\n    items.iter().sum::<i32>() + base\n}\n",
+    );
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "initial"]);
+    write(
+        &root,
+        "src/calc.rs",
+        "pub fn total(items: &[i32]) -> i32 {\n    let base = 2;\n    items.iter().sum::<i32>() + base\n}\n",
+    );
+
+    let frame = render(&root, Some("l"));
+    let header = frame
+        .lines()
+        .find(|line| line.contains("src › calc.rs") && line.contains("(Working Tree)"))
+        .unwrap_or_else(|| panic!("missing diff header:\n{frame}"));
+    assert!(header.contains("Ln 1/4"), "missing line position: {header}");
+    assert!(
+        header.contains("pub fn total"),
+        "missing enclosing symbol: {header}"
+    );
+
+    let moved = render(&root, Some("l,j"));
+    let header = moved
+        .lines()
+        .find(|line| line.contains("src › calc.rs") && line.contains("(Working Tree)"))
+        .unwrap_or_else(|| panic!("missing moved header:\n{moved}"));
+    assert!(
+        header.contains("Ln 2/4"),
+        "the header follows the cursor: {header}"
+    );
+    assert!(
+        header.contains("pub fn total"),
+        "the enclosing symbol stays pinned: {header}"
+    );
+}
+
+#[test]
+fn worktree_rows_carry_per_file_line_counts() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, None);
+    assert!(
+        frame
+            .lines()
+            .any(|line| line.contains("Cargo.toml") && line.trim_end().ends_with("+1 -1 M")),
+        "the unstaged row should show its own counts:\n{frame}"
+    );
+    assert!(
+        frame
+            .lines()
+            .any(|line| line.contains("README.md") && line.trim_end().ends_with("+1 M")),
+        "the staged row should show its own counts:\n{frame}"
+    );
+}
+
+#[test]
+fn commit_box_shows_staged_summary_and_subject_count() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("c,h,i"));
+    assert!(
+        frame.contains("3 files +2"),
+        "the staged summary should sit in the Commit box:\n{frame}"
+    );
+    assert!(
+        frame.contains("2/72"),
+        "the subject should show its character count:\n{frame}"
+    );
+
+    let amend = render(&fixture.root, Some("a"));
+    assert!(
+        amend.contains("AMEND"),
+        "amending should be called out in the header:\n{amend}"
+    );
+    assert!(
+        amend.contains("7/72"),
+        "the prefilled subject should show its count:\n{amend}"
+    );
 }
 
 /// Sixty changed files: a list longer than one screen, so a page really pages.
@@ -768,12 +966,12 @@ fn shift_j_and_k_are_the_control_key_half_page() {
         "the patch starts at the top:\n{top}"
     );
 
-    // Half a screen means the text moves, not only the cursor: after one `J`
-    // the pane opens on line 10, and `K` puts it back.
+    // Half a screen means the text moves, not only the cursor. Headless
+    // replay uses the 40-row frame geometry, so half a page is ~18 lines.
     let down = render(&tall.root, Some("l,J"));
     assert_ne!(down, top, "Shift+J must scroll the patch");
     assert!(
-        down.contains("line 10") && !down.contains("line 1 "),
+        down.contains("line 18") && !down.contains("line 1 "),
         "half a screen down:\n{down}"
     );
     assert_eq!(
@@ -819,7 +1017,7 @@ fn ctrl_f_pages_the_list_and_ctrl_b_pages_back() {
     // Back to the top: `f00` is on screen again (the pane may have loaded a
     // preview in the meantime, so the frames are not compared whole).
     let back = render(&fixture.root, Some("ctrl-f,ctrl-b"));
-    assert!(back.contains("M f00.txt"), "{back}");
+    assert!(back.contains("f00.txt"), "{back}");
 }
 
 #[test]
@@ -947,14 +1145,14 @@ fn tab_moves_the_keys_into_the_inspector_and_back() {
     // to the commit list without closing the patch.
     let inspector = render(&fixture.root, Some("2,enter"));
     assert!(
-        inspector.contains("tab list") && inspector.contains("j/k file"),
+        inspector.contains("tab files") && inspector.contains("j/k line"),
         "the inspector has the keys:\n{inspector}"
     );
     assert!(inspector.contains("▸"), "and is marked:\n{inspector}");
 
     let list = render(&fixture.root, Some("2,enter,tab"));
     assert!(
-        list.contains("tab inspector"),
+        list.contains("tab patch"),
         "the list has the keys back:\n{list}"
     );
     assert!(
@@ -972,7 +1170,7 @@ fn esc_closes_the_inspector_and_tab_only_moves_the_keys() {
     // tab twice: out to the file column and back into the patch.
     let back_in = render(&fixture.root, Some("2,enter,tab,tab"));
     assert!(
-        back_in.contains("tab list") && back_in.contains("j/k file"),
+        back_in.contains("tab files") && back_in.contains("j/k line"),
         "back in:\n{back_in}"
     );
 }
@@ -984,28 +1182,28 @@ fn z_zooms_the_pane_and_z_brings_the_layout_back() {
     // Focusing the patch does not resize anything: both panes stay.
     let focused = render(&fixture.root, Some("l"));
     assert!(
-        focused.contains("Staged (3)"),
+        focused.contains("STAGED CHANGES"),
         "the list is there:\n{focused}"
     );
     assert!(
-        focused.contains("▌ Cargo.toml (Working Tree)"),
+        focused.contains("Cargo.toml (Working Tree)"),
         "the patch:\n{focused}"
     );
 
     // `z` gives the patch the whole width and folds the list away.
     let zoomed = render(&fixture.root, Some("l,z"));
     assert!(
-        !zoomed.contains("Staged (3)"),
+        !zoomed.contains("STAGED CHANGES"),
         "the list should fold away:\n{zoomed}"
     );
     assert!(
-        zoomed.contains("▌ Cargo.toml (Working Tree)"),
+        zoomed.contains("Cargo.toml (Working Tree)"),
         "the patch:\n{zoomed}"
     );
 
     // `z` again brings the layout back.
     let back = render(&fixture.root, Some("l,z,z"));
-    assert!(back.contains("Staged (3)"), "the list is back:\n{back}");
+    assert!(back.contains("STAGED CHANGES"), "the list is back:\n{back}");
     assert!(
         back.contains("Cargo.toml (Working Tree)"),
         "still open:\n{back}"
@@ -1017,12 +1215,12 @@ fn z_zooms_the_list_when_no_patch_is_open() {
     let fixture = busy_repo();
     let frame = render(&fixture.root, Some("z"));
 
-    assert!(frame.contains("Staged (3)"), "the list is there:\n{frame}");
-    let divider_in_body = frame
-        .lines()
-        .any(|line| line.contains('│') && !line.contains("1 changes("));
     assert!(
-        !divider_in_body,
+        frame.contains("STAGED CHANGES"),
+        "the list is there:\n{frame}"
+    );
+    assert!(
+        !frame.lines().any(|line| line.contains('│')),
         "the full-width list has no divider:\n{frame}"
     );
 }
@@ -1045,24 +1243,41 @@ fn tab_moves_the_keys_to_the_other_pane() {
 #[test]
 fn the_pane_that_owns_the_keys_is_marked() {
     let fixture = busy_repo();
-    // Each pane opens with a one-line strip. The one that owns the keys gets an
-    // accent bar there and its title brightened; the divider turns heavy for the
-    // list, so the cue survives a terminal that drops colour.
-    let list = render(&fixture.root, Some("l,tab"));
-    assert!(list.contains("▌ files"), "the list is marked:\n{list}");
-    assert!(!list.contains("▌ Cargo.toml"), "the patch is not:\n{list}");
-    assert!(list.contains("┃"), "heavy divider:\n{list}");
+    // The classic layout has no strip or seam to mark: the sidebar head and
+    // the editor tab carry the focus instead, and the idle pane dims (the
+    // default focus style). Assert on cell styles, since the cue is colour
+    // and weight, not text.
+    fn focused_cells(root: &std::path::Path, keys: &[KeyEvent]) -> (bool, bool) {
+        let mut app = app_without_overrides(root);
+        for key in keys {
+            app.handle_key(*key);
+        }
+        let backend = ratatui::backend::TestBackend::new(120, 40);
+        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        terminal
+            .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+            .expect("draw");
+        let buffer = terminal.backend().buffer();
+        let dimmed = |x: u16, y: u16| {
+            buffer
+                .cell((x, y))
+                .is_some_and(|cell| cell.modifier.contains(ratatui::style::Modifier::DIM))
+        };
+        // (sidebar cell dimmed?, editor cell dimmed?)
+        (dimmed(20, 4), dimmed(100, 24))
+    }
+    let root = &fixture.root;
 
-    let patch = render(&fixture.root, Some("l"));
-    assert!(
-        patch.contains("  files"),
-        "the list loses its bar:\n{patch}"
-    );
-    assert!(
-        patch.contains("▌ Cargo.toml (Working Tree)"),
-        "the patch is marked:\n{patch}"
-    );
-    assert!(patch.contains("│"), "light divider:\n{patch}");
+    // `l` opens the patch and focuses it: the sidebar dims, the editor not.
+    let (sidebar_dim, editor_dim) = focused_cells(root, &[key(KeyCode::Char('l'))]);
+    assert!(sidebar_dim, "the list dims while the patch owns the keys");
+    assert!(!editor_dim, "the patch stays bright: {editor_dim}");
+
+    // Tab hands the keys back: now the editor dims instead.
+    let (sidebar_dim, editor_dim) =
+        focused_cells(root, &[key(KeyCode::Char('l')), key(KeyCode::Tab)]);
+    assert!(!sidebar_dim, "the list is bright again");
+    assert!(editor_dim, "the patch dims while the list owns the keys");
 }
 
 #[test]
@@ -1132,15 +1347,15 @@ fn ctrl_hjkl_moves_by_change_block_too() {
         .position(|line| line.contains("line three hundred"))
         .expect("the changed line in the frame");
     assert!(
-        row < 10,
-        "a jumped-to block sits near the top of the pane (row {row}):\n{forward}"
+        row < 24,
+        "a jumped-to block sits near the top of the patch pane (row {row}):\n{forward}"
     );
     let back = render(&fixture.root, Some("l,ctrl-l,ctrl-h"));
     assert!(back.contains("line one"), "ctrl-h comes back:\n{back}");
 
     let list = render(&fixture.root, Some("ctrl-j"));
     assert!(
-        list.contains("Changes ("),
+        list.contains("CHANGES  1"),
         "ctrl-j steps the list to the next section:\n{list}"
     );
 }
@@ -1152,7 +1367,7 @@ fn brackets_walk_the_sections_of_the_list() {
     // to the first entry of the next one instead of pressing `j` four times.
     let frame = render(&fixture.root, Some("bracketright,s"));
     assert!(
-        frame.contains("Changes ("),
+        frame.contains("CHANGES  2"),
         "]s lands inside the next section:\n{frame}"
     );
 }
@@ -1161,7 +1376,9 @@ fn brackets_walk_the_sections_of_the_list() {
 fn ctrl_f_and_ctrl_b_page_the_patch() {
     let fixture = long_repo();
     let down = render(&fixture.root, Some("l,ctrl-f"));
-    assert!(down.contains("line 21"), "one page down:\n{down}");
+    // Headless replay renders at the 40-row frame geometry, so a page is
+    // 35 lines — not the 19 a 24-row interactive default would give.
+    assert!(down.contains("line 36"), "one page down:\n{down}");
     assert!(
         !down.contains("line one"),
         "the first line scrolled off:\n{down}"
@@ -1197,7 +1414,7 @@ fn no_config_means_flags_and_defaults_only() {
         cli.config = Some(fixture.root.join("settings.toml"));
     });
     assert!(
-        frame.contains("src/core.rs"),
+        frame.contains("core.rs"),
         "flat paths, not tree leaves:\n{frame}"
     );
 }
@@ -1213,7 +1430,7 @@ fn the_settings_popup_lists_every_option_without_hiding_the_list() {
     // it, which is the point of drawing it opaque instead of blanking the
     // screen.
     assert!(
-        frame.contains("Staged (3)") || frame.contains("Untracked (1)"),
+        frame.contains("STAGED CHANGES") || frame.contains("Untracked (1)"),
         "the list must stay on screen:\n{frame}"
     );
     assert_snapshot("settings.txt", &frame);
@@ -1238,12 +1455,16 @@ fn changing_a_setting_takes_effect_at_once() {
     let fixture = busy_repo();
     let flat = render(&fixture.root, Some("esc"));
     assert!(
-        flat.contains("src/core.rs"),
+        flat.contains("core.rs src"),
         "the flat list shows paths:\n{flat}"
     );
     // `, space` turns the flat list into a tree, and closing the screen leaves
     // it that way.
-    let tree = render(&fixture.root, Some("comma,space,esc"));
+    // The default frame helper passes --layout flat; a flag override is
+    // intentionally authoritative, so clear it to test settings cycling.
+    let tree = render_with(&fixture.root, Some("comma,space,esc"), |cli| {
+        cli.layout = None;
+    });
     assert!(
         tree.contains("src/"),
         "the tree groups by directory:\n{tree}"
@@ -1263,9 +1484,6 @@ fn settings_are_written_to_the_file_they_came_from() {
         frame: false,
         keys: None,
         layout: None,
-        structure: None,
-        chrome: None,
-        frame_style: None,
         color: None,
         no_syntax: false,
         config: Some(path.clone()),
@@ -1290,14 +1508,12 @@ fn a_broken_settings_file_warns_instead_of_refusing_to_start() {
     fs::write(&path, "layout = \"sideways\"\n").expect("write");
     let cli = Cli {
         path: fixture.root.clone(),
-        frame: true,
+        frame: false,
         // No keys: a keypress clears the notice by design, and the notice is
-        // the thing under test.
+        // the thing under test. `--frame` ignores settings files by contract,
+        // so the broken file is read through the normal app path.
         keys: None,
         layout: None,
-        structure: None,
-        chrome: None,
-        frame_style: None,
         color: None,
         no_syntax: false,
         config: Some(path),
@@ -1337,7 +1553,7 @@ fn typing_a_filter_narrows_the_list() {
     let frame = render(root, Some("slash,c,o,r,e"));
 
     assert!(
-        frame.contains("src/core.rs") || frame.contains("core.rs"),
+        frame.contains("core.rs") || frame.contains("core.rs"),
         "the one file that matches:\n{frame}"
     );
     assert!(
@@ -1408,7 +1624,7 @@ fn a_filter_that_matches_nothing_closes_the_patch() {
 
     assert!(frame.contains("No file matches that filter"), "{frame}");
     assert!(
-        !frame.contains("Working Tree"),
+        !frame.contains("  ·  Index"),
         "no stale patch is left behind:\n{frame}"
     );
 }
@@ -1440,7 +1656,7 @@ fn staging_an_untracked_file_moves_it_into_the_staged_section() {
     let fixture = busy_repo();
     let frame = render(&fixture.root, Some("G,space"));
     assert!(
-        frame.contains("4 staged"),
+        frame.contains("STAGED CHANGES  4"),
         "the staged count must include the new file:\n{frame}"
     );
     assert!(
@@ -1963,38 +2179,31 @@ fn x_discards_the_whole_section_after_a_yes() {
 }
 
 #[test]
-fn the_list_shows_lines_added_and_removed() {
+fn the_editor_head_shows_lines_added_and_removed() {
     let fixture = busy_repo();
-    let frame = render(&fixture.root, None);
-
-    // `Cargo.toml` gains a `version` line and loses one in the worktree change,
-    // and the untracked `notes.txt` counts as one addition.
-    // An `MM` file is listed twice: the staged row only adds the new version
-    // line, the worktree row changes it, so only that one shows a removal.
+    // The sidebar rows carry no line counts any more (VS Code's don't
+    // either); the totals live in the editor head for the file on show.
+    // `Cargo.toml` gains a `version` line and loses one in the worktree
+    // change: open that row (`j,j,j` from the staged first entry).
+    let frame = render(&fixture.root, Some("j,j,j,l"));
     assert!(
         frame
             .lines()
             .any(|line| line.contains("Cargo.toml") && line.contains("+1") && line.contains("-1")),
-        "a `+1 -1` next to the worktree row of Cargo.toml:\n{frame}"
+        "a `+1 -1` in the editor head for the worktree Cargo.toml:\n{frame}"
     );
 
-    let untracked = frame
+    // The untracked `notes.txt` counts as all additions.
+    let frame = render(&fixture.root, Some("G,l"));
+    let head = frame
         .lines()
-        .find(|line| line.contains("notes.txt"))
-        .expect("notes.txt in the list");
+        .find(|line| {
+            line.contains("notes.txt") && line.contains("Working Tree") && !line.contains('×')
+        })
+        .expect("notes.txt diff head");
     assert!(
-        untracked.contains('+'),
-        "an untracked file is all additions, not a blank column: {untracked:?}"
-    );
-
-    // The section line carries the total, so a folded tree still says how much.
-    let changes = frame
-        .lines()
-        .find(|line| line.contains("Changes ("))
-        .expect("a Changes header");
-    assert!(
-        changes.contains('+') && changes.contains('-'),
-        "the section totals its files:\n{frame}"
+        head.contains('+'),
+        "an untracked file is all additions, not a blank column: {head:?}"
     );
 }
 
@@ -2004,13 +2213,10 @@ fn a_mark_lands_on_one_row_of_a_file_listed_twice() {
     // The worktree `Cargo.toml` row, fourth entry in the list.
     let frame = render(&fixture.root, Some("j,j,j,m"));
     // The mark column sits right after the cursor margin, so a marked row is
-    // `▌* M Cargo.toml` or `  * M Cargo.toml` rather than `* ...` at column zero.
+    // `* Cargo.toml` rather than a bare file row.
     let marked: Vec<&str> = frame
         .lines()
-        .filter(|line| {
-            let rest = line.trim_start_matches(['▌', ' ']);
-            rest.starts_with("* ") && rest.contains("Cargo.toml")
-        })
+        .filter(|line| line.contains("* Cargo.toml"))
         .collect();
     assert_eq!(
         marked.len(),
@@ -2065,8 +2271,8 @@ fn ctrl_c_in_the_composer_drops_the_message_not_the_app() {
     let before = git_out(&fixture.root, &["rev-list", "--count", "HEAD"]);
     let frame = render(&fixture.root, Some("c,h,i,ctrl-c"));
     assert!(
-        !frame.contains("ctrl+enter commit"),
-        "the composer is gone:\n{frame}"
+        !frame.contains("› hi") && frame.contains("Message"),
+        "the composer is gone (the docked box is back to its placeholder):\n{frame}"
     );
     assert_eq!(
         git_out(&fixture.root, &["rev-list", "--count", "HEAD"]),
@@ -2092,7 +2298,7 @@ fn a_rejected_commit_gives_the_message_back() {
         "the hook must have rejected the commit"
     );
     assert!(
-        frame.contains("ctrl+enter commit") && frame.contains("boo"),
+        frame.contains("ctrl+enter") && frame.contains("boo"),
         "the draft survives a rejected commit:\n{frame}"
     );
 }
@@ -2104,7 +2310,7 @@ fn history_lists_commits_with_refs_and_stats() {
     let fixture = history_repo();
     let frame = render(&fixture.root, Some("2"));
 
-    assert!(frame.contains("2 history"), "place tab missing:\n{frame}");
+    assert!(frame.contains("3 commits"), "place tab missing:\n{frame}");
     // Newest first, and the pinned dates keep the column stable.
     let newest = frame.find("fix off-by-one").expect("newest commit");
     let middle = frame.find("add the parser").expect("middle commit");
@@ -2166,7 +2372,7 @@ fn filtering_history_by_message_narrows_the_list() {
         "a non-matching commit is still listed:\n{frame}"
     );
     assert!(
-        frame.contains("filtered"),
+        frame.contains("grep:parser"),
         "the header hides the filter:\n{frame}"
     );
 }
@@ -2343,7 +2549,7 @@ fn slash_narrows_the_branch_list_and_esc_puts_it_back() {
     // One `esc` widens the list again; the place is still branches.
     let widened = render(&fixture.root, Some("3,/,f,e,a,t,esc"));
     assert!(
-        widened.contains("● main") && widened.contains("1 changes"),
+        widened.contains("● main") && widened.contains("enter checkout"),
         "esc should clear the filter before leaving the place:\n{widened}"
     );
 }
@@ -2530,8 +2736,8 @@ fn a_directory_taken_out_of_the_index_takes_its_files_with_it() {
         "the directory is still staged:\n{status}"
     );
     assert!(
-        frame.contains("0 staged"),
-        "the header must agree with the index:\n{frame}"
+        !frame.contains("STAGED CHANGES"),
+        "no staged section remains when staged is empty:\n{frame}"
     );
 }
 
@@ -2753,7 +2959,7 @@ fn a_second_press_closes_the_reference() {
         !frame.contains("EVERYWHERE"),
         "help should be closed:\n{frame}"
     );
-    assert!(frame.contains("Staged (3)"), "{frame}");
+    assert!(frame.contains("STAGED CHANGES"), "{frame}");
 }
 
 #[test]

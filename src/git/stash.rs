@@ -234,7 +234,7 @@ impl Repo {
     /// in the stash's first parent, so `git stash show` has nothing to diff.
     pub fn stash_diff(&self, reference: &str) -> Result<String, RepoError> {
         let reference = stash_reference(Some(reference))?.unwrap_or_default();
-        let text = self.git().run_text(&[
+        let output = self.git().run_ok(&[
             "-c",
             "core.quotePath=false",
             "stash",
@@ -252,7 +252,27 @@ impl Repo {
             "-M",
             reference,
         ])?;
-        Ok(text)
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    /// Whole-file version of [`Self::stash_diff`], for syntax state only.
+    pub fn stash_diff_full(&self, reference: &str) -> Result<String, RepoError> {
+        let reference = stash_reference(Some(reference))?.unwrap_or_default();
+        let output = self.git().run_ok(&[
+            "-c",
+            "core.quotePath=false",
+            "stash",
+            "show",
+            "-p",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--include-untracked",
+            "-M",
+            "-U1000000",
+            reference,
+        ])?;
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
     }
 
     /// `git stash show --shortstat` numbers for one entry, for the list pane.

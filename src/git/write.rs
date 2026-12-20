@@ -13,6 +13,7 @@
 //! means.
 
 use std::io;
+use std::path::{Component, Path};
 
 use super::exec::GitError;
 use super::repo::{Repo, RepoError};
@@ -30,7 +31,7 @@ impl Repo {
     /// `git add -A -- <paths>`: stages modifications, deletions and untracked
     /// files.
     pub fn stage(&self, paths: &[String]) -> Result<(), RepoError> {
-        let Some(args) = with_paths(&["add", "-A", "--"], paths) else {
+        let Some(args) = self.args_with_paths(&["add", "-A", "--"], paths) else {
             return Ok(());
         };
         self.git().run_ok(&args)?;
@@ -48,12 +49,13 @@ impl Repo {
             return Ok(());
         }
         if self.head_exists()? {
-            let Some(args) = with_paths(&["restore", "--staged", "--"], paths) else {
+            let Some(args) = self.args_with_paths(&["restore", "--staged", "--"], paths) else {
                 return Ok(());
             };
             self.git().run_ok(&args)?;
         } else {
-            let Some(args) = with_paths(&["rm", "--cached", "-r", "--ignore-unmatch", "--"], paths)
+            let Some(args) =
+                self.args_with_paths(&["rm", "--cached", "-r", "--ignore-unmatch", "--"], paths)
             else {
                 return Ok(());
             };
@@ -69,14 +71,14 @@ impl Repo {
     /// so a directory reached through a crafted status entry cannot wipe a
     /// subtree.
     pub fn discard(&self, tracked: &[String], untracked: &[String]) -> Result<(), RepoError> {
-        if let Some(args) = with_paths(&["restore", "--worktree", "--"], tracked) {
+        if let Some(args) = self.args_with_paths(&["restore", "--worktree", "--"], tracked) {
             self.git().run_ok(&args)?;
         }
 
         for path in untracked {
             // `join` here is filesystem access, not command building: the path
             // came from `git status` and is already repository-relative.
-            match std::fs::remove_file(self.workdir().join(path)) {
+            match std::fs::remove_file(self.path(path)) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => {
@@ -92,6 +94,65 @@ impl Repo {
             }
         }
         Ok(())
+    }
+
+    /// Discard rows in the Staged section: reset the index and worktree to
+    /// HEAD for those paths. On an unborn branch there is no HEAD, so the
+    /// staged entries are dropped from the index and their files removed.
+    pub fn discard_staged(&self, paths: &[String]) -> Result<(), RepoError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        if self.head_exists()? {
+            if let Some(args) =
+                self.args_with_paths(&["restore", "--staged", "--worktree", "--"], paths)
+            {
+                self.git().run_ok(&args)?;
+            }
+            return Ok(());
+        }
+        for path in paths {
+            safe_relative(path)?;
+        }
+        if let Some(args) = self.args_with_paths(&["rm", "--cached", "-f", "--"], paths) {
+            self.git().run_ok(&args)?;
+        }
+        for path in paths {
+            match std::fs::remove_file(self.path(path)) {
+                Ok(()) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => {
+                    return Err(RepoError::Git(GitError::Spawn {
+                        argv: vec!["rm".to_owned(), "--".to_owned(), path.clone()],
+                        source: err,
+                    }));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Staged changes of `paths` against HEAD (or the empty tree on an unborn
+    /// branch), captured before discarding the Staged row so `u` can restore
+    /// the index.
+    pub fn staged_patch(&self, paths: &[String]) -> Result<String, RepoError> {
+        let Some(args) = self.args_with_paths(
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "diff",
+                "--cached",
+                "--binary",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+            ],
+            paths,
+        ) else {
+            return Ok(String::new());
+        };
+        Ok(self.git().run_text(&args)?)
     }
 
     /// Apply a patch to the index (`git apply --cached`), after a `--check`
@@ -116,8 +177,17 @@ impl Repo {
     /// only copy of those lines, so they must be read before it runs. Paths are
     /// the ones the status showed, so a rename arrives as its two sides.
     pub fn worktree_patch(&self, paths: &[String]) -> Result<String, RepoError> {
-        let Some(args) = with_paths(
-            &["diff", "--binary", "--no-color", "--no-ext-diff", "--"],
+        let Some(args) = self.args_with_paths(
+            &[
+                "-c",
+                "core.fsmonitor=false",
+                "diff",
+                "--binary",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--",
+            ],
             paths,
         ) else {
             return Ok(String::new());
@@ -129,7 +199,8 @@ impl Repo {
     /// of a discard for the untracked half, which has no patch to replay.
     pub fn restore_files(&self, files: &[(String, Vec<u8>)]) -> Result<(), RepoError> {
         for (path, bytes) in files {
-            let full = self.workdir().join(path);
+            safe_relative(path)?;
+            let full = self.path(path);
             if let Some(parent) = full.parent()
                 && let Err(err) = std::fs::create_dir_all(parent)
             {
@@ -152,7 +223,8 @@ impl Repo {
     /// swallowed, but a path that is already gone is not a failure.
     pub fn delete_files(&self, paths: &[String]) -> Result<(), RepoError> {
         for path in paths {
-            match std::fs::remove_file(self.workdir().join(path)) {
+            safe_relative(path)?;
+            match std::fs::remove_file(self.path(path)) {
                 Ok(()) => {}
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => {
@@ -169,6 +241,10 @@ impl Repo {
     /// Move a file on disk. A tracked path goes through `git mv`, which records
     /// the rename in the index; an untracked one is just a filesystem rename.
     pub fn rename_path(&self, from: &str, to: &str) -> Result<(), RepoError> {
+        // Both sides are user input: a rename must not create directories or
+        // move files outside the worktree.
+        safe_relative(from)?;
+        safe_relative(to)?;
         let tracked = self
             .status()
             .map(|status| {
@@ -179,7 +255,9 @@ impl Repo {
             })
             .unwrap_or(false);
         if tracked {
-            self.git().run_ok(&["mv", "--", from, to])?;
+            let mut args = self.args_with_path(&["mv", "--"], from);
+            args.push(self.path_os(to));
+            self.git().run_ok(&args)?;
             return Ok(());
         }
         let full_from = self.workdir().join(from);
@@ -204,7 +282,22 @@ impl Repo {
     /// Append patterns to `.gitignore`, keeping the ones already there.
     pub fn append_ignore(&self, patterns: &[String]) -> Result<usize, RepoError> {
         let path = self.workdir().join(".gitignore");
-        let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(err) => {
+                return Err(RepoError::Git(GitError::Spawn {
+                    argv: vec!["read".to_owned(), ".gitignore".to_owned()],
+                    source: err,
+                }));
+            }
+        };
+        let mut text = String::from_utf8(bytes).map_err(|err| {
+            RepoError::Git(GitError::Spawn {
+                argv: vec!["read".to_owned(), ".gitignore".to_owned()],
+                source: io::Error::new(io::ErrorKind::InvalidData, err),
+            })
+        })?;
         if !text.is_empty() && !text.ends_with('\n') {
             text.push('\n');
         }
@@ -235,23 +328,29 @@ impl Repo {
     /// with a lowercase letter (assume-unchanged) or `S` (skip-worktree).
     pub fn hidden(&self) -> Result<Vec<Hidden>, RepoError> {
         let output = self.git().run_ok(&["ls-files", "-v", "-z"])?;
-        let text = String::from_utf8_lossy(&output.stdout);
         let mut entries = Vec::new();
-        for record in text.split('\0').filter(|record| !record.is_empty()) {
-            let mut chars = record.chars();
-            let Some(flag) = chars.next() else { continue };
-            let Some(path) = chars.next().map(|_| chars.as_str()) else {
+        for record in output
+            .stdout
+            .split(|byte| *byte == 0)
+            .filter(|record| !record.is_empty())
+        {
+            if record.len() < 3 {
                 continue;
-            };
+            }
+            let flag = record[0] as char;
+            let raw = &record[2..];
+            let path = String::from_utf8_lossy(raw).into_owned();
             let skip = match flag {
                 'S' => true,
                 'h' | 'm' | 'a' | 'r' | 'c' | 'k' | '?' => false,
                 _ => continue,
             };
-            entries.push(Hidden {
-                path: path.to_owned(),
-                skip,
-            });
+            if raw != path.as_bytes()
+                && let Ok(mut map) = self.raw_paths.lock()
+            {
+                map.insert(path.clone(), raw.to_vec());
+            }
+            entries.push(Hidden { path, skip });
         }
         Ok(entries)
     }
@@ -267,7 +366,8 @@ impl Repo {
             (false, true) => "--assume-unchanged",
             (false, false) => "--no-assume-unchanged",
         };
-        self.git().run_ok(&["update-index", flag, "--", path])?;
+        let args = self.args_with_path(&["update-index", flag, "--"], path);
+        self.git().run_ok(&args)?;
         Ok(())
     }
 
@@ -370,13 +470,24 @@ impl Repo {
     }
 }
 
-/// Build `prefix ++ paths`, or `None` for an empty path list.
-fn with_paths<'a>(prefix: &'a [&'a str], paths: &'a [String]) -> Option<Vec<&'a str>> {
-    if paths.is_empty() {
-        return None;
+/// Refuse a path that would join outside the worktree. `merge.rs` validates
+/// the same way before writing a resolved conflict; undo traffic must too.
+fn safe_relative(path: &str) -> Result<(), RepoError> {
+    let relative = Path::new(path);
+    let escapes = relative.components().any(|component| {
+        matches!(
+            component,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_)
+        )
+    });
+    if path.is_empty() || relative.is_absolute() || escapes {
+        return Err(RepoError::Git(GitError::Spawn {
+            argv: vec!["write".to_owned(), "--".to_owned(), path.to_owned()],
+            source: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "path is not inside the repository",
+            ),
+        }));
     }
-    let mut args = Vec::with_capacity(prefix.len() + paths.len());
-    args.extend_from_slice(prefix);
-    args.extend(paths.iter().map(String::as_str));
-    Some(args)
+    Ok(())
 }

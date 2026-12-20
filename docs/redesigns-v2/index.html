@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>git-diff — v2 directions</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .why{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px;margin:26px 0 6px}
+  .why div{background:var(--bg2);padding:16px 18px}
+  .why h2{font-size:13px;margin:0 0 6px;font-weight:600}
+  .why p{margin:0;color:var(--dim);font-size:12px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:14px;margin-top:18px}
+  a.card{display:block;text-decoration:none;color:inherit;background:var(--bg2);padding:20px}
+  a.card:hover,a.card:focus-visible{background:var(--bg3);outline:none}
+  a.card .tag{font-size:11px;color:var(--amber)}
+  a.card h2{font-size:17px;margin:7px 0 8px}
+  a.card p{font-size:12px;color:var(--dim);margin:0}
+  .mini{display:grid;gap:4px;height:52px;margin-top:16px}
+  .mini i{display:block;background:var(--bg3)}
+  .mini .a{background:var(--amber)}
+  .ma{grid-template-columns:14px 44px 1fr}.ma i{height:100%}
+  .mb{grid-template-rows:16px 12px 1fr}.mb i{width:100%}
+  .mc{grid-template-rows:14px 10px 1fr 10px}
+  .tokens{margin-top:26px;background:var(--bg2);padding:16px 18px;font-size:12px;color:var(--dim)}
+  .tokens b{color:var(--ink)}
+  .sw{display:inline-block;width:10px;height:10px;vertical-align:-1px;margin:0 4px 0 10px}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <div class="kicker">git-diff · redesigns v2</div>
+    <h1>Three compositions, not three chromes</h1>
+    <p class="thesis">v1 froze the same tab bar and footer in every study and only
+    shuffled pane geometry — grey boxes everywhere (noisy) with nothing louder
+    than anything else (flat). v2 keeps <b>one accent</b>, separates panes with
+    <b>tone steps</b> instead of borders, and spends boldness on one element per
+    composition. Green and red appear only inside the diff.</p>
+    <nav class="nav">
+      <a href="01-spine.html">01 Spine</a>
+      <a href="02-patch-first.html">02 Patch-first</a>
+      <a href="03-stream.html">03 Stream</a>
+    </nav>
+  </div>
+
+  <div class="why">
+    <div><h2>What was wrong with v1</h2>
+      <p>4 worktree structures × 3 chromes × 4 frame styles × 3 focus styles.
+      Every combination is legal, so none of them is the design. The frozen
+      tab bar + footer ate 5 rows and fixed proportions squeezed the patch.</p></div>
+    <div><h2>What v2 pins down</h2>
+      <p>One navigation idea per composition. Places are either a rail, tabs,
+      or a single line — never all three. The patch gets at least half the
+      width in every direction, full height minus one status line.</p></div>
+    <div><h2>Terminal-honest tokens</h2>
+      <p>Colours chosen from the ANSI-256 space the app actually ships in.
+      No gradients, no shadows inside the frame, no rounded anything.</p></div>
+  </div>
+
+  <div class="grid">
+    <a class="card" href="01-spine.html">
+      <span class="tag">Direction A</span>
+      <h2>Spine</h2>
+      <p>Places become a 6-column rail on the left edge. Files narrow to names
+      and stats; the patch takes everything else. The rail is the loud element.</p>
+      <div class="mini ma"><i class="a"></i><i></i><i></i></div>
+    </a>
+    <a class="card" href="02-patch-first.html">
+      <span class="tag">Direction B</span>
+      <h2>Patch-first</h2>
+      <p>Files become tabs. Two thin lines of navigation, then the diff at full
+      width and full height. The patch itself is the loud element.</p>
+      <div class="mini mb"><i></i><i></i><i></i></div>
+    </a>
+    <a class="card" href="03-stream.html">
+      <span class="tag">Direction C</span>
+      <h2>Stream</h2>
+      <p>No panes at all. One column: section heads, file rows, and the selected
+      file's patch expands inline under its row, like <span class="amb">git log -p</span>.</p>
+      <div class="mini mc"><i></i><i></i><i></i><i></i></div>
+    </a>
+  </div>
+
+  <div class="tokens">
+    <b>Shared tokens</b>
+    <span class="sw" style="background:#0f1115"></span>bg0 seam
+    <span class="sw" style="background:#14171d"></span>bg1 diff
+    <span class="sw" style="background:#1a1e26"></span>bg2 panel
+    <span class="sw" style="background:#242b3a"></span>bg3 selection
+    <span class="sw" style="background:#e2a63d"></span>amber=current
+    <span class="sw" style="background:#6fae6a"></span>added
+    <span class="sw" style="background:#d96a5f"></span>removed
+    <span class="sw" style="background:#6aa9e0"></span>untracked
+    <br>One accent only. Amber marks exactly one thing per screen: the current
+    place, the selected file, or the cursor row — never decoration.
+  </div>
+</div>
+</body>
+</html>

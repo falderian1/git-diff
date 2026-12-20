@@ -1,7 +1,6 @@
-repo  main   MERGING
-1 conflict  1 unresolved  merging
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ repo — main                                     ⌕ main — repo                                      MERGING   ● watched
+ changes 1  history  branches  stash  merge                                                                            ⚙
+─────────────────────────────────────━━━━━━━────────────────────────────────────────────────────────────────────────────
 ┌ resolve src/main.rs — 1 conflict, 1 unresolved ──────────────────────────────────────────────────────────────────────┐
 │ours (HEAD)────────────────────────── │ base────────────────────────────────── │ theirs───────────────────────────────│
 │fn main() {                           │ fn main() {                            │ fn main() {                          │
@@ -32,9 +31,10 @@ repo  main   MERGING
 │                                      │                                        │                                      │
 │                                      │                                        │                                      │
 │                                      │                                        │                                      │
+│                                      │                                        │                                      │
+│                                      │                                        │                                      │
+│                                      │                                        │                                      │
+│                                      │                                        │                                      │
 │j/k block  o ours  t theirs  b both  x neither  r base  u undo  s save  m save+stage  a abort  q quit                 │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-repo │ 1 changes(1)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(1)
 resolve src/main.rs — 1 conflict, 1 unresolved   o ours  t theirs  b both  x neither  r base  u undo  s save  m save+sta

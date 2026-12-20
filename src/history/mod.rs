@@ -10,6 +10,7 @@ use crate::app::DiffState;
 use crate::diff::view::Layout as DiffLayout;
 use crate::git::log::{Commit, Detail, LogFilter, PAGE_SIZE};
 use crate::git::repo::Repo;
+use crate::syntax::SyntaxSource;
 
 /// Which filter a prompt is editing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,12 +71,26 @@ pub struct History {
     pub inspector: Option<Inspector>,
     /// Last error from `git log`, shown instead of a list.
     pub error: Option<String>,
+    /// A page load failed; do not retry on every cursor move until reload
+    /// or a successful page load clears the latch.
+    pub load_error_latch: bool,
+    /// The patch layout the inspector opens with. It lives here so `|` can
+    /// change it and the next file reopened in the inspector keeps it; reading
+    /// it back off the open patch would freeze the first layout forever.
+    pub layout: DiffLayout,
 }
 
 impl Default for History {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Local notion of "no filter". `LogFilter::is_empty` (in `git/log.rs`, owned
+/// by another lane) does not consider `pickaxe`, so account for it here rather
+/// than changing that type: a pickaxe-only search is still a filter.
+fn filter_is_empty(filter: &LogFilter) -> bool {
+    filter.is_empty() && filter.pickaxe.as_deref().is_none_or(str::is_empty)
 }
 
 impl History {
@@ -91,12 +106,18 @@ impl History {
             filter: LogFilter::default(),
             inspector: None,
             error: None,
+            load_error_latch: false,
+            layout: DiffLayout::Inline,
         }
     }
 
     /// True when a filter is narrowing the list.
+    ///
+    /// `LogFilter::is_empty` predates the pickaxe and ignores it, so check
+    /// that field here: a code-only search must still count as an active
+    /// filter, which is what makes `esc` clear it and the hint name it.
     pub fn filtered(&self) -> bool {
-        !self.filter.is_empty()
+        !filter_is_empty(&self.filter)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -119,6 +140,7 @@ impl History {
         self.exhausted = false;
         self.loading = false;
         self.error = None;
+        self.load_error_latch = false;
         self.load_page(repo, 0);
         if let Some(oid) = anchor
             && let Some(index) = self.commits.iter().position(|commit| commit.oid == oid)
@@ -131,7 +153,7 @@ impl History {
     /// Append the next page. Called when the cursor approaches the end of what
     /// is loaded, which is what makes scrolling paged rather than a full read.
     pub fn load_more(&mut self, repo: &Repo) {
-        if self.loading || self.exhausted {
+        if self.loading || self.exhausted || self.load_error_latch {
             return;
         }
         let skip = self.commits.len();
@@ -147,6 +169,7 @@ impl History {
         match repo.log(skip, PAGE_SIZE, &self.filter) {
             Ok(page) => {
                 self.error = None;
+                self.load_error_latch = false;
                 self.exhausted = !page.has_more;
                 let oids: Vec<String> = page
                     .commits
@@ -164,7 +187,10 @@ impl History {
                     self.selected = self.selected.min(self.commits.len().saturating_sub(1));
                 }
             }
-            Err(err) => self.error = Some(err.to_string()),
+            Err(err) => {
+                self.error = Some(err.to_string());
+                self.load_error_latch = true;
+            }
         }
         self.loading = false;
         self.rebuild_graph();
@@ -253,7 +279,8 @@ impl History {
         self.reload(repo);
     }
 
-    pub fn open_inspector(&mut self, repo: &Repo) {
+    pub fn open_inspector(&mut self, repo: &Repo, layout: DiffLayout) {
+        self.layout = layout;
         let Some(oid) = self.selected_commit().map(|commit| commit.oid.clone()) else {
             return;
         };
@@ -300,14 +327,33 @@ impl History {
         }
     }
 
+    /// Select the first or last changed file of the open commit.
+    pub fn inspector_edge(&mut self, end: bool, height: usize) {
+        let Some(inspector) = self.inspector.as_mut() else {
+            return;
+        };
+        let count = inspector
+            .detail
+            .as_ref()
+            .map_or(0, |detail| detail.files.len());
+        if count == 0 {
+            return;
+        }
+        inspector.selected = if end { count - 1 } else { 0 };
+        if height > 0 {
+            if inspector.selected < inspector.offset {
+                inspector.offset = inspector.selected;
+            } else if inspector.selected >= inspector.offset + height {
+                inspector.offset = inspector.selected + 1 - height;
+            }
+            inspector.offset = inspector.offset.min(count.saturating_sub(height));
+        }
+    }
+
     /// Load the patch of the file under the inspector cursor. `worktree` asks
     /// what applying this commit now would change instead of what it changed.
     pub fn open_file(&mut self, repo: &Repo, worktree: bool) {
-        let layout = self
-            .inspector
-            .as_ref()
-            .and_then(|inspector| inspector.patch.as_ref().map(|patch| patch.model.layout))
-            .unwrap_or(DiffLayout::Inline);
+        let layout = self.layout;
         let Some(inspector) = self.inspector.as_mut() else {
             return;
         };
@@ -327,7 +373,18 @@ impl History {
         };
         match result {
             Ok(patch) => {
-                let mut state = DiffState::new(path.clone(), false, patch, layout);
+                // History patches carry three lines of context, which are not a
+                // file. Fetch the same patch with the whole file so syntect can
+                // seed its state from lines the hunk never shows.
+                let full = if worktree {
+                    repo.diff_commit_worktree_full(&oid, &path)
+                } else {
+                    repo.diff_commit_full(&oid, &path)
+                };
+                let source = full
+                    .map(|patch| SyntaxSource::from_patch(&patch))
+                    .unwrap_or_else(|_| SyntaxSource::from_patch(&patch));
+                let mut state = DiffState::with_source(path.clone(), false, patch, source, layout);
                 let position = inspector.selected + 1;
                 let total = detail.files.len();
                 state.subtitle = Some(if worktree {

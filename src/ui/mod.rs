@@ -8,6 +8,7 @@ pub mod help;
 pub mod history;
 pub mod layout;
 pub mod merge;
+pub mod palette;
 pub mod settings;
 pub mod stash;
 pub mod worktree;

@@ -1,40 +1,40 @@
-repo  main
-3 staged  1 changes  0 conflicts  1 untracked
+ 1 ⎇ changes 5   2 ↺ history 1  3 ⑂ branches 1  4 ▣ stash 0  5 ▲ merge 0                                           ⚙ f1
+ SOURCE CONTROL                       ⟳  Cargo.toml ×
+ ⎇ main
+ Message                     ctrl+enter
+ ✓ Commit                             │⌄  Select a file and press enter to see its diff.
+ STAGED CHANGES  3                 − ⋯
+   tom Cargo.toml                  + × M
+   md README.md                       M
+   rs core.rs src  <- src/lib.rs      R
 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-▌ files                                  │   patch
- ▎ Staged (3)                       +2   │
-▌  M Cargo.toml                      +1  │   Select a file and press enter to see its diff.
-  M README.md                       +1   │
-  R src/core.rs  <- src/lib.rs           │
-                                         │
- ▎ Changes (1)                   +1 -1   │
-  M Cargo.toml                   +1 -1   │
-                                         │
- ▎ Untracked (1)                    +1   │
-  ? notes.txt           ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
-                        │   file list       flat     one flat list, or folders that fold       │
+ CHANGES  2                        + ⋯
+  tom Cargo.toml                      M
+
+                        ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
+  txt notes.txt         │   file list       flat     one flat list, or folders that fold       │
                         │   diff pane       split    side by side, or inline                   │
                         │   colour          never    auto follows NO_COLOR and TERM            │
                         │   palette         dark     dark, or light for a light terminal       │
                         │   syntax colours  on       highlight code, lazily parsed             │
                         │   watch files     on       refresh when files change                 │
                         │   file layout     classic  where the file lists sit around the patch │
-                        │   chrome          ledger   where the place navigation sits           │
-                        │ › frame gaps      air      air and rules around the body             │
+                        │ › chrome          crumb    where the place navigation sits           │
+                        │   frame gaps      air      air and rules around the body             │
+                        │   active pane     dim      border, dim, or wash on the active pane   │
                         │  space or ←/→ change · j/k move · esc closes · ? keys                │
                         └──────────────────────────────────────────────────────────────────────┘
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
+
+
+
+
+
+
+
+
+
+
 
 ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-repo │ 1 changes(4)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(0)
-Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f1 help
+repo  main  3 staged  1 changes  0 conflicts  1 untracked
+Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help

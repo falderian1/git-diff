@@ -9,7 +9,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Widget};
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, DiffState};
 use crate::diff::unified::LineKind;
@@ -19,14 +19,134 @@ use crate::term::theme::Theme;
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = app.focus == crate::app::Focus::Diff;
+    if area.height == 0 {
+        return;
+    }
+    // The editor surface, painted first so every span below sits on it.
+    fill(frame, area, app.theme.editor_bg);
+    let [tab, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+    draw_tab(frame, app, tab);
     draw_patch(
         frame,
         app.diff.as_mut(),
         &app.theme,
-        area,
+        body,
         "Select a file and press enter to see its diff.",
         focused,
     );
+}
+
+/// Fill a rect with one style's background, leaving glyphs and foregrounds.
+fn fill(frame: &mut Frame, area: Rect, style: Style) {
+    frame.buffer_mut().set_style(area, style);
+}
+
+/// The editor tabs: every file opened in this place, preview first-class.
+/// The sidebar grey backs the row, the editor grey sits under the tab on
+/// show, the way VS Code layers them. A preview tab (following the list
+/// cursor) is dim until Enter pins it. Click targets land in
+/// `app.hit_tabs` / `app.hit_tab_close` for `App::activate_tab`/`close_tab`.
+fn draw_tab(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = &app.theme;
+    fill(frame, area, theme.sidebar_bg);
+    struct TabView {
+        name: String,
+        state: &'static str,
+        preview: bool,
+        active: bool,
+    }
+    let side_word = |staged: bool| if staged { "Staged" } else { "Working Tree" };
+    let diff_key = app
+        .diff
+        .as_ref()
+        .map(|diff| (diff.path.clone(), diff.staged));
+    let views: Vec<TabView> = if app.open_tabs.is_empty() {
+        let path = app
+            .diff
+            .as_ref()
+            .map(|diff| diff.path.clone())
+            .or_else(|| app.selected_entry().map(|entry| entry.path.clone()));
+        match path {
+            Some(path) => vec![TabView {
+                name: path.rsplit('/').next().unwrap_or(&path).to_owned(),
+                state: side_word(app.diff.as_ref().is_some_and(|diff| diff.staged)),
+                preview: app.diff.is_none(),
+                active: app.diff.is_some(),
+            }],
+            None => Vec::new(),
+        }
+    } else {
+        app.open_tabs
+            .iter()
+            .map(|tab| TabView {
+                name: tab.path.rsplit('/').next().unwrap_or(&tab.path).to_owned(),
+                state: side_word(tab.staged),
+                preview: tab.preview,
+                active: diff_key
+                    .as_ref()
+                    .is_some_and(|(path, staged)| *path == tab.path && *staged == tab.staged),
+            })
+            .collect()
+    };
+
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut x = area.x;
+    for (index, tab) in views.iter().enumerate() {
+        let label = format!("{} ({})", tab.name, tab.state);
+        let seg_w = (2 + label.width() + 2) as u16;
+        if x >= area.x + area.width {
+            break;
+        }
+        let visible_w = seg_w.min(area.x + area.width - x);
+        let seg_rect = Rect {
+            x,
+            width: visible_w,
+            ..area
+        };
+        app.hit_tabs.push((seg_rect, index));
+        if visible_w == seg_w {
+            app.hit_tab_close.push((
+                Rect {
+                    x: x + seg_w - 2,
+                    width: 2,
+                    ..area
+                },
+                index,
+            ));
+        }
+        let bg = if tab.active {
+            theme.editor_bg
+        } else {
+            theme.sidebar_bg
+        };
+        // The active tab carries a solid accent cell at its left edge, the
+        // terminal spelling of VS Code's top border on the current tab.
+        let marker = if tab.active { "▌ " } else { "  " };
+        let marker_style = if tab.active {
+            theme.title.patch(bg)
+        } else {
+            theme.sidebar_bg
+        };
+        spans.push(Span::styled(marker.to_owned(), marker_style));
+        let name_style = match (tab.active, tab.preview) {
+            (true, true) => theme.path.add_modifier(Modifier::BOLD).patch(bg),
+            (true, false) => theme.path.add_modifier(Modifier::BOLD).patch(bg),
+            (false, true) => theme.faint.patch(bg),
+            (false, false) => theme.dim.patch(bg),
+        };
+        spans.push(Span::styled(tab.name.clone(), name_style));
+        spans.push(Span::styled(
+            format!(" ({})", tab.state),
+            if tab.active {
+                theme.dim.patch(bg)
+            } else {
+                theme.faint.patch(bg)
+            },
+        ));
+        spans.push(Span::styled(" ×", theme.dim.patch(bg)));
+        x += seg_w;
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 /// Draw one patch pane. Shared with the history inspector, which shows a
@@ -43,6 +163,7 @@ pub fn draw_patch(
         draw_placeholder(frame, theme, area, placeholder);
         return;
     };
+    fill(frame, area, theme.editor_bg);
 
     // A one-column margin so the gutter does not sit on the terminal edge, the
     // way the editor keeps a sliver of background left of its line numbers.
@@ -53,18 +174,28 @@ pub fn draw_patch(
     };
 
     let search_height = u16::from(diff.searching || diff.query.is_some());
+    let cols_height = u16::from(diff.model.layout.two_columns() && diff.model.single.is_none());
     let header_area = Rect { height: 1, ..area };
-    let body_area = Rect {
+    let cols_area = Rect {
         y: area.y + 1,
-        height: area.height.saturating_sub(1 + search_height),
+        height: cols_height,
+        ..area
+    };
+    let body_area = Rect {
+        y: area.y + 1 + cols_height,
+        height: area.height.saturating_sub(1 + cols_height + search_height),
         ..area
     };
 
     diff.ensure_visible(body_area.height as usize);
     draw_header(frame, diff, theme, header_area, focused);
+    if cols_height > 0 {
+        draw_cols_head(frame, diff, theme, cols_area);
+    }
 
     let rows = render_rows(diff, theme, body_area);
     Paragraph::new(rows).render(body_area, frame.buffer_mut());
+    draw_minimap(frame, diff, theme, body_area);
 
     if search_height > 0 {
         draw_search(
@@ -85,22 +216,120 @@ pub fn body_height(diff: Option<&DiffState>, area: Rect) -> usize {
     let search = diff
         .map(|diff| u16::from(diff.searching || diff.query.is_some()))
         .unwrap_or(0);
-    area.height.saturating_sub(1 + search) as usize
+    let cols = diff
+        .map(|diff| u16::from(diff.model.layout.two_columns() && diff.model.single.is_none()))
+        .unwrap_or(0);
+    area.height.saturating_sub(1 + cols + search) as usize
+}
+
+/// The two editor titles above a split patch: `layout.rs · Index` on the left
+/// and `layout.rs · Working Tree` on the right, separated by the same seam as
+/// the lines below so the two sides read as two files.
+fn draw_cols_head(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
+    if area.height == 0 || area.width < 12 {
+        return;
+    }
+    fill(frame, area, theme.editor_bg);
+    let base = diff.path.rsplit('/').next().unwrap_or(&diff.path);
+    let new_side = diff
+        .subtitle
+        .as_deref()
+        .map(|s| s.trim_matches(['(', ')']))
+        .unwrap_or(if diff.staged { "Index" } else { "Working Tree" });
+    let old_side = if diff.staged { "HEAD" } else { "Index" };
+    let ruler = 1u16.min(area.width);
+    let panes_width = area.width.saturating_sub(ruler);
+    let half = panes_width.saturating_sub(1) / 2;
+    let left_width = half;
+    let right_width = panes_width.saturating_sub(half + 1);
+
+    let fit = |text: &str, width: u16| -> String {
+        let width = width as usize;
+        let mut out = String::new();
+        let mut used = 0usize;
+        for ch in text.chars() {
+            let w = ch.width().unwrap_or(0);
+            if used + w > width {
+                break;
+            }
+            out.push(ch);
+            used += w;
+        }
+        if used < width {
+            out.push_str(&" ".repeat(width - used));
+        }
+        out
+    };
+    let left = fit(&format!(" {base}  ·  {old_side}"), left_width);
+    let right = fit(&format!(" {base}  ·  {new_side}"), right_width);
+    let spans = vec![
+        Span::styled(left, theme.path.add_modifier(Modifier::BOLD)),
+        Span::styled("│", theme.dim),
+        Span::styled(right, theme.path.add_modifier(Modifier::BOLD)),
+    ];
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 fn draw_placeholder(frame: &mut Frame, theme: &Theme, area: Rect, hint: &str) {
-    // The strip keeps the pane's shape when nothing is open: the layout should
-    // not move the moment a file is selected.
+    // A blank strip keeps the pane's shape when nothing is open: the layout
+    // should not move the moment a file is selected. The tab row above it
+    // (drawn by `draw`) already names the file the preview is loading.
     let [strip, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled("  patch", theme.dim))),
-        strip,
-    );
+    fill(frame, strip, theme.editor_bg);
+    frame.render_widget(Paragraph::new(Line::default()), strip);
     let hint = Paragraph::new(vec![
         Line::from(""),
         Line::from(Span::styled(format!("  {hint}"), theme.dim)),
     ]);
     frame.render_widget(hint, body);
+}
+
+/// VS Code's minimap, terminal spelling: a tick strip at the right edge where
+/// every change block is a small green or red mark at its relative position,
+/// and the visible window is a faint block behind them. Only where the patch
+/// is wide enough to spare the columns.
+fn draw_minimap(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
+    let total = diff.model.rows.len();
+    if area.width < 64 || area.height < 8 || total == 0 {
+        return;
+    }
+    let strip_w = 6u16;
+    let x = area.x + area.width - strip_w;
+    let height = area.height as usize;
+    let top = (diff.offset.saturating_mul(height) / total).min(area.height as usize) as u16;
+    let span = (diff.offset + height)
+        .min(total)
+        .saturating_sub(diff.offset);
+    let view_h = (span.saturating_mul(height) / total)
+        .max(1)
+        .min(area.height as usize) as u16;
+    let viewport = Rect {
+        x,
+        width: strip_w,
+        y: area.y + top,
+        height: view_h,
+    };
+    fill(frame, viewport, theme.chip_bg);
+    let buffer = frame.buffer_mut();
+    for (index, row) in diff.model.rows.iter().enumerate() {
+        let style = match row {
+            Row::Line { left, right } => {
+                match right.as_ref().or(left.as_ref()).map(|side| side.kind) {
+                    Some(LineKind::Add) => theme.added,
+                    Some(LineKind::Del) => theme.deleted,
+                    _ => continue,
+                }
+            }
+            Row::Note(_) => continue,
+        };
+        let y = area.y + (index * height / total) as u16;
+        for dx in 0..2 {
+            if let Some(cell) = buffer.cell_mut((x + 2 + dx, y)) {
+                cell.set_symbol("█");
+                cell.set_style(style);
+            }
+        }
+    }
 }
 
 fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, focused: bool) {
@@ -113,13 +342,8 @@ fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, f
             "(Working Tree)".to_owned()
         }
     });
-    let mut crumbs = String::new();
-    for (index, part) in diff.path.split('/').enumerate() {
-        if index > 0 {
-            crumbs.push_str(" › ");
-        }
-        crumbs.push_str(part);
-    }
+    let parts: Vec<&str> = diff.path.split('/').collect();
+    let last = parts.len().saturating_sub(1);
 
     let mut right = String::new();
     // Sideways scrolling is invisible without a number: say which column the
@@ -135,18 +359,25 @@ fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, f
     }
     right.push_str(diff.model.layout.label());
 
-    // The pane that owns the keys gets an accent bar and a bright breadcrumb;
-    // everything else about it stays the same, so the header does not jump.
-    let mut spans = vec![Span::styled(if focused { "▌ " } else { "  " }, theme.title)];
-    spans.push(Span::styled(
-        format!("{crumbs} "),
-        if focused {
-            theme.title
+    // Breadcrumb: directories dim, the file bright; the focused pane tints
+    // the file with the accent, the way an editor focuses its tab.
+    let mut spans = vec![Span::styled(" ", theme.dim)];
+    for (index, part) in parts.iter().enumerate() {
+        if index > 0 {
+            spans.push(Span::styled(" › ", theme.gutter));
+        }
+        let style = if index == last {
+            if focused {
+                theme.title
+            } else {
+                theme.path.add_modifier(Modifier::BOLD)
+            }
         } else {
-            theme.dim.add_modifier(Modifier::BOLD)
-        },
-    ));
-    spans.push(Span::styled(format!("{side} "), theme.dim));
+            theme.dim
+        };
+        spans.push(Span::styled((*part).to_owned(), style));
+    }
+    spans.push(Span::styled(format!(" {side} "), theme.dim));
     if diff.visual.is_some() {
         spans.push(Span::styled(
             " lines: space stage  d discard  esc cancel",
@@ -167,7 +398,14 @@ fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, f
         .flat_map(|span| span.content.chars())
         .map(|ch| ch.width().unwrap_or(0))
         .sum();
-    let room = (area.width as usize).saturating_sub(used + right.chars().count() + 1);
+    let context_room = (area.width as usize).saturating_sub(used + right.width() + 2);
+    spans.extend(context_spans(diff, context_room, theme));
+    let used: usize = spans
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .map(|ch| ch.width().unwrap_or(0))
+        .sum();
+    let room = (area.width as usize).saturating_sub(used + right.width() + 1);
     if room > 0 {
         spans.push(Span::raw(" ".repeat(room)));
     }
@@ -180,6 +418,53 @@ fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, f
     };
     spans.push(Span::styled(right, style));
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
+}
+
+/// The cursor's pinned location, trimmed to whatever header room is left:
+/// `fn handle_mouse · Ln 6011/6648`, falling back to just the line when the
+/// symbol does not fit.
+fn context_spans(diff: &DiffState, room: usize, theme: &Theme) -> Vec<Span<'static>> {
+    let Some((line, total, symbol)) = diff.cursor_context() else {
+        return Vec::new();
+    };
+    let location = format!("Ln {line}/{total}");
+    let Some(symbol) = symbol else {
+        return if 2 + location.width() <= room {
+            vec![Span::styled(format!("  {location}"), theme.dim)]
+        } else {
+            Vec::new()
+        };
+    };
+    let sep = " · ";
+    let full = format!("  {symbol}{sep}{location}");
+    if full.width() <= room {
+        return vec![Span::styled(full, theme.dim)];
+    }
+    let fixed = 2 + sep.width() + location.width();
+    if fixed + 14 <= room {
+        let budget = room - fixed;
+        let mut clipped = String::new();
+        let mut used = 0;
+        for ch in symbol.chars() {
+            let width = ch.width().unwrap_or(0);
+            if used + width + 1 > budget {
+                break;
+            }
+            used += width;
+            clipped.push(ch);
+        }
+        clipped.truncate(clipped.trim_end().len());
+        clipped.push('…');
+        return vec![Span::styled(
+            format!("  {clipped}{sep}{location}"),
+            theme.dim,
+        )];
+    }
+    if 2 + location.width() <= room {
+        vec![Span::styled(format!("  {location}"), theme.dim)]
+    } else {
+        Vec::new()
+    }
 }
 
 fn draw_search(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
@@ -360,7 +645,7 @@ fn pane(
     let (base, sign) = match side.kind {
         LineKind::Add => (theme.add_bg, '+'),
         LineKind::Del => (theme.del_bg, '-'),
-        _ => (Style::default(), ' '),
+        _ => (theme.path, ' '),
     };
     let numbers_style = if selected {
         theme.cursor_gutter
@@ -394,7 +679,15 @@ fn pane(
 
     // Lazily parsed and cached inside `PatchStyles`; only rows on screen are
     // ever asked for, which is what keeps a 50k-line file interactive.
-    let source = if old_side { Source::Old } else { Source::New };
+    // Inline rows all live in the left pane, so the pane cannot decide which
+    // file a line came from: an added line belongs to the new stream even
+    // when it is drawn on the left.
+    let source = match side.kind {
+        LineKind::Add => Source::New,
+        LineKind::Del => Source::Old,
+        _ if old_side => Source::Old,
+        _ => Source::New,
+    };
     let segments = diff.styles.line(source, side.source.0, side.source.1);
     let used = gutter_used(numbers, true);
     let room = (width as usize).saturating_sub(used);
@@ -446,20 +739,23 @@ fn text_spans(
     let mut seen = 0usize;
 
     for (offset, ch) in text.char_indices() {
-        if seen < pan {
-            seen += 1;
-            continue;
-        }
         let width = if ch == '\t' {
             4
         } else {
             ch.width().unwrap_or(0)
         };
+        // `pan` is in display columns (the unit `model.width` and `pan_by`
+        // clamp against), so count columns here, not characters. A wide
+        // character straddling the boundary is drawn at the left edge.
+        if seen + width <= pan {
+            seen += width;
+            continue;
+        }
         if column + width > room {
             break;
         }
         column += width;
-        seen += 1;
+        seen += width;
 
         let mut next = base;
         if let Some(segment) = segment_at(segments, offset) {

@@ -1,40 +1,40 @@
-repo  main
-0 staged  4 changes  0 conflicts  0 untracked  tree
+ repo — main                                          ⌕ main — repo                                           ● watched
+ changes 4  history  branches  stash  merge                                                                            ⚙
+━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ SOURCE CONTROL                      ⟳
+ ⎇ main
+ Message                 ctrl+enter/f5
+                                         Select a file and press enter to see its diff.
 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-▌ files                                  │   patch
- ▎ Changes (4)                   +4 -2   │
-▌  ▾ docs/ 1                         +1  │   Select a file and press enter to see its diff.
-    M guide.md                      +1   │
-  ▾ src/ 2                       +2 -2   │
-    ▾ diff/ 1                    +1 -1   │
-      M view.rs                  +1 -1   │
-    M main.rs                    +1 -1   │
-  M top.txt                         +1   │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
-                                         │
+ ✓ Commit                            │⌄
+ CHANGES  4                       + ⋯
+   ▾ docs/ 1
+    guide.md                      +1 M
+  ▾ src/ 2
+    ▾ diff/ 1
+      view.rs                  +1 -1 M
+    main.rs                    +1 -1 M
+  top.txt                         +1 M
 
-────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
-repo │ 1 changes(4)  2 history(0)  3 branches(0)  4 stash(0)  5 merge(0)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ j/k move  space stage  c commit
 tree view

@@ -44,6 +44,7 @@ pub enum Op {
     Discard {
         tracked: Vec<String>,
         untracked: Vec<String>,
+        staged: Vec<String>,
     },
     ApplyCached {
         patch: String,
@@ -83,6 +84,11 @@ pub enum Op {
     CreateBranch {
         name: String,
         at: String,
+    },
+    /// Create a local branch tracking a remote-tracking ref and switch to it.
+    CheckoutTrackingBranch {
+        name: String,
+        remote: String,
     },
     CreateTag {
         name: String,
@@ -167,10 +173,21 @@ impl Op {
         match self {
             Self::Stage(paths) => verb_for(paths, "stage"),
             Self::Unstage(paths) => verb_for(paths, "unstage"),
-            Self::Discard { tracked, untracked } => {
-                match (tracked.as_slice(), untracked.as_slice()) {
-                    ([only], []) => format!("discard {only}"),
-                    _ => format!("discard {}", files(tracked.len() + untracked.len())),
+            Self::Discard {
+                tracked,
+                untracked,
+                staged,
+            } => {
+                if staged.is_empty() && untracked.is_empty() {
+                    match tracked.as_slice() {
+                        [only] => format!("discard {only}"),
+                        _ => format!("discard {}", files(tracked.len())),
+                    }
+                } else {
+                    format!(
+                        "discard {}",
+                        files(tracked.len() + untracked.len() + staged.len())
+                    )
                 }
             }
             Self::ApplyCached { reverse: false, .. } => "stage hunk".to_owned(),
@@ -200,6 +217,9 @@ impl Op {
             Self::CheckoutBranch(branch) => format!("switch to {branch}"),
             Self::CreateBranch { name, at } => {
                 format!("create branch {name} at {}", truncate(at, 12))
+            }
+            Self::CheckoutTrackingBranch { name, remote } => {
+                format!("check out {name} tracking {}", truncate(remote, 32))
             }
             Self::CreateTag { name, at, message } => {
                 let kind = if message.is_some() {
@@ -274,11 +294,16 @@ impl Op {
                 repo.unstage(paths).map_err(display)?;
                 Ok(format!("unstaged {}", files(paths.len())))
             }
-            Self::Discard { tracked, untracked } => {
+            Self::Discard {
+                tracked,
+                untracked,
+                staged,
+            } => {
+                repo.discard_staged(staged).map_err(display)?;
                 repo.discard(tracked, untracked).map_err(display)?;
                 Ok(format!(
                     "discarded {}",
-                    files(tracked.len() + untracked.len())
+                    files(tracked.len() + untracked.len() + staged.len())
                 ))
             }
             Self::ApplyCached { patch, reverse } => {
@@ -339,6 +364,9 @@ impl Op {
             Self::CheckoutDetached(rev) => repo.checkout_detached(rev).map_err(display),
             Self::CheckoutBranch(branch) => repo.checkout_branch(branch).map_err(display),
             Self::CreateBranch { name, at } => repo.create_branch(name, at).map_err(display),
+            Self::CheckoutTrackingBranch { name, remote } => {
+                repo.checkout_tracking_branch(name, remote).map_err(display)
+            }
             Self::CreateTag { name, at, message } => repo
                 .create_tag(name, at, message.as_deref())
                 .map_err(display),
@@ -397,6 +425,9 @@ pub struct Jobs {
     pending: VecDeque<(Job, Op)>,
     /// Id of the job the worker is running, if any.
     running: Option<usize>,
+    /// The running job's label, kept outside the capped log so the spinner can
+    /// still name it after a hundred older jobs have been evicted.
+    running_label: Option<String>,
     /// Oldest-first history, capped (see [`Jobs::log`]).
     log: Vec<Job>,
     next_id: usize,
@@ -439,9 +470,16 @@ impl Jobs {
             repo,
             pending: VecDeque::new(),
             running: None,
+            running_label: None,
             log: Vec::new(),
             next_id: 0,
         }
+    }
+
+    /// Id the next submitted (or blocking) operation will get. Lets a caller
+    /// arm an outcome-specific latch before the job runs inline.
+    pub fn peek_next_id(&self) -> usize {
+        self.next_id
     }
 
     /// Queue an operation, returning its id (the log entry appears immediately
@@ -503,13 +541,21 @@ impl Jobs {
 
     /// Drop everything not yet started; returns how many were cancelled.
     pub fn cancel_pending(&mut self) -> usize {
-        let cancelled = self.pending.len();
-        while let Some((job, _)) = self.pending.pop_front() {
+        self.cancel_pending_ops().len()
+    }
+
+    /// Drop everything not yet started and hand the operations back, so the UI
+    /// can restore state that was staged for them (a commit draft, an undo
+    /// token). The running job is deliberately untouched.
+    pub fn cancel_pending_ops(&mut self) -> Vec<Op> {
+        let mut cancelled = Vec::new();
+        while let Some((job, op)) = self.pending.pop_front() {
             self.set_state(
                 job.id,
                 JobState::Cancelled,
                 "cancelled before it started".to_owned(),
             );
+            cancelled.push(op);
         }
         cancelled
     }
@@ -527,11 +573,7 @@ impl Jobs {
 
     /// Label of the op currently running, for the spinner line.
     pub fn running(&self) -> Option<&str> {
-        let id = self.running?;
-        self.log
-            .iter()
-            .find(|job| job.id == id)
-            .map(|job| job.label.as_str())
+        self.running_label.as_deref()
     }
 
     fn start_next(&mut self) {
@@ -541,12 +583,14 @@ impl Jobs {
         let id = job.id;
 
         self.running = Some(id);
+        self.running_label = Some(job.label.clone());
         self.set_state(id, JobState::Running, String::new());
 
         if self.tx.send((id, op)).is_err() {
             // No worker: report the failure now so the UI does not wait for an
             // outcome that can never arrive.
             self.running = None;
+            self.running_label = None;
             self.set_state(
                 id,
                 JobState::Done { ok: false },
@@ -558,6 +602,7 @@ impl Jobs {
     fn apply_outcome(&mut self, outcome: &Outcome) {
         if self.running == Some(outcome.id) {
             self.running = None;
+            self.running_label = None;
         }
         let (state, detail) = match &outcome.result {
             Ok(message) => (JobState::Done { ok: true }, message.clone()),
@@ -630,6 +675,7 @@ mod tests {
             Op::Discard {
                 tracked: vec!["a".into()],
                 untracked: Vec::new(),
+                staged: Vec::new(),
             }
             .label(),
             "discard a"

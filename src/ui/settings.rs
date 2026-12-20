@@ -63,7 +63,7 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: u
         .max()
         .unwrap_or(0)
         + 2;
-    let value_width = 9;
+    let value_width = 11;
     let hint_width = inner
         .width
         .saturating_sub(label_width as u16 + value_width as u16 + 2) as usize;

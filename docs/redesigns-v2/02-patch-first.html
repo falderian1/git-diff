@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Patch-first — git-diff v2</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .tabs{display:flex;gap:26px;padding:9px 16px 0;font-size:12px;background:var(--bg2)}
+  .tabs .t{color:var(--dim);padding-bottom:8px}
+  .tabs .t .n{color:var(--faint);font-variant-numeric:tabular-nums;margin-left:5px}
+  .tabs .t.on{color:var(--ink);font-weight:600;box-shadow:inset 0 -3px 0 var(--amber)}
+  .tabs .t.on .n{color:var(--amber)}
+  .tabs .repo{margin-left:auto;color:var(--faint)}
+  .tabs .repo b{color:var(--ink)}
+  .ftabs{display:flex;gap:2px;padding:7px 16px;background:var(--bg2);font-size:11.5px;overflow:hidden;white-space:nowrap}
+  .ftabs .f{padding:3px 10px;color:var(--dim)}
+  .ftabs .f .st{color:var(--faint);font-size:10.5px;margin-left:6px}
+  .ftabs .f.on{background:var(--bg3);color:var(--ink);box-shadow:inset 0 2px 0 var(--amber)}
+  .ftabs .f.on .st{color:var(--dim)}
+  .diffpane{flex:1;min-height:0;display:flex;flex-direction:column;background:var(--bg1)}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <div class="kicker">Direction B</div>
+    <h1>Patch-first</h1>
+    <p class="thesis">The file list becomes <b>tabs</b>. Two thin lines — places,
+    then files — and the diff owns the rest: full width, 36 of 40 rows. This is
+    the editor-tab vernacular every developer already reads. The cost is honest:
+    with 121 changed files the tab strip scrolls, and <b>j/k</b> moves between
+    tabs instead of rows. Sections survive as a small letter + stat on each tab,
+    not as headings. One underline does all the navigation work.</p>
+    <nav class="nav">
+      <a href="index.html">Index</a><a href="01-spine.html">01 Spine</a>
+      <a href="02-patch-first.html" aria-current="true">02 Patch-first</a><a href="03-stream.html">03 Stream</a>
+    </nav>
+  </div>
+
+  <div class="term">
+    <div class="tabs">
+      <span class="t on">changes<span class="n">121</span></span>
+      <span class="t">history<span class="n">16</span></span>
+      <span class="t">branches<span class="n">3</span></span>
+      <span class="t">stash<span class="n">1</span></span>
+      <span class="t">merge<span class="n">0</span></span>
+      <span class="repo"><b>git-diff</b> · main</span>
+    </div>
+    <div class="ftabs">
+      <span class="f">README.md<span class="st">M +1</span></span>
+      <span class="f on">alpha.txt<span class="st">M +1 −1</span></span>
+      <span class="f">src/app.rs<span class="st">M +1267 −351</span></span>
+      <span class="f">src/ui/layout.rs<span class="st">M +407 −104</span></span>
+      <span class="f">src/git/watch.rs<span class="st">M +40 −17</span></span>
+      <span class="f">scratch.txt<span class="st">? +22</span></span>
+      <span class="f faint">… 115 more</span>
+    </div>
+    <div class="diffpane">
+      <div class="dhead"><span class="path">alpha.txt</span><span class="dim">working tree</span><span class="stat">+1 −1 · split · 3 / 121</span></div>
+      <div class="split">
+        <div>
+          <div class="dl ctx"><span class="no">1</span><span class="sg">·</span><span>alpha</span></div>
+          <div class="dl ctx"><span class="no">2</span><span class="sg">·</span><span>beta</span></div>
+          <div class="dl del cur"><span class="no">3</span><span class="sg">−</span><span><span class="w-del">gamma</span></span></div>
+          <div class="dl ctx"><span class="no">4</span><span class="sg">·</span><span>delta</span></div>
+          <div class="dl ctx"><span class="no">5</span><span class="sg">·</span><span>epsilon</span></div>
+          <div class="dl ctx"><span class="no">6</span><span class="sg">·</span><span>zeta</span></div>
+          <div class="dl ctx"><span class="no">7</span><span class="sg">·</span><span>eta</span></div>
+          <div class="dl ctx"><span class="no">8</span><span class="sg">·</span><span>theta</span></div>
+        </div>
+        <div>
+          <div class="dl ctx"><span class="no">1</span><span class="sg">·</span><span>alpha</span></div>
+          <div class="dl ctx"><span class="no">2</span><span class="sg">·</span><span>beta</span></div>
+          <div class="dl add cur"><span class="no">3</span><span class="sg">+</span><span><span class="w-add">gamma</span> CHANGED</span></div>
+          <div class="dl ctx"><span class="no">4</span><span class="sg">·</span><span>delta</span></div>
+          <div class="dl ctx"><span class="no">5</span><span class="sg">·</span><span>epsilon</span></div>
+          <div class="dl ctx"><span class="no">6</span><span class="sg">·</span><span>zeta</span></div>
+          <div class="dl ctx"><span class="no">7</span><span class="sg">·</span><span>eta</span></div>
+          <div class="dl ctx"><span class="no">8</span><span class="sg">·</span><span>theta</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="status"><span class="here">alpha.txt</span><span><b>space</b> stage hunk</span><span><b>n/p</b> next change</span><span><b>|</b> layout</span><span class="right"><b>j/k</b> file · <b>1–5</b> place · <b>?</b> keys</span></div>
+  </div>
+</div>
+</body>
+</html>

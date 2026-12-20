@@ -81,11 +81,44 @@ impl From<PatchError> for RepoError {
     }
 }
 
+use std::collections::HashMap;
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::sync::{Arc, Mutex};
+
 #[derive(Debug, Clone)]
 pub struct Repo {
     workdir: PathBuf,
     git_dir: PathBuf,
     git: Git,
+    /// Display path -> raw bytes for names that are not valid UTF-8, filled by
+    /// `status()` and consulted when building argv and filesystem paths.
+    pub(crate) raw_paths: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+}
+
+/// Largest raw diff parsed in one go: beyond this the parser and renderer
+/// would freeze the UI, so the text is cut on a line boundary and flagged.
+const MAX_PATCH_BYTES: usize = 2 * 1024 * 1024;
+const MAX_PATCH_LINES: usize = 200_000;
+
+fn limit_patch_text(text: &str) -> (&str, bool) {
+    let too_big = text.len() > MAX_PATCH_BYTES;
+    let too_many = text.lines().take(MAX_PATCH_LINES + 1).count() > MAX_PATCH_LINES;
+    if !too_big && !too_many {
+        return (text, false);
+    }
+    let mut end = text.len().min(MAX_PATCH_BYTES);
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut cut = 0usize;
+    for line in text[..end].split_inclusive('\n').take(MAX_PATCH_LINES) {
+        if cut + line.len() > MAX_PATCH_BYTES {
+            break;
+        }
+        cut += line.len();
+    }
+    (&text[..cut], true)
 }
 
 impl Repo {
@@ -126,7 +159,47 @@ impl Repo {
             git: Git::new(&workdir),
             git_dir: PathBuf::from(git_dir),
             workdir,
+            raw_paths: Arc::new(Mutex::new(HashMap::new())),
         })
+    }
+
+    /// Raw path bytes when the display string came from a non-UTF-8 name.
+    pub fn path_os(&self, path: &str) -> OsString {
+        if let Ok(map) = self.raw_paths.lock()
+            && let Some(raw) = map.get(path)
+        {
+            return OsString::from_vec(raw.clone());
+        }
+        OsString::from(path)
+    }
+
+    /// Filesystem path inside the worktree, preserving non-UTF-8 bytes.
+    pub fn path(&self, path: &str) -> PathBuf {
+        self.workdir.join(self.path_os(path))
+    }
+
+    /// Raw path bytes, for commands that must embed the path in a larger arg
+    /// (e.g. a git stage expression `:2:path`).
+    pub fn path_bytes(&self, path: &str) -> Vec<u8> {
+        self.path_os(path).into_vec()
+    }
+
+    /// Build `prefix ++ paths` as OsString argv, resolving each display path
+    /// back to its raw bytes. `None` for an empty path list.
+    pub fn args_with_paths(&self, prefix: &[&str], paths: &[String]) -> Option<Vec<OsString>> {
+        if paths.is_empty() {
+            return None;
+        }
+        let mut args: Vec<OsString> = prefix.iter().map(OsString::from).collect();
+        args.extend(paths.iter().map(|path| self.path_os(path)));
+        Some(args)
+    }
+
+    /// `prefix ++ path` as OsString argv.
+    pub fn args_with_path(&self, prefix: &[&str], path: &str) -> Vec<OsString> {
+        let mut args: Vec<OsString> = prefix.iter().map(OsString::from).collect();
+        args.push(self.path_os(path));
+        args
     }
 
     pub fn workdir(&self) -> &Path {
@@ -164,7 +237,20 @@ impl Repo {
             // Individual untracked files, not one collapsed `dir/` row.
             "--untracked-files=all",
         ])?;
-        Ok(status::parse(&output.stdout)?)
+        let snapshot = status::parse(&output.stdout)?;
+        if let Ok(mut map) = self.raw_paths.lock() {
+            for entry in &snapshot.entries {
+                if entry.raw_path != entry.path.as_bytes() {
+                    map.insert(entry.path.clone(), entry.raw_path.clone());
+                }
+                if let (Some(orig), Some(raw)) = (&entry.orig_path, &entry.raw_orig_path)
+                    && raw != orig.as_bytes()
+                {
+                    map.insert(orig.clone(), raw.clone());
+                }
+            }
+        }
+        Ok(snapshot)
     }
 
     /// Read the patch for one path.
@@ -195,12 +281,23 @@ impl Repo {
             args.push("--cached");
         }
         args.push("--");
-        args.push(path);
+        let mut argv: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+        argv.push(self.path_os(path));
 
-        let output = self.git.run_ok(&args)?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut files = unified::parse(&text)?;
-        Ok(files.drain(..).next().unwrap_or_default())
+        let output = self.git.run_ok(&argv)?;
+        let lossy = String::from_utf8_lossy(&output.stdout);
+        let (text, truncated) = limit_patch_text(&lossy);
+        let mut files = unified::parse(text)?;
+        let mut patch = files.drain(..).next().unwrap_or_default();
+        patch.truncated = truncated;
+        Ok(patch)
+    }
+
+    /// The same diff with enough context to contain the whole file, used only
+    /// to seed the syntax highlighter. A navigational patch keeps its small
+    /// hunks; this one is never shown.
+    pub fn diff_full(&self, path: &str, staged: bool) -> Result<FilePatch, RepoError> {
+        self.diff(path, staged, 1_000_000)
     }
 
     /// Diff a file the index has never seen against nothing. The index cannot
@@ -208,7 +305,7 @@ impl Repo {
     /// instead of a sentence explaining that there is nothing to show.
     /// `--no-index` exits 1 whenever the files differ, which is always here.
     pub fn diff_untracked(&self, path: &str) -> Result<FilePatch, RepoError> {
-        let output = self.git.run_allowing(
+        let args = self.args_with_path(
             &[
                 "-c",
                 "core.quotePath=false",
@@ -219,13 +316,16 @@ impl Repo {
                 "--no-index",
                 "--",
                 "/dev/null",
-                path,
             ],
-            &[1],
-        )?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        let mut files = unified::parse(&text)?;
-        Ok(files.drain(..).next().unwrap_or_default())
+            path,
+        );
+        let output = self.git.run_allowing(&args, &[1])?;
+        let lossy = String::from_utf8_lossy(&output.stdout);
+        let (text, truncated) = limit_patch_text(&lossy);
+        let mut files = unified::parse(text)?;
+        let mut patch = files.drain(..).next().unwrap_or_default();
+        patch.truncated = truncated;
+        Ok(patch)
     }
 
     /// Detect an in-progress merge/rebase/cherry-pick/revert/bisect/am.

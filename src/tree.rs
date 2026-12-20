@@ -81,13 +81,18 @@ fn walk(
     rows: &mut Vec<Node>,
 ) {
     node.sort();
-    for (name, child) in &mut node.dirs {
+    // BTreeMap iterates in byte order, so uppercase names would always come
+    // first. Match the case-insensitive order files use.
+    let mut names: Vec<String> = node.dirs.keys().cloned().collect();
+    names.sort_by(|left, right| compare(left, right));
+    for name in names {
         let path = if prefix.is_empty() {
             name.clone()
         } else {
             format!("{prefix}/{name}")
         };
         let open = !collapsed.contains(&path);
+        let child = node.dirs.get_mut(&name).expect("directory vanished");
         rows.push(Node::Dir {
             path: path.clone(),
             depth,

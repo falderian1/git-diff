@@ -28,6 +28,7 @@ const fn row(key: &'static str, what: &'static str) -> Binding {
 const GLOBAL: &[Binding] = &[
     row("1 – 5", "changes · history · branches · stash · merge"),
     row("?, F2", "this help"),
+    row(":", "command palette (type a name, Enter to run)"),
     row("F1", "settings (saved as you change them)"),
     row("F3", "job log"),
     row("q", "quit (waits for a running write)"),
@@ -35,7 +36,7 @@ const GLOBAL: &[Binding] = &[
     row("Esc", "back one level"),
     row(
         "mouse",
-        "wheel scrolls · click picks a row · click again opens",
+        "wheel scrolls · ctrl+wheel next change · click picks a row",
     ),
 ];
 
@@ -44,6 +45,7 @@ const CHANGES: &[Binding] = &[
     row("gg / ge", "first / last  (G works too)"),
     row("z", "zoom this pane; z again to go back"),
     row("Ctrl+F/B", "a page down / up"),
+    row("PgDn/PgUp", "10 rows down / up"),
     row("Ctrl+j/k", "next / previous section"),
     row("]s / [s", "the same, helix style"),
     row("Tab", "keys to the patch"),
@@ -64,6 +66,7 @@ const CHANGES: &[Binding] = &[
     row("m", "mark  (Shift+J/K extends)"),
     row("Enter", "open the diff, or the resolver on a conflict"),
     row("e", "open the file in $EDITOR"),
+    row("B", "blame the file"),
     row("c / a", "commit / amend"),
     row("t", "tree or flat list"),
     row("Ctrl+Z", "undo the last commit"),
@@ -82,19 +85,20 @@ const DIFF: &[Binding] = &[
     row("z", "zoom the patch; z again to go back"),
     row("n / p", "next / previous change block"),
     row("|", "split ⇄ inline"),
-    row("> / <", "scroll sideways  (l / → too)"),
+    row("> / <", "scroll sideways  (l / → / + / − too)"),
     row("H / L", "half a screen sideways"),
     row("0", "back to the first column"),
     row("/", "search  (enter finds, esc closes)"),
     row("e", "open in $EDITOR at this line"),
     row("Space", "stage or unstage the block"),
     row("v", "select lines (Space stages, d discards)"),
+    row("r", "reload the patch"),
     row("Esc", "back to the list"),
 ];
 
 const HISTORY: &[Binding] = &[
     row("j / k", "move (pages load as you scroll)"),
-    row("Shift+J/K", "half a page down / up"),
+    row("Shift+J/K", "half a page down / up  (Ctrl+D/U too)"),
     row("Ctrl+F/B", "a page down / up"),
     row("Enter", "commit inspector"),
     row("/ a p", "filter by message · author · path"),
@@ -110,8 +114,11 @@ const HISTORY: &[Binding] = &[
 ];
 
 const INSPECTOR: &[Binding] = &[
-    row("j / k", "changed file"),
+    row("j / k", "line in the patch"),
+    row("Tab", "changed files (j/k picks there)"),
+    row("n / p", "next / previous change block"),
     row("Shift+J/K", "half a page down / up"),
+    row("PgDn/PgUp", "a page down / up"),
     row("Ctrl+F/B", "a page down / up"),
     row("w", "commit patch ⇄ commit vs worktree"),
     row("| / /", "layout · search inside the patch"),
@@ -130,7 +137,8 @@ const BRANCHES: &[Binding] = &[
     row("Tab", "local → remotes → tags"),
     row("Enter", "check out"),
     row("n", "new branch / remote / tag"),
-    row("R / d", "rename / delete"),
+    row("R", "rename branch · rename remote (per section)"),
+    row("d", "delete (typed) · remote: remove it"),
     row("u", "undo the last delete"),
     row("U", "upstream · remote url (per section)"),
     row("m / b", "merge / rebase into the current branch"),
@@ -152,7 +160,7 @@ const STASH: &[Binding] = &[
 ];
 
 const MERGE: &[Binding] = &[
-    row("j / k", "conflict block (g / G ends)"),
+    row("j / k", "conflict block (gg / ge / G ends)"),
     row("o / t", "take ours / theirs"),
     row("b / x", "take both / neither"),
     row("r / u", "take base / undo the choice"),
@@ -188,44 +196,9 @@ fn sections(app: &App) -> Vec<(&'static str, &'static [Binding])> {
     out
 }
 
-/// One sentence about the worktree structure in use, so `?` can explain the
-/// extra panes without a second settings screen.
-fn structure_note(app: &App) -> &'static str {
-    match app.config.structure {
-        crate::cli::WorktreeStructure::Classic => {
-            "file layout: classic — one list beside the patch"
-        }
-        crate::cli::WorktreeStructure::SectionRail => {
-            "file layout: rail — j/k picks a bucket; Tab cycles rail, files, patch"
-        }
-        crate::cli::WorktreeStructure::HorizontalBand => {
-            "file layout: band — h/l scrolls the chips; j/k moves the file"
-        }
-        crate::cli::WorktreeStructure::StackedWorkbench => {
-            "file layout: stacked — unstaged above, staged below, one cursor"
-        }
-    }
-}
-
-/// One sentence about the chrome in use, so `?` names the footer being drawn.
-fn chrome_note(app: &App) -> &'static str {
-    match app.config.chrome {
-        crate::cli::Chrome::Ledger => "chrome: ledger — repo and every place in the footer",
-        crate::cli::Chrome::Breadcrumb => {
-            "chrome: breadcrumb — repo / branch / place, then switcher"
-        }
-        crate::cli::Chrome::SignalDeck => "chrome: signal deck — five pressed place keys",
-    }
-}
-
 /// Build the lines once, so scrolling and drawing agree on what a row is.
 fn lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
-    if app.place == Place::Changes {
-        out.push(Line::from(Span::styled(structure_note(app), theme.dim)));
-        out.push(Line::from(Span::styled(chrome_note(app), theme.dim)));
-        out.push(Line::default());
-    }
     for (index, (title, bindings)) in sections(app).into_iter().enumerate() {
         if index > 0 {
             out.push(Line::default());
@@ -261,14 +234,10 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
     frame.render_widget(block, box_area);
 
     let body = lines(app, theme);
-    let visible = inner.height as usize;
-    let max_offset = body.len().saturating_sub(visible);
+    let rows = visible_rows(area.height);
+    let max_offset = body.len().saturating_sub(rows);
     let offset = offset.min(max_offset);
-    let chunk: Vec<Line> = body
-        .into_iter()
-        .skip(offset)
-        .take(visible.saturating_sub(1))
-        .collect();
+    let chunk: Vec<Line> = body.into_iter().skip(offset).take(rows).collect();
     // One column of air inside the border, so the first glyph of a key is not
     // glued to the frame.
     let body_area = Rect {
@@ -314,6 +283,17 @@ pub fn box_area(area: Rect) -> Rect {
     }
 }
 
+fn visible_rows(screen: u16) -> usize {
+    let inner = box_area(Rect {
+        height: screen,
+        ..Rect::default()
+    })
+    .height
+    .saturating_sub(2);
+    // The last inner row is the scroll hint, so the key list gets one fewer.
+    inner.saturating_sub(1) as usize
+}
+
 /// How many rows the reference needs, without building a themed copy of it.
 pub fn body_height(app: &App) -> usize {
     let sections = sections(app);
@@ -321,21 +301,12 @@ pub fn body_height(app: &App) -> usize {
         .iter()
         .map(|(_, bindings)| bindings.len() + 1)
         .sum();
-    // One blank line between sections, one fewer than there are sections. The
-    // structure and chrome notes add themselves and a blank line on the changes
-    // screen.
-    rows + sections.len().saturating_sub(1) + if app.place == Place::Changes { 3 } else { 0 }
+    // One blank line between sections, one fewer than there are sections.
+    rows + sections.len().saturating_sub(1)
 }
 
 /// Clamp a scroll offset to what is actually scrollable, so `G` at the bottom
 /// of a short list is a no-op instead of a blank panel.
 pub fn max_offset(app: &App, screen: u16) -> usize {
-    let visible = box_area(Rect {
-        height: screen,
-        ..Rect::default()
-    })
-    .height
-    .saturating_sub(2)
-    .saturating_sub(1) as usize;
-    body_height(app).saturating_sub(visible)
+    body_height(app).saturating_sub(visible_rows(screen))
 }

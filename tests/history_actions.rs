@@ -15,6 +15,7 @@ use git_diff::diff::unified::{Change, LineKind};
 use git_diff::git::Repo;
 use git_diff::git::actions::ResetMode;
 use git_diff::git::repo::Operation;
+use git_diff::syntax::SyntaxSource;
 
 struct Fixture {
     // Held so the temporary directory outlives the repository inside it.
@@ -165,6 +166,39 @@ fn diff_commit_shows_the_change_and_honours_a_path() {
     assert!(
         !added_lines(&b).iter().any(|line| line == "two"),
         "the path argument must exclude a.txt: {b:?}"
+    );
+}
+
+#[test]
+fn full_context_commit_diff_covers_every_line_for_the_highlighter() {
+    // A history patch has three lines of context; syntax needs the whole file.
+    // This also proves git accepts the large -U value those fetches use.
+    let fixture = Fixture::new();
+    let mut content = String::from("/* open\n");
+    for number in 0..40 {
+        content.push_str(&format!("inside {number}\n"));
+    }
+    content.push_str("*/\nfn main() {}\n");
+    fixture.write("src/main.rs", &content);
+    fixture.git(&["add", "src/main.rs"]);
+    fixture.git(&["commit", "-m", "first"]);
+    fixture.write("src/main.rs", &content.replace("fn main", "fn other"));
+    fixture.git(&["add", "src/main.rs"]);
+    fixture.git(&["commit", "-m", "second"]);
+    let oid = fixture.full("HEAD");
+
+    let repo = fixture.repo();
+    let patch = repo
+        .diff_commit_full(&oid, "src/main.rs")
+        .expect("the full-context fetch should work");
+    let source = SyntaxSource::from_patch(&patch);
+    assert!(source.is_complete(), "every line of both sides is present");
+    assert!(
+        patch.hunks[0]
+            .lines
+            .iter()
+            .any(|line| &*line.text == "/* open"),
+        "the context above the change must be in the syntax source: {patch:?}"
     );
 }
 

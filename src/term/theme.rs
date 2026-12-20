@@ -62,22 +62,85 @@ fn best_available() -> ColorDepth {
     ColorDepth::Ansi16
 }
 
-/// The two colour schemes. VS Code's Dark+ is the default because the diff
-/// tints were sampled from it; `Light` is for a light terminal, where the dark
-/// washes would be unreadable.
+/// A colour-theme family. Every family has a dark and a light variant, except
+/// `Terminal`, which follows the terminal's own 16-colour scheme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
-pub enum Palette {
+pub enum ThemeFamily {
+    Vscode,
+    #[serde(alias = "kanso")]
+    Kanagawa,
+    #[serde(alias = "kaoling")]
+    Kaolin,
+    #[default]
+    Gruvbox,
+    #[serde(alias = "everforres")]
+    Everforest,
+    Flexoki,
+    Terminal,
+}
+
+impl ThemeFamily {
+    pub const ALL: [Self; 7] = [
+        Self::Vscode,
+        Self::Kanagawa,
+        Self::Kaolin,
+        Self::Gruvbox,
+        Self::Everforest,
+        Self::Flexoki,
+        Self::Terminal,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Vscode => "vscode",
+            Self::Kanagawa => "kanagawa",
+            Self::Kaolin => "kaolin",
+            Self::Gruvbox => "gruvbox",
+            Self::Everforest => "everforest",
+            Self::Flexoki => "flexoki",
+            Self::Terminal => "terminal",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|family| *family == self)
+            .unwrap_or(0);
+        Self::ALL[(index + 1) % Self::ALL.len()]
+    }
+
+    pub fn previous(self) -> Self {
+        let index = Self::ALL
+            .iter()
+            .position(|family| *family == self)
+            .unwrap_or(0);
+        Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+}
+
+/// Dark or light variant of the chosen theme family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeMode {
     #[default]
     Dark,
     Light,
 }
 
-impl Palette {
+impl ThemeMode {
     pub fn name(self) -> &'static str {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Dark => Self::Light,
+            Self::Light => Self::Dark,
         }
     }
 }
@@ -95,6 +158,9 @@ pub struct Theme {
     pub untracked: Style,
     pub conflict: Style,
     pub dim: Style,
+    /// A step below `dim`: numbers, badges' neighbours and other text meant
+    /// to be found on the second look, not the first.
+    pub faint: Style,
     pub selected: Style,
     pub group: Style,
     pub path: Style,
@@ -123,7 +189,437 @@ pub struct Theme {
     /// An opaque panel background, so a popup hides what is behind it instead
     /// of letting the list below show through the gaps.
     pub panel: Style,
+    /// A quiet background for the whole active pane in the `wash` focus style.
+    pub focus_wash: Style,
+    /// VS Code SCM surfaces: the sidebar and the editor are different greys
+    /// there, and the tone step between them is the only separator the design
+    /// needs. `chip_bg` is the count chip in a section header, `input_bg` the
+    /// commit message box, `button_bg` the Commit button, `badge_bg` the
+    /// activity-rail dirty count.
+    pub sidebar_bg: Style,
+    pub editor_bg: Style,
+    pub chip_bg: Style,
+    pub input_bg: Style,
+    pub button_bg: Style,
+    pub badge_bg: Style,
 }
+
+#[derive(Clone, Copy)]
+struct Scheme {
+    added: u32,
+    modified: u32,
+    deleted: u32,
+    renamed: u32,
+    untracked: u32,
+    conflict: u32,
+    branch: u32,
+    dim: u32,
+    faint: u32,
+    path: u32,
+    selected: u32,
+    add_bg: u32,
+    del_bg: u32,
+    add_word: u32,
+    del_word: u32,
+    gutter: u32,
+    accent: u32,
+    cursor: u32,
+    panel: u32,
+    focus_wash: u32,
+    cursor_row: u32,
+    sidebar: u32,
+    editor: u32,
+    chip: u32,
+    input: u32,
+    button_fg: u32,
+    button_bg: u32,
+    badge_fg: u32,
+    badge_bg: u32,
+}
+
+const VSCODE_DARK: Scheme = Scheme {
+    added: 0x73c991,
+    modified: 0xe2c08d,
+    deleted: 0xf14c4c,
+    renamed: 0x4fc1ff,
+    untracked: 0x73c991,
+    conflict: 0xc586c0,
+    branch: 0x4ec9b0,
+    dim: 0x858585,
+    faint: 0xa0a0a0,
+    path: 0xd4d4d4,
+    selected: 0x264f78,
+    add_bg: 0x2b3a2f,
+    del_bg: 0x3a2424,
+    add_word: 0x3d6b4a,
+    del_word: 0x6b2f2f,
+    gutter: 0x6e7681,
+    accent: 0x3794ff,
+    cursor: 0xffffff,
+    panel: 0x252526,
+    focus_wash: 0x2a2d2e,
+    cursor_row: 0x2a2d2e,
+    sidebar: 0x252526,
+    editor: 0x1e1e1e,
+    chip: 0x333333,
+    input: 0x2d2d2d,
+    button_fg: 0xffffff,
+    button_bg: 0x007acc,
+    badge_fg: 0xffffff,
+    badge_bg: 0xf14c4c,
+};
+
+const VSCODE_LIGHT: Scheme = Scheme {
+    added: 0x1a7f37,
+    modified: 0x9a6700,
+    deleted: 0xcf222e,
+    renamed: 0x0550ae,
+    untracked: 0x1a7f37,
+    conflict: 0x8250df,
+    branch: 0x0550ae,
+    dim: 0x6e7781,
+    faint: 0xa8a8a8,
+    path: 0x3c3836,
+    selected: 0xddf4ff,
+    add_bg: 0xdafbe1,
+    del_bg: 0xffebe9,
+    add_word: 0xaceebb,
+    del_word: 0xffcecb,
+    gutter: 0x6e7781,
+    accent: 0x0969da,
+    cursor: 0x1f2328,
+    panel: 0xf6f8fa,
+    focus_wash: 0xe8f2f8,
+    cursor_row: 0xf0f3f6,
+    sidebar: 0xf3f3f3,
+    editor: 0xffffff,
+    chip: 0xe4e4e4,
+    input: 0xffffff,
+    button_fg: 0xffffff,
+    button_bg: 0x0e639c,
+    badge_fg: 0xffffff,
+    badge_bg: 0xc72e0f,
+};
+
+const KANAGAWA_DARK: Scheme = Scheme {
+    added: 0x76946a,
+    modified: 0xc0a36e,
+    deleted: 0xc34043,
+    renamed: 0x7e9cd8,
+    untracked: 0x6a9589,
+    conflict: 0x957fb8,
+    branch: 0x7fb4ca,
+    dim: 0x727169,
+    faint: 0x9a9a8f,
+    path: 0xdcd7ba,
+    selected: 0x2d4f67,
+    add_bg: 0x20342e,
+    del_bg: 0x3a2528,
+    add_word: 0x2d5445,
+    del_word: 0x5a2f33,
+    gutter: 0x54546d,
+    accent: 0xffa066,
+    cursor: 0xdcd7ba,
+    panel: 0x22222c,
+    focus_wash: 0x272736,
+    cursor_row: 0x2a2a37,
+    sidebar: 0x16161d,
+    editor: 0x1f1f28,
+    chip: 0x2a2a37,
+    input: 0x252535,
+    button_fg: 0x1f1f28,
+    button_bg: 0x7e9cd8,
+    badge_fg: 0x1f1f28,
+    badge_bg: 0xc34043,
+};
+
+const KANAGAWA_LIGHT: Scheme = Scheme {
+    added: 0x6f894e,
+    modified: 0x77713f,
+    deleted: 0xc84053,
+    renamed: 0x4d699b,
+    untracked: 0x597b75,
+    conflict: 0xb35b79,
+    branch: 0x597b75,
+    dim: 0x8a8988,
+    faint: 0xa09f9f,
+    path: 0x545464,
+    selected: 0xc8d0d8,
+    add_bg: 0xe2e8cf,
+    del_bg: 0xf3dcd6,
+    add_word: 0xc5d6a8,
+    del_word: 0xeaa9a6,
+    gutter: 0x8a8988,
+    accent: 0xcc6d00,
+    cursor: 0x545464,
+    panel: 0xf2ecbc,
+    focus_wash: 0xe8e1b4,
+    cursor_row: 0xe8e1b4,
+    sidebar: 0xeae4b8,
+    editor: 0xf2ecbc,
+    chip: 0xdcd5a5,
+    input: 0xf2ecbc,
+    button_fg: 0xf2ecbc,
+    button_bg: 0x4d699b,
+    badge_fg: 0xf2ecbc,
+    badge_bg: 0xc84053,
+};
+
+const KAOLIN_DARK: Scheme = Scheme {
+    added: 0x8fb573,
+    modified: 0xe0b36a,
+    deleted: 0xe06c75,
+    renamed: 0x7fb4ca,
+    untracked: 0x8fb573,
+    conflict: 0xc678dd,
+    branch: 0x61afef,
+    dim: 0x8a8178,
+    faint: 0xb0a79b,
+    path: 0xe8e0d5,
+    selected: 0x3a454d,
+    add_bg: 0x263425,
+    del_bg: 0x3a2427,
+    add_word: 0x3c5535,
+    del_word: 0x5c2f33,
+    gutter: 0x6b625a,
+    accent: 0xe6a45c,
+    cursor: 0xf2ece4,
+    panel: 0x24211f,
+    focus_wash: 0x2a2623,
+    cursor_row: 0x2b2723,
+    sidebar: 0x171514,
+    editor: 0x1e1c1b,
+    chip: 0x2e2a27,
+    input: 0x262321,
+    button_fg: 0x1e1c1b,
+    button_bg: 0xe6a45c,
+    badge_fg: 0x1e1c1b,
+    badge_bg: 0xe06c75,
+};
+
+const KAOLIN_LIGHT: Scheme = Scheme {
+    added: 0x4f7a3a,
+    modified: 0x9a6a1a,
+    deleted: 0xb83a3a,
+    renamed: 0x2f6f9f,
+    untracked: 0x4f7a3a,
+    conflict: 0x8a4f9e,
+    branch: 0x2f6f9f,
+    dim: 0x7c7264,
+    faint: 0xa1988b,
+    path: 0x3a342c,
+    selected: 0xd9e4ec,
+    add_bg: 0xe3efd8,
+    del_bg: 0xf6dedb,
+    add_word: 0xc4ddae,
+    del_word: 0xebb7b1,
+    gutter: 0x8a7f71,
+    accent: 0xb36b00,
+    cursor: 0x2b2620,
+    panel: 0xf6efe3,
+    focus_wash: 0xf0e8da,
+    cursor_row: 0xf2ebde,
+    sidebar: 0xf0e9dc,
+    editor: 0xfaf5ec,
+    chip: 0xe4d9c7,
+    input: 0xfaf5ec,
+    button_fg: 0xfaf5ec,
+    button_bg: 0xb36b00,
+    badge_fg: 0xfaf5ec,
+    badge_bg: 0xb83a3a,
+};
+
+const GRUVBOX_DARK: Scheme = Scheme {
+    added: 0xb8bb26,
+    modified: 0xfabd2f,
+    deleted: 0xfb4934,
+    renamed: 0x83a598,
+    untracked: 0x8ec07c,
+    conflict: 0xd3869b,
+    branch: 0x83a598,
+    dim: 0xa89984,
+    faint: 0x928374,
+    path: 0xebdbb2,
+    selected: 0x504945,
+    add_bg: 0x32361a,
+    del_bg: 0x3c1f1e,
+    add_word: 0x4f5521,
+    del_word: 0x5f2a24,
+    gutter: 0x7c6f64,
+    accent: 0xfe8019,
+    cursor: 0xfbf1c7,
+    panel: 0x282828,
+    focus_wash: 0x32302f,
+    cursor_row: 0x32302f,
+    sidebar: 0x1d2021,
+    editor: 0x282828,
+    chip: 0x3c3836,
+    input: 0x32302f,
+    button_fg: 0x1d2021,
+    button_bg: 0xfe8019,
+    badge_fg: 0x1d2021,
+    badge_bg: 0xfe8019,
+};
+
+const GRUVBOX_LIGHT: Scheme = Scheme {
+    added: 0x79740e,
+    modified: 0xb57614,
+    deleted: 0x9d0006,
+    renamed: 0x076678,
+    untracked: 0x427b58,
+    conflict: 0x8f3f71,
+    branch: 0x427b58,
+    dim: 0x7c6f64,
+    faint: 0x928374,
+    path: 0x3c3836,
+    selected: 0xd5c4a1,
+    add_bg: 0xe9e1b5,
+    del_bg: 0xf0d4c4,
+    add_word: 0xcfd3a5,
+    del_word: 0xdfb8aa,
+    gutter: 0xa89984,
+    accent: 0xaf3a03,
+    cursor: 0x3c3836,
+    panel: 0xf9f5d7,
+    focus_wash: 0xf2e5bc,
+    cursor_row: 0xf2e5bc,
+    sidebar: 0xf2e5bc,
+    editor: 0xfbf1c7,
+    chip: 0xebdbb2,
+    input: 0xf2e5bc,
+    button_fg: 0xfbf1c7,
+    button_bg: 0xaf3a03,
+    badge_fg: 0xfbf1c7,
+    badge_bg: 0x9d0006,
+};
+
+const EVERFOREST_DARK: Scheme = Scheme {
+    added: 0xa7c080,
+    modified: 0xdbbc7f,
+    deleted: 0xe67e80,
+    renamed: 0x7fbbb3,
+    untracked: 0xa7c080,
+    conflict: 0xd699b6,
+    branch: 0x83c092,
+    dim: 0x859289,
+    faint: 0x9da9a0,
+    path: 0xd3c6aa,
+    selected: 0x475258,
+    add_bg: 0x2f4338,
+    del_bg: 0x493335,
+    add_word: 0x3f5a44,
+    del_word: 0x5c3b3d,
+    gutter: 0x7a8478,
+    accent: 0xe69875,
+    cursor: 0xf3ead7,
+    panel: 0x232a2e,
+    focus_wash: 0x343f44,
+    cursor_row: 0x343f44,
+    sidebar: 0x232a2e,
+    editor: 0x2d353b,
+    chip: 0x3d484d,
+    input: 0x343f44,
+    button_fg: 0x2d353b,
+    button_bg: 0xe69875,
+    badge_fg: 0x2d353b,
+    badge_bg: 0xe67e80,
+};
+
+const EVERFOREST_LIGHT: Scheme = Scheme {
+    added: 0x8da101,
+    modified: 0xdfa000,
+    deleted: 0xf85552,
+    renamed: 0x3a94c5,
+    untracked: 0x8da101,
+    conflict: 0xdf69ba,
+    branch: 0x35a77c,
+    dim: 0x939f91,
+    faint: 0xa6b0a0,
+    path: 0x5c6a72,
+    selected: 0xd9e2c4,
+    add_bg: 0xe9f0cf,
+    del_bg: 0xf8dedc,
+    add_word: 0xd4e3b0,
+    del_word: 0xf2bcb9,
+    gutter: 0xa6b0a0,
+    accent: 0xf57d26,
+    cursor: 0x3d484d,
+    panel: 0xf8f5e4,
+    focus_wash: 0xf4f0d9,
+    cursor_row: 0xf2eedb,
+    sidebar: 0xf4f0d9,
+    editor: 0xfffbef,
+    chip: 0xefebd4,
+    input: 0xf4f0d9,
+    button_fg: 0xfffbef,
+    button_bg: 0xf57d26,
+    badge_fg: 0xfffbef,
+    badge_bg: 0xf85552,
+};
+
+const FLEXOKI_DARK: Scheme = Scheme {
+    added: 0x879a39,
+    modified: 0xd0a215,
+    deleted: 0xd14d41,
+    renamed: 0x4385be,
+    untracked: 0x879a39,
+    conflict: 0x8b7ec8,
+    branch: 0x3aa99f,
+    dim: 0x9f9d96,
+    faint: 0xb7b5ac,
+    path: 0xcecdc3,
+    selected: 0x403e3c,
+    add_bg: 0x1d2a1c,
+    del_bg: 0x2d1b19,
+    add_word: 0x2c3f22,
+    del_word: 0x482422,
+    gutter: 0x6f6d66,
+    accent: 0xda702c,
+    cursor: 0xcecdc3,
+    panel: 0x1c1b1a,
+    focus_wash: 0x201f1e,
+    cursor_row: 0x1c1b1a,
+    sidebar: 0x1c1b1a,
+    editor: 0x100f0f,
+    chip: 0x282726,
+    input: 0x1c1b1a,
+    button_fg: 0x100f0f,
+    button_bg: 0xda702c,
+    badge_fg: 0x100f0f,
+    badge_bg: 0xd14d41,
+};
+
+const FLEXOKI_LIGHT: Scheme = Scheme {
+    added: 0x66800b,
+    modified: 0xad8301,
+    deleted: 0xaf3029,
+    renamed: 0x205ea6,
+    untracked: 0x66800b,
+    conflict: 0x5e409d,
+    branch: 0x24837b,
+    dim: 0x6f6d66,
+    faint: 0x9f9d96,
+    path: 0x100f0f,
+    selected: 0xdad8ce,
+    add_bg: 0xe8f0d7,
+    del_bg: 0xf6dedc,
+    add_word: 0xd3e2b5,
+    del_word: 0xedbcb8,
+    gutter: 0x9f9d96,
+    accent: 0xbc5215,
+    cursor: 0x100f0f,
+    panel: 0xf2f0e5,
+    focus_wash: 0xf2f0e5,
+    cursor_row: 0xf2f0e5,
+    sidebar: 0xf2f0e5,
+    editor: 0xfffcf0,
+    chip: 0xe6e4d9,
+    input: 0xf2f0e5,
+    button_fg: 0xfffcf0,
+    button_bg: 0xbc5215,
+    badge_fg: 0xfffcf0,
+    badge_bg: 0xaf3029,
+};
 
 impl Theme {
     /// Map a syntax colour onto what this terminal can actually show.
@@ -143,147 +639,191 @@ impl Theme {
     }
 
     pub fn new(depth: ColorDepth) -> Self {
-        Self::with_palette(depth, Palette::Dark)
+        Self::with_theme(depth, ThemeFamily::Gruvbox, ThemeMode::Dark)
     }
 
     /// The same theme in either scheme. `Light` is the dark one re-pointed at
     /// the VS Code Light+ hues and light diff washes, so every style keeps its
     /// meaning and only the colours move.
-    pub fn with_palette(depth: ColorDepth, palette: Palette) -> Self {
+    /// Build the theme for a family and dark/light mode. `Terminal` ignores
+    /// the mode and uses the terminal's own 16-colour scheme.
+    pub fn with_theme(depth: ColorDepth, family: ThemeFamily, mode: ThemeMode) -> Self {
         let mut theme = Self::build(depth);
-        if palette == Palette::Light {
-            theme.lighten();
+        if depth == ColorDepth::Mono {
+            return theme;
+        }
+        match family {
+            ThemeFamily::Terminal => theme.terminalize(),
+            ThemeFamily::Vscode => theme.apply_scheme(if mode == ThemeMode::Light {
+                &VSCODE_LIGHT
+            } else {
+                &VSCODE_DARK
+            }),
+            ThemeFamily::Kanagawa => theme.apply_scheme(if mode == ThemeMode::Light {
+                &KANAGAWA_LIGHT
+            } else {
+                &KANAGAWA_DARK
+            }),
+            ThemeFamily::Kaolin => theme.apply_scheme(if mode == ThemeMode::Light {
+                &KAOLIN_LIGHT
+            } else {
+                &KAOLIN_DARK
+            }),
+            ThemeFamily::Gruvbox => theme.apply_scheme(if mode == ThemeMode::Light {
+                &GRUVBOX_LIGHT
+            } else {
+                &GRUVBOX_DARK
+            }),
+            ThemeFamily::Everforest => theme.apply_scheme(if mode == ThemeMode::Light {
+                &EVERFOREST_LIGHT
+            } else {
+                &EVERFOREST_DARK
+            }),
+            ThemeFamily::Flexoki => theme.apply_scheme(if mode == ThemeMode::Light {
+                &FLEXOKI_LIGHT
+            } else {
+                &FLEXOKI_DARK
+            }),
         }
         theme
     }
 
-    fn lighten(&mut self) {
-        let light = |tr: Color, ansi256: Color, ansi16: Color| match self.depth {
-            ColorDepth::Mono => Color::Reset,
-            ColorDepth::Ansi16 => ansi16,
-            ColorDepth::Ansi256 => ansi256,
-            ColorDepth::TrueColor => tr,
-        };
-        self.added = Style::default().fg(light(
-            Color::Rgb(0x1a, 0x7f, 0x37),
-            Color::Indexed(28),
-            Color::Green,
-        ));
-        self.modified = Style::default().fg(light(
-            Color::Rgb(0x9a, 0x67, 0x00),
-            Color::Indexed(94),
-            Color::Yellow,
-        ));
-        self.deleted = Style::default().fg(light(
-            Color::Rgb(0xcf, 0x22, 0x2e),
-            Color::Indexed(160),
-            Color::Red,
-        ));
-        self.renamed = Style::default().fg(light(
-            Color::Rgb(0x05, 0x50, 0xae),
-            Color::Indexed(25),
-            Color::Blue,
-        ));
-        self.untracked = Style::default().fg(light(
-            Color::Rgb(0x57, 0x60, 0x6a),
-            Color::Indexed(242),
-            Color::DarkGray,
-        ));
-        self.conflict = Style::default().fg(light(
-            Color::Rgb(0x82, 0x50, 0xdf),
-            Color::Indexed(98),
-            Color::Magenta,
-        ));
+    /// Re-point every style at the terminal's own 16-colour slots (SGR 30–37,
+    /// 90–97 and their backgrounds) and leave the surfaces transparent, so the
+    /// terminal's configured foreground, background and ANSI palette show
+    /// through instead of a fixed theme.
+    fn terminalize(&mut self) {
+        if self.depth == ColorDepth::Mono {
+            return;
+        }
+        // Syntax colouring snaps to the nearest ANSI-16 slot as well.
+        self.depth = ColorDepth::Ansi16;
+        let fg = |color: Color| Style::default().fg(color);
+        self.added = fg(Color::Green);
+        self.modified = fg(Color::Yellow);
+        self.deleted = fg(Color::Red);
+        self.renamed = fg(Color::Blue);
+        self.untracked = fg(Color::Green);
+        self.conflict = fg(Color::Magenta);
         self.branch = Style::default()
-            .fg(light(
-                Color::Rgb(0x05, 0x50, 0xae),
-                Color::Indexed(25),
-                Color::Cyan,
-            ))
+            .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD);
         self.ahead = self.added;
         self.behind = self.deleted;
         self.bar_add = self.added;
         self.bar_del = self.deleted;
-        if self.depth != ColorDepth::Mono {
-            self.dim = Style::default().fg(light(
-                Color::Rgb(0x6e, 0x77, 0x81),
-                Color::Indexed(245),
-                Color::DarkGray,
-            ));
+        self.dim = fg(Color::DarkGray);
+        self.faint = fg(Color::DarkGray);
+        self.gutter = fg(Color::DarkGray);
+        self.path = fg(Color::Reset);
+        self.selected = Style::default()
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD);
+        self.group = Style::default().add_modifier(Modifier::BOLD);
+        self.add_bg = Style::default();
+        self.del_bg = Style::default();
+        let emphasis = Style::default()
+            .add_modifier(Modifier::UNDERLINED)
+            .add_modifier(Modifier::BOLD);
+        self.add_word = emphasis;
+        self.del_word = emphasis;
+        self.cursor_bar = Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD);
+        self.title = self.cursor_bar;
+        self.cursor = Style::default().add_modifier(Modifier::BOLD);
+        self.cursor_gutter = Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD);
+        self.cursor_row = Style::default();
+        self.panel = Style::default();
+        self.focus_wash = Style::default();
+        self.sidebar_bg = Style::default();
+        self.editor_bg = Style::default();
+        self.chip_bg = Style::default().bg(Color::DarkGray);
+        self.input_bg = Style::default();
+        self.button_bg = Style::default()
+            .fg(Color::White)
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD);
+        self.badge_bg = Style::default()
+            .fg(Color::Black)
+            .bg(Color::Yellow)
+            .add_modifier(Modifier::BOLD);
+    }
+
+    /// Apply one family's RGB scheme, quantising each colour to the terminal's
+    /// actual depth (truecolor, 256-colour cube, ANSI-16 or mono fallback).
+    fn apply_scheme(&mut self, scheme: &Scheme) {
+        if self.depth == ColorDepth::Mono {
+            return;
         }
-        self.selected = match self.depth {
-            ColorDepth::Mono => Style::default().add_modifier(Modifier::REVERSED),
-            ColorDepth::Ansi16 => Style::default()
-                .bg(Color::Gray)
-                .add_modifier(Modifier::BOLD),
-            ColorDepth::Ansi256 => Style::default()
-                .bg(Color::Indexed(195))
-                .add_modifier(Modifier::BOLD),
-            ColorDepth::TrueColor => Style::default()
-                .bg(Color::Rgb(0xdd, 0xf4, 0xff))
-                .add_modifier(Modifier::BOLD),
-        };
-        let tint = |tr: Color, ansi256: Color| match self.depth {
+        let depth = self.depth;
+        let color = |hex: u32| scheme_color(depth, hex);
+        let fg = |hex: u32| Style::default().fg(color(hex));
+        let surf = |hex: u32| Style::default().bg(color(hex));
+        let tint = |hex: u32| match depth {
             ColorDepth::Mono | ColorDepth::Ansi16 => Style::default(),
-            ColorDepth::Ansi256 => Style::default().bg(ansi256),
-            ColorDepth::TrueColor => Style::default().bg(tr),
+            _ => Style::default().bg(color(hex)),
         };
-        let emphasis = |tr: Color, ansi256: Color| match self.depth {
+        let emphasis = |hex: u32| match depth {
             ColorDepth::Mono | ColorDepth::Ansi16 => Style::default()
                 .add_modifier(Modifier::UNDERLINED)
                 .add_modifier(Modifier::BOLD),
-            ColorDepth::Ansi256 => Style::default().bg(ansi256),
-            ColorDepth::TrueColor => Style::default().bg(tr),
+            _ => Style::default().bg(color(hex)),
         };
-        self.add_bg = tint(Color::Rgb(0xda, 0xfb, 0xe1), Color::Indexed(194));
-        self.del_bg = tint(Color::Rgb(0xff, 0xeb, 0xe9), Color::Indexed(224));
-        self.add_word = emphasis(Color::Rgb(0xac, 0xee, 0xbb), Color::Indexed(157));
-        self.del_word = emphasis(Color::Rgb(0xff, 0xce, 0xcb), Color::Indexed(210));
-        self.gutter = Style::default().fg(light(
-            Color::Rgb(0x6e, 0x77, 0x81),
-            Color::Indexed(245),
-            Color::Gray,
-        ));
+        self.added = fg(scheme.added);
+        self.modified = fg(scheme.modified);
+        self.deleted = fg(scheme.deleted);
+        self.renamed = fg(scheme.renamed);
+        self.untracked = fg(scheme.untracked);
+        self.conflict = fg(scheme.conflict);
+        self.branch = Style::default()
+            .fg(color(scheme.branch))
+            .add_modifier(Modifier::BOLD);
+        self.ahead = self.added;
+        self.behind = self.deleted;
+        self.bar_add = self.added;
+        self.bar_del = self.deleted;
+        self.dim = fg(scheme.dim);
+        self.faint = fg(scheme.faint);
+        self.path = fg(scheme.path);
+        self.selected = Style::default()
+            .bg(color(scheme.selected))
+            .add_modifier(Modifier::BOLD);
+        self.group = Style::default().add_modifier(Modifier::BOLD);
+        self.add_bg = tint(scheme.add_bg);
+        self.del_bg = tint(scheme.del_bg);
+        self.add_word = emphasis(scheme.add_word);
+        self.del_word = emphasis(scheme.del_word);
+        self.gutter = fg(scheme.gutter);
+        self.cursor = fg(scheme.cursor).add_modifier(Modifier::BOLD);
         self.cursor_bar = Style::default()
-            .fg(light(
-                Color::Rgb(0x09, 0x69, 0xda),
-                Color::Indexed(33),
-                Color::Blue,
-            ))
+            .fg(color(scheme.accent))
             .add_modifier(Modifier::BOLD);
         self.title = self.cursor_bar;
-        self.cursor = Style::default()
-            .fg(light(
-                Color::Rgb(0x1f, 0x23, 0x28),
-                Color::Indexed(234),
-                Color::Black,
-            ))
-            .add_modifier(Modifier::BOLD);
-        self.cursor_gutter = match self.depth {
-            ColorDepth::TrueColor => Style::default()
-                .fg(Color::Rgb(0xff, 0xff, 0xff))
-                .bg(Color::Rgb(0x09, 0x69, 0xda))
-                .add_modifier(Modifier::BOLD),
-            ColorDepth::Ansi256 => Style::default()
-                .fg(Color::Indexed(255))
-                .bg(Color::Indexed(33))
-                .add_modifier(Modifier::BOLD),
+        self.cursor_gutter = match depth {
             ColorDepth::Ansi16 | ColorDepth::Mono => {
                 Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
             }
+            _ => Style::default()
+                .fg(color(scheme.button_fg))
+                .bg(color(scheme.accent))
+                .add_modifier(Modifier::BOLD),
         };
-        self.panel = match self.depth {
-            ColorDepth::Mono => Style::default(),
-            ColorDepth::Ansi16 => Style::default().bg(Color::White),
-            ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(254)),
-            ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0xf6, 0xf8, 0xfa)),
-        };
-        self.cursor_row = match self.depth {
-            ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0xf0, 0xf3, 0xf6)),
-            ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(253)),
-            ColorDepth::Ansi16 | ColorDepth::Mono => Style::default(),
-        };
+        self.cursor_row = tint(scheme.cursor_row);
+        self.panel = surf(scheme.panel);
+        self.focus_wash = tint(scheme.focus_wash);
+        self.sidebar_bg = surf(scheme.sidebar);
+        self.editor_bg = surf(scheme.editor);
+        self.chip_bg = surf(scheme.chip);
+        self.input_bg = surf(scheme.input);
+        self.button_bg = Style::default()
+            .fg(color(scheme.button_fg))
+            .bg(color(scheme.button_bg))
+            .add_modifier(Modifier::BOLD);
+        self.badge_bg = Style::default()
+            .fg(color(scheme.badge_fg))
+            .bg(color(scheme.badge_bg))
+            .add_modifier(Modifier::BOLD);
     }
 
     fn build(depth: ColorDepth) -> Self {
@@ -294,40 +834,41 @@ impl Theme {
             ColorDepth::TrueColor => tr,
         };
 
-        // VS Code "Git Decoration" hues, softened for a dark terminal.
+        // Gruvbox Dark, a terminal theme end to end: olive additions, amber
+        // modifications, red deletions, aqua untracked and blue refs.
         let added = pick(
-            Color::Rgb(0x73, 0xc9, 0x91),
-            Color::Indexed(114),
+            Color::Rgb(0xb8, 0xbb, 0x26),
+            Color::Indexed(142),
             Color::Green,
         );
         let modified = pick(
-            Color::Rgb(0xe2, 0xc0, 0x8d),
-            Color::Indexed(180),
+            Color::Rgb(0xfa, 0xbd, 0x2f),
+            Color::Indexed(214),
             Color::Yellow,
         );
         let deleted = pick(
-            Color::Rgb(0xf2, 0x7d, 0x7d),
+            Color::Rgb(0xfb, 0x49, 0x34),
             Color::Indexed(203),
             Color::Red,
         );
         let renamed = pick(
-            Color::Rgb(0x8f, 0xb8, 0xe8),
-            Color::Indexed(111),
+            Color::Rgb(0x83, 0xa5, 0x98),
+            Color::Indexed(109),
             Color::Blue,
         );
         let untracked = pick(
-            Color::Rgb(0x9d, 0xa7, 0xb2),
-            Color::Indexed(245),
-            Color::Gray,
+            Color::Rgb(0x8e, 0xc0, 0x7c),
+            Color::Indexed(108),
+            Color::Green,
         );
         let conflict = pick(
-            Color::Rgb(0xd7, 0x9b, 0xff),
-            Color::Indexed(183),
+            Color::Rgb(0xd3, 0x86, 0x9b),
+            Color::Indexed(175),
             Color::Magenta,
         );
         let branch = pick(
-            Color::Rgb(0x7f, 0xc8, 0xff),
-            Color::Indexed(117),
+            Color::Rgb(0x83, 0xa5, 0x98),
+            Color::Indexed(109),
             Color::Cyan,
         );
 
@@ -335,8 +876,8 @@ impl Theme {
             Style::default().add_modifier(Modifier::DIM)
         } else {
             Style::default().fg(pick(
-                Color::Rgb(0x6b, 0x72, 0x80),
-                Color::Indexed(244),
+                Color::Rgb(0xa8, 0x99, 0x84),
+                Color::Indexed(246),
                 Color::DarkGray,
             ))
         };
@@ -346,8 +887,8 @@ impl Theme {
         } else {
             Style::default()
                 .bg(pick(
-                    Color::Rgb(0x2d, 0x33, 0x3f),
-                    Color::Indexed(237),
+                    Color::Rgb(0x50, 0x49, 0x45),
+                    Color::Indexed(239),
                     Color::DarkGray,
                 ))
                 .add_modifier(Modifier::BOLD)
@@ -383,7 +924,7 @@ impl Theme {
                 ColorDepth::Mono => Style::default(),
                 ColorDepth::Ansi16 => Style::default().bg(Color::Black),
                 ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(236)),
-                ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0x25, 0x25, 0x26)),
+                ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0x28, 0x28, 0x28)),
             }
         }
 
@@ -399,64 +940,84 @@ impl Theme {
             untracked: Style::default().fg(untracked),
             conflict: Style::default().fg(conflict),
             dim,
+            faint: if depth == ColorDepth::Mono {
+                Style::default().add_modifier(Modifier::DIM)
+            } else {
+                Style::default().fg(pick(
+                    Color::Rgb(0x92, 0x83, 0x74),
+                    Color::Indexed(245),
+                    Color::DarkGray,
+                ))
+            },
             selected,
             group: bold,
-            path: plain,
-            // The four VS Code blends, sampled from the reference screenshot
-            // and equal to `inserted/removedLineBackground` (#9BB95533 /
-            // #FF000033) and `inserted/removedTextBackground` (#9BB9554D /
-            // #FF00004D) composited over the editor background #1E1E1E.
+            path: if depth == ColorDepth::Mono {
+                plain
+            } else {
+                Style::default().fg(pick(
+                    Color::Rgb(0xeb, 0xdb, 0xb2),
+                    Color::Indexed(223),
+                    Color::White,
+                ))
+            },
+            // Gruvbox Dark diff washes over the editor surface, so every row
+            // still reads as a terminal cell rather than a web overlay.
             add_bg: tint(
-                Color::Rgb(0x37, 0x3d, 0x29),
+                Color::Rgb(0x32, 0x36, 0x1a),
                 Color::Indexed(22),
                 Style::default(),
             ),
             del_bg: tint(
-                Color::Rgb(0x4b, 0x18, 0x18),
+                Color::Rgb(0x3c, 0x1f, 0x1e),
                 Color::Indexed(52),
                 Style::default(),
             ),
-            add_word: emphasis(Color::Rgb(0x55, 0x62, 0x36), Color::Indexed(28)),
-            del_word: emphasis(Color::Rgb(0x81, 0x11, 0x11), Color::Indexed(88)),
+            add_word: emphasis(Color::Rgb(0x4f, 0x55, 0x21), Color::Indexed(28)),
+            del_word: emphasis(Color::Rgb(0x5f, 0x2a, 0x24), Color::Indexed(88)),
             bar_add: Style::default().fg(added),
             bar_del: Style::default().fg(deleted),
             panel: panel(depth),
+            focus_wash: tint(
+                Color::Rgb(0x32, 0x30, 0x2f),
+                Color::Indexed(236),
+                Style::default(),
+            ),
             gutter: Style::default().fg(pick(
-                Color::Rgb(0x8b, 0x93, 0x9e),
-                Color::Indexed(246),
+                Color::Rgb(0x7c, 0x6f, 0x64),
+                Color::Indexed(243),
                 Color::Gray,
             )),
-            // The accent bar is the one thing that must survive every wash, so
-            // it gets the editor's blue rather than another shade of red.
+            // Orange is the one accent: the cursor bar, the current pane and
+            // the Commit button all speak with the same voice.
             cursor_bar: Style::default()
                 .fg(pick(
-                    Color::Rgb(0x37, 0x94, 0xff),
-                    Color::Indexed(75),
-                    Color::Gray,
+                    Color::Rgb(0xfe, 0x80, 0x19),
+                    Color::Indexed(208),
+                    Color::Yellow,
                 ))
                 .add_modifier(Modifier::BOLD),
             cursor: Style::default()
                 .fg(pick(
-                    Color::Rgb(0xf0, 0xf0, 0xf0),
-                    Color::Indexed(255),
+                    Color::Rgb(0xfb, 0xf1, 0xc7),
+                    Color::Indexed(230),
                     Color::White,
                 ))
                 .add_modifier(Modifier::BOLD),
             title: Style::default()
                 .fg(pick(
-                    Color::Rgb(0x37, 0x94, 0xff),
-                    Color::Indexed(75),
-                    Color::Gray,
+                    Color::Rgb(0xfe, 0x80, 0x19),
+                    Color::Indexed(208),
+                    Color::Yellow,
                 ))
                 .add_modifier(Modifier::BOLD),
             cursor_gutter: match depth {
                 ColorDepth::TrueColor => Style::default()
-                    .fg(Color::Rgb(0x10, 0x14, 0x18))
-                    .bg(Color::Rgb(0x37, 0x94, 0xff))
+                    .fg(Color::Rgb(0x1d, 0x20, 0x21))
+                    .bg(Color::Rgb(0xfe, 0x80, 0x19))
                     .add_modifier(Modifier::BOLD),
                 ColorDepth::Ansi256 => Style::default()
-                    .fg(Color::Indexed(232))
-                    .bg(Color::Indexed(75))
+                    .fg(Color::Indexed(235))
+                    .bg(Color::Indexed(208))
                     .add_modifier(Modifier::BOLD),
                 // Two colours are not enough for a filled chip that stays
                 // readable, so the sixteen-colour and mono terminals invert the
@@ -466,9 +1027,63 @@ impl Theme {
                 }
             },
             cursor_row: match depth {
-                ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0x2a, 0x2d, 0x2e)),
-                ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(237)),
+                ColorDepth::TrueColor => Style::default().bg(Color::Rgb(0x32, 0x30, 0x2f)),
+                ColorDepth::Ansi256 => Style::default().bg(Color::Indexed(236)),
                 ColorDepth::Ansi16 | ColorDepth::Mono => Style::default(),
+            },
+            sidebar_bg: Style::default().bg(pick(
+                Color::Rgb(0x1d, 0x20, 0x21),
+                Color::Indexed(234),
+                Color::Black,
+            )),
+            editor_bg: Style::default().bg(pick(
+                Color::Rgb(0x28, 0x28, 0x28),
+                Color::Indexed(235),
+                Color::Black,
+            )),
+            chip_bg: Style::default().bg(pick(
+                Color::Rgb(0x3c, 0x38, 0x36),
+                Color::Indexed(237),
+                Color::DarkGray,
+            )),
+            input_bg: Style::default().bg(pick(
+                Color::Rgb(0x32, 0x30, 0x2f),
+                Color::Indexed(236),
+                Color::Black,
+            )),
+            button_bg: match depth {
+                ColorDepth::TrueColor => Style::default()
+                    .fg(Color::Rgb(0x1d, 0x20, 0x21))
+                    .bg(Color::Rgb(0xfe, 0x80, 0x19))
+                    .add_modifier(Modifier::BOLD),
+                ColorDepth::Ansi256 => Style::default()
+                    .fg(Color::Indexed(235))
+                    .bg(Color::Indexed(208))
+                    .add_modifier(Modifier::BOLD),
+                ColorDepth::Ansi16 => Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+                ColorDepth::Mono => {
+                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                }
+            },
+            badge_bg: match depth {
+                ColorDepth::TrueColor => Style::default()
+                    .fg(Color::Rgb(0x1d, 0x20, 0x21))
+                    .bg(Color::Rgb(0xfe, 0x80, 0x19))
+                    .add_modifier(Modifier::BOLD),
+                ColorDepth::Ansi256 => Style::default()
+                    .fg(Color::Indexed(235))
+                    .bg(Color::Indexed(208))
+                    .add_modifier(Modifier::BOLD),
+                ColorDepth::Ansi16 => Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+                ColorDepth::Mono => {
+                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                }
             },
         }
     }
@@ -493,6 +1108,22 @@ fn cube(value: u8) -> u8 {
         0..=47 => 0,
         48..=114 => 1,
         _ => (value - 35) / 40,
+    }
+}
+
+fn scheme_color(depth: ColorDepth, hex: u32) -> Color {
+    let rgb = Rgb {
+        r: ((hex >> 16) & 0xff) as u8,
+        g: ((hex >> 8) & 0xff) as u8,
+        b: (hex & 0xff) as u8,
+    };
+    match depth {
+        ColorDepth::Mono => Color::Reset,
+        ColorDepth::TrueColor => Color::Rgb(rgb.r, rgb.g, rgb.b),
+        ColorDepth::Ansi256 => {
+            Color::Indexed(16 + 36 * cube(rgb.r) + 6 * cube(rgb.g) + cube(rgb.b))
+        }
+        ColorDepth::Ansi16 => nearest_ansi16(rgb),
     }
 }
 
@@ -556,6 +1187,71 @@ mod tests {
         } else {
             panic!("a 16-colour terminal should get one of the 16");
         }
+    }
+
+    #[test]
+    fn every_theme_family_has_distinct_dark_and_light_variants() {
+        for family in ThemeFamily::ALL {
+            if family == ThemeFamily::Terminal {
+                continue;
+            }
+            let dark = Theme::with_theme(ColorDepth::TrueColor, family, ThemeMode::Dark);
+            let light = Theme::with_theme(ColorDepth::TrueColor, family, ThemeMode::Light);
+            assert_ne!(
+                dark.editor_bg,
+                light.editor_bg,
+                "{} dark/light editor surfaces must differ",
+                family.name()
+            );
+            assert_ne!(
+                dark.path,
+                light.path,
+                "{} path ink must differ",
+                family.name()
+            );
+            assert_ne!(dark.editor_bg, Style::default());
+            assert_eq!(dark.depth, ColorDepth::TrueColor);
+        }
+        // A couple of identifiable palette anchors.
+        let vscode_dark =
+            Theme::with_theme(ColorDepth::TrueColor, ThemeFamily::Vscode, ThemeMode::Dark);
+        assert_eq!(vscode_dark.editor_bg.bg, Some(Color::Rgb(0x1e, 0x1e, 0x1e)));
+        let everforest = Theme::with_theme(
+            ColorDepth::TrueColor,
+            ThemeFamily::Everforest,
+            ThemeMode::Light,
+        );
+        assert_eq!(everforest.editor_bg.bg, Some(Color::Rgb(0xff, 0xfb, 0xef)));
+        let flexoki =
+            Theme::with_theme(ColorDepth::TrueColor, ThemeFamily::Flexoki, ThemeMode::Dark);
+        assert_eq!(flexoki.editor_bg.bg, Some(Color::Rgb(0x10, 0x0f, 0x0f)));
+        let gruvbox =
+            Theme::with_theme(ColorDepth::TrueColor, ThemeFamily::Gruvbox, ThemeMode::Dark);
+        assert_eq!(gruvbox.selected.bg, Some(Color::Rgb(0x50, 0x49, 0x45)));
+        assert_eq!(gruvbox.input_bg.bg, Some(Color::Rgb(0x32, 0x30, 0x2f)));
+    }
+
+    #[test]
+    fn terminal_palette_uses_ansi_slots_and_transparent_surfaces() {
+        let theme = Theme::with_theme(
+            ColorDepth::TrueColor,
+            ThemeFamily::Terminal,
+            ThemeMode::Dark,
+        );
+        assert_eq!(theme.added.fg, Some(Color::Green));
+        assert_eq!(theme.modified.fg, Some(Color::Yellow));
+        assert_eq!(theme.deleted.fg, Some(Color::Red));
+        assert_eq!(theme.conflict.fg, Some(Color::Magenta));
+        assert_eq!(theme.sidebar_bg, Style::default());
+        assert_eq!(theme.editor_bg, Style::default());
+        assert_eq!(theme.depth, ColorDepth::Ansi16);
+        // Syntax colours snap to the terminal's 16-colour slots too.
+        let syntax = theme.syntax(Rgb {
+            r: 0x73,
+            g: 0xc9,
+            b: 0x91,
+        });
+        assert!(matches!(syntax, Some(Color::Indexed(index)) if index < 16));
     }
 
     #[test]

@@ -142,8 +142,8 @@ fn render_plan(hunk: &Hunk, ranges: &[RangeInclusive<usize>], reverse: bool) -> 
     let end = ranges.iter().map(|range| *range.end()).max().unwrap_or(0);
 
     let mut plan = Vec::new();
-    for index in first..=end {
-        let kind = hunk.lines[index].kind;
+    for (index, line) in hunk.lines.iter().enumerate().take(end + 1).skip(first) {
+        let kind = line.kind;
         let marker = if selected(index) {
             match kind {
                 LineKind::Context => ' ',

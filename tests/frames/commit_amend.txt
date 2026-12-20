@@ -1,40 +1,40 @@
-┌Amend commit──────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│› initial                                                                                                             │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│                                                                                                                      │
-│ signoff: off  amend: yes  ctrl+enter commit  esc cancel  ctrl+s signoff                                              │
-└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+ repo — main                                          ⌕ main — repo                                           ● watched
+ changes 5  history  branches  stash  merge                                                                            ⚙
+━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ SOURCE CONTROL  AMEND               ⟳   Cargo.toml (Working Tree) ×
+ ⎇ main
+› initial           7/72 ctrl+enter/f5
+                                         Select a file and press enter to see its diff.
+
+ ✓ Amend                  3 files +2 │⌄
+ STAGED CHANGES  3                − ⋯
+   Cargo.toml                  +1 + × M
+  README.md                       +1 M
+  core.rs src  <- src/lib.rs         R
+
+ CHANGES  2                       + ⋯
+  Cargo.toml                   +1 -1 M
+
+
+  notes.txt                       +1 ?
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ j/k move  space stage  c commit
+Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help

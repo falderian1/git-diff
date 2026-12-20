@@ -80,6 +80,7 @@ pub fn key_from_token(token: &str) -> Option<KeyEvent> {
         "pagedown" => KeyCode::PageDown,
         // A bare `,` cannot be a token: `--keys` splits on commas.
         "comma" => KeyCode::Char(','),
+        "colon" => KeyCode::Char(':'),
         "slash" => KeyCode::Char('/'),
         "question" => KeyCode::Char('?'),
         // `--keys` splits on commas, so the bracket motions need names.

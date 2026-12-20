@@ -105,8 +105,8 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
     let visible = 40;
     let highlight_started = Instant::now();
     let mut painted = 0;
-    for index in 0..visible.min(model.rows.len()) {
-        if let git_diff::diff::view::Row::Line { left, right } = &model.rows[index] {
+    for row in model.rows.iter().take(visible.min(model.rows.len())) {
+        if let git_diff::diff::view::Row::Line { left, right } = row {
             for side in [left, right].into_iter().flatten() {
                 let source = match side.kind {
                     git_diff::diff::unified::LineKind::Del => syntax::Source::Old,
@@ -126,9 +126,6 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
         frame: true,
         keys: None,
         layout: Some(Layout::Flat),
-        structure: None,
-        chrome: None,
-        frame_style: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
@@ -156,8 +153,9 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
     let per_frame = scroll_started.elapsed() / frames;
     println!("per frame: {per_frame:?} over {frames} frames");
 
-    // Jumping to the end of the file has to replay the parser from the nearest
-    // checkpoint, which is the worst case the lazy highlighter can hit.
+    // Jumping to the end of a file longer than MAX_REPLAY restarts the parser
+    // at the target and leaves those lines uncoloured until its state is known
+    // again. It must never replay tens of thousands of lines inside a frame.
     let jump_started = Instant::now();
     app.handle_key(ratatui::crossterm::event::KeyEvent::new(
         ratatui::crossterm::event::KeyCode::Char('G'),

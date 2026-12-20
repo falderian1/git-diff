@@ -1,13 +1,11 @@
 
                       ┌ keys  ·  esc closes ─────────────────────────────────────────────────────┐
-                      │ file layout: classic — one list beside the patch                         │
-                      │ chrome: ledger — repo and every place in the footer                      │
-                      │                                                                          │
                       │ CHANGES                                                                  │
                       │   j / k     move (arrows too)                                            │
                       │   gg / ge   first / last  (G works too)                                  │
                       │   z         zoom this pane; z again to go back                           │
                       │   Ctrl+F/B  a page down / up                                             │
+                      │   PgDn/PgUp 10 rows down / up                                            │
                       │   Ctrl+j/k  next / previous section                                      │
                       │   ]s / [s   the same, helix style                                        │
                       │   Tab       keys to the patch                                            │
@@ -25,6 +23,7 @@
                       │   m         mark  (Shift+J/K extends)                                    │
                       │   Enter     open the diff, or the resolver on a conflict                 │
                       │   e         open the file in $EDITOR                                     │
+                      │   B         blame the file                                               │
                       │   c / a     commit / amend                                               │
                       │   t         tree or flat list                                            │
                       │   Ctrl+Z    undo the last commit                                         │
@@ -34,6 +33,7 @@
                       │ EVERYWHERE                                                               │
                       │   1 – 5     changes · history · branches · stash · merge                 │
                       │   ?, F2     this help                                                    │
+                      │   :         command palette (type a name, Enter to run)                  │
                       │   F1        settings (saved as you change them)                          │
-                      │   j/k scroll  ·  1/5  ·  ? or esc closes                                 │
+                      │   j/k scroll  ·  1/6  ·  ? or esc closes                                 │
                       └──────────────────────────────────────────────────────────────────────────┘

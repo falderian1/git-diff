@@ -7,13 +7,15 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
 **Status: feature complete.** Every surface PLAN.md describes is implemented:
 
 - **Changes** — staged/changes/conflicts/untracked sections, flat or tree,
-  stage/unstage/discard per file, per hunk or per selected line, multi-select,
-  a commit composer with amend and signoff, and a cancellable write queue with
-  a job log (`F3`).
+  per-file `+n -m` counts, stage/unstage/discard per file, per hunk or per
+  selected line, multi-select, a commit composer with amend and signoff, a
+  staged summary and a `n/72` subject counter, and a cancellable write queue
+  with a job log (`F3`).
 - **Diff** — a copy of the VS Code diff editor: whole file, no hunk headers,
   inline and split, the editor's four washes, an overview ruler, word-level
-  emphasis, and lazy syntax colouring in the editor's own Dark+ palette, which
-  never stops working on a big file.
+  emphasis, and lazy syntax colouring mapped onto the same terminal palette, which
+  never stops working on a big file. The header pins the cursor's line and the
+  nearest enclosing declaration while the patch scrolls.
   A new file opens as a single full-width column, as it does in the editor
   (there is nothing to diff against), and the pane follows the file-list cursor
   without stealing the keys.
@@ -55,8 +57,23 @@ cargo build --release
 ./target/release/git-diff ~/src/thing
 ./target/release/git-diff --no-syntax      # skip syntax colouring
 ./target/release/git-diff --no-config      # ignore the settings file
-cargo build --release --no-default-features  # ~1.3 MB binary (3.3 MB with syntect)
+./target/release/git-diff --frame --no-config .   # one headless 120x40 screen
+cargo build --release --no-default-features  # smaller binary without syntect
+cargo test                                   # unit + golden + cycle suites
 ```
+
+Without `--frame` the binary opens the interactive TUI (raw mode, alternate
+screen, mouse and colour detection). `--frame` renders one style-stripped
+120x40 screen and exits; `--keys` replays comma-separated keys first (side
+effects included — replay against a scratch clone). In a non-tty environment
+without `--frame` the binary prints a diagnostic and exits 1.
+
+The overrides are one-off: `--layout`, `--color`, `--config`/`--no-config`
+and `--no-syntax`. With
+`--no-config` (and with `--frame`) no settings or session files are read or
+written.
+
+When the commit composer is open, `Ctrl+Enter` submits; on terminals without the kitty keyboard protocol that cannot send it as a distinct key, `F5` (or `Alt+Enter`) submits instead.
 
 The diff pane follows the cursor: moving in the file list reads that file's
 patch into the pane without taking the keys from the list, so `j j j` walks three
@@ -65,7 +82,7 @@ the read waits 120 ms for the cursor to rest. Untracked files preview too, read
 from disk as an all-added patch because the index cannot diff them yet.
 
 Keys, worktree list: `q`/`Esc` quit · `j`/`k` or arrows move · `gg`/`ge`
-first/last (`G` too) · `Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page ·
+first/last (`G` too) · `Ctrl+F`/`Ctrl+B` a page, `PageDown`/`PageUp` 10 rows ·
 `Ctrl+j`/`Ctrl+k` (or `]s`/`[s`) the next/previous section · `Tab` moves the keys into the patch ·
 `z` zoom the pane you are in · `r` refresh · `t` toggle tree ·
 `/` filter the list by path · `Esc` clear the filter ·
@@ -78,16 +95,22 @@ opens the resolver) ·
 brought back, and `B` blames the file
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
 `Ctrl+Z` undo the last commit · `e` open the file in `$EDITOR` · `F3` job log ·
-`Ctrl+K` cancel queued writes · `F1` settings · `?` (or `F2`) the keys for
-wherever you are. The file layout (set in `F1`) can put a bucket rail or a chip
-band beside the patch: in the rail `j`/`k` picks a bucket and `Tab` cycles rail,
-files and patch; in the band `h`/`l` walks the chips while `j`/`k` still moves
-the file; `z` zooms the active pane.
+`Ctrl+K` cancel queued writes · `F1` settings · `:` command palette (type a
+command's name and press Enter) · `?` (or `F2`) the keys for
+wherever you are. `F1` settings cover the file list (flat or tree), diff layout
+(split or inline), colour, theme + dark/light mode, syntax colouring, filesystem
+watching and how the active pane is marked; `z` zooms the active pane.
 
 The mouse works the way it does in the editor: the wheel scrolls the list or the
 patch under the pointer, a click picks the row it landed on, and a click on the
-row that is already picked opens it. A sideways wheel — or `Shift` with the
-wheel — scrolls the patch left and right.
+row that is already picked opens it. Clicking a place in the header switches to
+it. A sideways wheel — or `Shift` with the wheel — scrolls the patch left and
+right. `Ctrl` with the wheel jumps between change blocks, the mouse spelling of
+`Ctrl+J`/`Ctrl+K`.
+
+The place, selected file, file filter and open patch are saved per repository on
+quit and restored on the next start. `--no-config` and `--frame` neither read nor
+write that state.
 
 Long lines do not have to be guessed at: in the patch `>`/`<` scroll sideways
 eight columns (`l`/`→` too), `Shift+H`/`Shift+L` go half a screen, `0` returns to
@@ -135,10 +158,10 @@ redraw while a value is cycled: switching `diff pane` shows the patch relaid out
 before you close anything. `space` (or `←`/`→`) changes the value under the
 cursor, and every change is
 applied and written immediately — file list
-(flat/tree), file layout (classic/rail/band/stacked), chrome
-(ledger/crumb/keys), frame gaps (tight/line/air/heavy), diff pane
-(split/inline), colour (auto/always/never), palette (dark/light), syntax colours
-and file watching. `palette` switches the diff
+(flat/tree), diff pane
+(split/inline), colour (auto/always/never), theme (vscode, kanagawa, kaolin, gruvbox, everforest, flexoki, terminal), mode (dark/light), syntax colours,
+file watching and active pane (border/dim/wash). The last one marks the pane
+that owns the keys: a full rule, a dimmed idle pane, or a background wash. `theme` and `mode` switch the colour scheme; the diff
 washes to the Light+ hues for a light terminal. Nothing needs a config file edited by hand; the file
 exists so the choice survives a restart:
 
@@ -148,54 +171,33 @@ $XDG_CONFIG_HOME/git-diff/config.toml   # or ~/.config/git-diff/config.toml
 
 ```toml
 layout = "flat"
-structure = "classic"
-chrome = "ledger"
-frame_style = "air"
 diff_layout = "split"
 color = "auto"
 syntax = true
 watch = true
-palette = "dark"
+theme = "gruvbox"
+mode = "dark"
+focus = "dim"
 ```
 
 `--config PATH` uses another file, `--no-config` ignores the file and writes
-nothing, and `--layout`/`--structure`/`--chrome`/`--frame-style`/`--color`/`--no-syntax` still work as
+nothing, and `--layout`/`--color`/`--no-syntax` still work as
 one-off overrides (a flag never rewrites the file). A broken or half-written
 file is not fatal: it becomes one warning line in the footer and the defaults
 load.
 
-The file layout setting changes how the file lists sit around the patch:
-
-| Value | Behaviour |
-|---|---|
-| `classic` | One file list beside the patch (the default, and what existing configs keep). |
-| `section-rail` | Buckets in a narrow rail; `j`/`k` picks one, `Tab` cycles rail → files → patch. |
-| `horizontal-band` | File chips in a band above a full-width patch; `h`/`l` scrolls the chips, `j`/`k` still moves the file. |
-| `stacked-workbench` | Unstaged above, staged below, one cursor; `z` expands the focused pane. |
-
-Flat/tree stays independent of all four.
-
-The chrome setting moves place navigation into a second footer line, leaving the
-header to identity and status:
-
-| Value | Behaviour |
-|---|---|
-| `ledger` | Repository and every place with its digit and count on one ruled line (the default). |
-| `crumb` | `repo / branch / place`, followed by the full five-place switcher. |
-| `keys` | Five pressed keycaps, each with its digit and count. |
-
-The frame gaps setting controls how header, body and footer are held apart:
-
-| Value | Behaviour |
-|---|---|
-| `tight` | No air and no rule: the three regions touch, as they once did. |
-| `line` | One dim rule under the header and above the footer. |
-| `air` | A blank row of air, then a dim rule (the default). |
-| `heavy` | A blank row of air, then an accented `━` rule. |
-
-The HTML files under `docs/redesigns/chrome/` are the visual specification for
-these three chrome styles; the older `docs/redesigns/` files specify the
-worktree structures. Neither is shipped with the binary.
+The frame is fixed: a main header across the top (repository and branch, the
+command box, upstream state and the watcher), a tab strip directly below it
+carrying the place menu (the five place glyphs, the dirty badge on Source
+Control and the settings gear at the far right), the SOURCE CONTROL sidebar
+(commit box docked in it, sections stacked, key hints at the bottom) beside the
+tabbed diff editor, and a status bar at the bottom. There is one layout to
+learn; the visual specification is the mockup in
+`docs/redesigns-v3/03-vscode-scm.html`, adapted so the place menu lives in a
+tab strip under the header. Its colour comes from the configured theme family and dark/light mode (or the terminal palette),
+not from VS Code's web colours; the older
+study sets under `docs/redesigns/` and `docs/redesigns-v2/` are kept only as
+history. None is shipped with the binary.
 
 Keys, history: `j`/`k` move (the next page loads before you reach the bottom) ·
 `gg`/`ge` oldest/newest · `Enter` open the inspector and put the keys in it ·
@@ -209,18 +211,15 @@ leave the place · `b` new branch here · `t` new tag here · `c` cherry-pick ·
 · `y` copy the sha (OSC 52, so it lands in your real clipboard) · `w` open the
 inspector showing what applying the commit now would do.
 
-Keys, inspector: `j`/`k` move between changed files · `Tab` (or `h`) hand the
-keys back to the commit list without closing the patch, `Tab` again returns ·
+Keys, inspector: `j`/`k` scroll the patch lines · `Tab` (or `h`) hand the keys
+to the changed-file column, where `j`/`k` pick a file; `Tab` again returns ·
+`n`/`p` next/previous change block · `PgDn`/`PgUp` a page ·
 `z` zooms the patch to the full width ·
 `w` toggle between the commit's own patch and "commit vs worktree" ·
 `|` cycle split/inline · `/` search inside the patch · `z` zoom the patch ·
-`Esc` close it. The pane
-that owns the keys is marked the same way everywhere: every pane opens with a
-one-line strip (`files`, or the patch's breadcrumb), and the strip of the pane
-that has the keys carries a blue block and a bright title while the others sit
-dim. A blank row and dim rule separate the header, body and footer; panes inside
-the body are held apart by a three-cell gutter (air, rule, air). The rule turns
-heavy for the file column too, so the cue survives a terminal that drops colour.
+`Esc` close it. The pane that owns the keys is marked by accent and weight:
+the editor tab and breadcrumb brighten when the patch has the keys, and the
+idle pane dims (or takes the border/wash, per the `active pane` setting).
 
 Keys, branches: `Tab`/`Shift+Tab` cycle local → remotes → tags · `j`/`k` move ·
 `Enter` check out (a remote branch asks for a local name and creates the
@@ -232,7 +231,7 @@ remote's url in the remotes section) · `m` merge into the current branch · `b`
 rebase the current branch onto it · `/` filter the list by name (`Enter` keeps
 it, `Esc` clears it), every list remembers nothing between visits ·
 `f` fetch · `p` push the current branch · `P` force-push with
-`--force-with-lease` (typed) · `l` pull · `r` reload. The checked-out branch
+`--force-with-lease` (confirmed) · `l` pull · `r` reload. The checked-out branch
 sits at the top, and deleting it is refused with a sentence instead of git's
 error.
 
@@ -252,7 +251,7 @@ is painted, the rest stay dim. `j`/`k`/`g`/`G` move between blocks · `o` ours �
 decision · `s` save to the file · `m` save and `git add` it (that is what marks
 it resolved) · `e` open the file in `$EDITOR` for a merge finer than whole
 sides · `n` next conflicted file · `c` continue the merge/rebase ·
-`a` abort (asks yes/no — the resolution work goes).
+`a` abort (asks yes/no — the resolution work goes) · `Esc` leaves the resolver for Changes without quitting. Modify/delete conflicts show the surviving side against the deletion, so `o`/`t` can choose either outcome.
 
 git writes two-way markers, which carry no common ancestor, so the base column
 would be empty for an ordinary merge. The base text is rebuilt from the index
@@ -269,7 +268,7 @@ terminal so git can ask for a password or a host key. One sync at a time, becaus
 two would fight over the same refs.
 
 Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page ·
-`Ctrl+F`/`Ctrl+B` or `PageDown`/`PageUp` a page · `Shift+J`/`Shift+K` half a
+`Ctrl+F`/`Ctrl+B` a page, `PageDown`/`PageUp` 10 rows · `Shift+J`/`Shift+K` half a
 page · `gg`/`ge` start/end (`G` too)
 · `Ctrl+j`/`Ctrl+k` (or `Ctrl+l`/`Ctrl+h`) next/previous change block, landed at the top of the pane with two lines of context above it; `]h`/`[h` and `n`/`p` do the same
 · `Tab` moves the keys back to the list · `z` zoom the patch ·
@@ -331,16 +330,12 @@ on the overview ruler at the right edge. The four washes are the editor's own
 `inserted/removedLineBackground` and `inserted/removedTextBackground` composited
 over `#1E1E1E`, sampled from the reference screenshot. Unchanged rows are left alone, and
 a line with no counterpart leaves the other pane blank instead of inventing a
-number. `tests/vscode_diff.rs` asserts those properties against the rendered
-buffer, so the look cannot quietly drift.
+number. `tests/vscode_diff.rs` asserts the same model-level properties.
 
-Syntax colouring is lazy: only rows on screen are parsed, and each side of the
-patch keeps a parser state with checkpoints every 200 lines, so scrolling costs
-one line of parsing. A jump further than 2 000 lines restarts the parser at the
-target — `G` on a 100 000-line file takes 2 ms instead of re-parsing for 4.5 s,
-at the price of possibly mis-scoping the first lines after such a jump. Measured
-on a 100 000-line file: first paint 80–110 ms, 0.5–0.8 ms per frame, 3.6 ms to colour
-the first screen (`cargo test --release --test perf -- --ignored --nocapture`).
+Syntax highlighting is enabled by default and uses lazy syntect parsing with
+200-line checkpoints, mapped onto the same terminal palette; `--no-syntax` (or
+the `F1` setting) turns it off. Goldens are style-stripped, so highlighting
+cannot change their bytes.
 
 Headless, for bug reports and snapshots:
 
@@ -367,40 +362,42 @@ There are three kinds, and they are told apart by where they appear:
   the draft commit message, and lists the full output under `F3`.
 - **Environment failures** — not a repository, no terminal, an unreadable
   index. These are printed to stderr as `git-diff: …` after the terminal has
-  been restored, and exit 1. The terminal is restored on a panic too, so a crash
-  never leaves a shell in raw mode.
+  been restored, and exit 1. The terminal is restored on a panic too, and
+  SIGTERM/SIGHUP/SIGINT/SIGQUIT restore raw mode, the main screen, mouse
+  reporting and the cursor before exiting `128+signal`, so a crash or external
+  kill never leaves a shell in raw mode. Non-UTF-8 file names keep their raw
+  bytes for git argv and filesystem access (the display uses replacement
+  characters), so stage/discard/diff/delete/hide and history inspection work.
 
 `--frame` and `--keys` replay the same code paths, so a bug you can describe as
 a keystroke sequence can be reproduced in a plain-text frame.
 
 ## Install
 
-Arch, from the packaged builds (see `packaging/README.md`):
+From source (Rust toolchain capable of edition 2024):
 
 ```sh
-yay -S git-diff-bin    # prebuilt static binary, no toolchain on your machine
-yay -S git-diff        # builds from source, `rust` installed temporarily
-```
-
-From source anywhere:
-
-```sh
-cargo build --release --locked
+cargo build --release
 install -Dm755 target/release/git-diff /usr/local/bin/git-diff
-install -Dm644 docs/git-diff.1 /usr/local/share/man/man1/git-diff-tui.1
-man git-diff-tui          # `man git-diff` is git's own page, not ours
+install -Dm644 docs/git-diff.1 /usr/local/share/man/man1/git-diff.1
+man git-diff
 ```
 
 ## Development
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
-UPDATE_FRAMES=1 cargo test         # regenerate tests/frames/*.txt, then review the diff
-cargo test --release --test perf -- --ignored --nocapture   # latency budgets
-sh scripts/demo-repo.sh            # throwaway repo with every state the view can show
+cargo fmt --check                  # expect no diff
+cargo clippy --all-targets
+cargo test                         # unit, golden frames, cycles, writes, merge, sync
+sh tools/fixtures/check.sh         # rebuild clean/busy/history/refs fixtures
+sh scripts/demo-repo.sh            # repo with every state the view can show
+sh scripts/live-smoke.sh           # live tmux: keys, resize, restore
+sh scripts/foot-live.sh            # real foot Wayland window: TERM=foot session
+sh scripts/signal-live.sh          # SIGTERM/HUP/INT/QUIT restore in tmux + foot
 ```
 
+The golden runner reads `tests/frames/*.txt` and compares rendered `--frame`
+output byte for byte; fixtures are built inside the tests with argv-only git.
 Frame snapshots are plain text with no colour and no absolute paths, so they are
-identical on any machine; they are generated only on request, never implicitly.
+identical on any machine. `UPDATE_FRAMES=1 cargo test --test frames` refreshes a
+golden after an intentional UI change; inspect the diff before committing it.

@@ -65,45 +65,77 @@ impl std::error::Error for ParseError {}
 /// draw either name depending on the group.
 pub fn parse(bytes: &[u8]) -> Result<HashMap<String, Stat>, ParseError> {
     let mut stats = HashMap::new();
+    // Raw bytes behind each lossy key: two undecodable paths must not collapse
+    // into one replacement-character key and silently merge their stats.
+    let mut seen: HashMap<String, Vec<u8>> = HashMap::new();
     let fields: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
     let mut index = 0;
     while index < fields.len() {
         let field = fields[index];
+        index += 1;
         if field.is_empty() {
-            index += 1;
             continue;
         }
-        let record = std::str::from_utf8(field).map_err(|_| ParseError::Utf8)?;
-        let mut parts = record.splitn(3, '\t');
-        let added = parts.next().ok_or(ParseError::BadRecord)?.to_owned();
-        let removed = parts.next().ok_or(ParseError::BadRecord)?.to_owned();
-        let path = parts.next().ok_or(ParseError::BadRecord)?;
-        let stat = Stat {
-            added: number(&added)?,
-            removed: number(&removed)?,
-            binary: added == "-" || removed == "-",
+
+        // `splitn` on bytes keeps tabs inside the path; decoding the whole
+        // record would let one undecodable path reject every other file.
+        let mut parts = field.splitn(3, |byte| *byte == b'\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
         };
-        if path.is_empty() {
-            let old = fields.get(index + 1).ok_or(ParseError::BadRecord)?;
-            let new = fields.get(index + 2).ok_or(ParseError::BadRecord)?;
-            let old = std::str::from_utf8(old).map_err(|_| ParseError::Utf8)?;
-            let new = std::str::from_utf8(new).map_err(|_| ParseError::Utf8)?;
-            stats.insert(old.to_owned(), stat);
-            stats.insert(new.to_owned(), stat);
-            index += 3;
+
+        // A rename reports an empty path and puts both paths in the next two
+        // fields. Consume them before validating the counts so the next record
+        // stays aligned even when this one is malformed.
+        let paths: Vec<&[u8]> = if path.is_empty() {
+            let (Some(old), Some(new)) = (fields.get(index), fields.get(index + 1)) else {
+                continue;
+            };
+            index += 2;
+            vec![old, new]
         } else {
-            stats.insert(path.to_owned(), stat);
-            index += 1;
+            vec![path]
+        };
+
+        let binary = added == b"-" || removed == b"-";
+        let (Some(added), Some(removed)) = (number(added), number(removed)) else {
+            continue;
+        };
+        let stat = Stat {
+            added,
+            removed,
+            binary,
+        };
+        for path in paths {
+            insert(&mut stats, &mut seen, path, stat);
         }
     }
     Ok(stats)
 }
 
-fn number(field: &str) -> Result<u64, ParseError> {
-    if field == "-" {
-        return Ok(0);
+/// Insert one path's stat unless its lossy key is already spoken for by
+/// different bytes. Valid UTF-8 keys keep their exact spelling; undecodable
+/// ones are shown with replacement characters rather than dropping the file.
+fn insert(
+    stats: &mut HashMap<String, Stat>,
+    seen: &mut HashMap<String, Vec<u8>>,
+    path: &[u8],
+    stat: Stat,
+) {
+    let key = String::from_utf8_lossy(path).into_owned();
+    if seen.get(&key).is_some_and(|raw| raw != path) {
+        return;
     }
-    field.parse().map_err(|_| ParseError::BadRecord)
+    seen.insert(key.clone(), path.to_vec());
+    stats.insert(key, stat);
+}
+
+fn number(field: &[u8]) -> Option<u64> {
+    if field == b"-" {
+        return Some(0);
+    }
+    std::str::from_utf8(field).ok()?.parse().ok()
 }
 
 impl Repo {
@@ -211,11 +243,28 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_record_that_is_not_three_fields() {
-        assert!(matches!(
-            parse(b"3\tsrc/main.rs\0"),
-            Err(ParseError::BadRecord)
-        ));
+    fn skips_a_record_that_is_not_three_fields() {
+        let stats = parse(b"3\tsrc/main.rs\0").unwrap();
+        assert!(stats.is_empty());
+        // One bad record must not hide the good ones around it.
+        let stats = parse(b"3\t2\tsrc/main.rs\0bad\0-\t-\tlogo.png\0").unwrap();
+        assert_eq!(stats["src/main.rs"].added, 3);
+        assert!(stats["logo.png"].binary);
+    }
+
+    #[test]
+    fn undecodable_paths_are_lossy_without_hiding_other_files() {
+        let stats = parse(b"2\t1\tbad-\xff-name\0-\t-\tlogo.png\0").unwrap();
+        assert_eq!(stats["bad-\u{fffd}-name"].added, 2);
+        assert!(stats["logo.png"].binary);
+    }
+
+    #[test]
+    fn lossy_keys_from_different_paths_do_not_merge() {
+        let stats = parse(b"1\t0\tbad-\xff-a\x002\t0\tbad-\xfe-a\0").unwrap();
+        // Both collapse to the same replacement-character key; the first one
+        // wins rather than the counts being silently summed or overwritten.
+        assert_eq!(stats["bad-\u{fffd}-a"].added, 1);
     }
 
     #[test]

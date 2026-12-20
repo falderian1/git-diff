@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spine — git-diff v2</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  .rail{width:7ch;flex:none;background:var(--bg0);display:flex;flex-direction:column;padding:10px 0;gap:2px}
+  .cell{padding:7px 0 7px 10px;color:var(--faint);font-size:11px;line-height:1.25}
+  .cell .k{font-size:10px;color:var(--faint)}
+  .cell .nm{display:block;font-size:12px;color:var(--dim)}
+  .cell .ct{display:block;font-variant-numeric:tabular-nums}
+  .cell.on{background:var(--bg2);color:var(--ink);box-shadow:inset 3px 0 var(--amber)}
+  .cell.on .k{color:var(--amber)}
+  .cell.on .nm{color:var(--ink)}
+  .files{width:36ch;flex:none;background:var(--bg2);overflow:hidden}
+  .diffpane{flex:1;min-width:0;background:var(--bg1);display:flex;flex-direction:column}
+  .diffpane .body{flex:1;min-height:0;display:flex}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <div class="kicker">Direction A</div>
+    <h1>Spine</h1>
+    <p class="thesis">Places live on a 7-column rail; the amber cell is the one
+    loud thing. Files narrow to <b>names + stats</b> (36ch), the patch gets the
+    remaining ~62% at 120 columns. No header band, no rules: panels are tone
+    steps (bg0 rail, bg2 files, bg1 diff) separated by the steps themselves.
+    At 120×40 the diff keeps 38 rows and ~74 columns; the rail never moves,
+    so place switching is muscle memory in the same spot as the file list.</p>
+    <nav class="nav">
+      <a href="index.html">Index</a><a href="01-spine.html" aria-current="true">01 Spine</a>
+      <a href="02-patch-first.html">02 Patch-first</a><a href="03-stream.html">03 Stream</a>
+    </nav>
+  </div>
+
+  <div class="term">
+    <div class="grow">
+      <div class="rail">
+        <div class="cell on"><span class="k">1</span><span class="nm">changes</span><span class="ct">121</span></div>
+        <div class="cell"><span class="k">2</span><span class="nm">history</span><span class="ct">16</span></div>
+        <div class="cell"><span class="k">3</span><span class="nm">branches</span><span class="ct">3</span></div>
+        <div class="cell"><span class="k">4</span><span class="nm">stash</span><span class="ct">1</span></div>
+        <div class="cell"><span class="k">5</span><span class="nm">merge</span><span class="ct">0</span></div>
+        <div style="flex:1"></div>
+        <div class="cell"><span class="k">?</span><span class="nm">keys</span></div>
+      </div>
+      <div class="files">
+        <div class="fsec" style="padding-top:14px">Staged<span class="n">2</span></div>
+        <div class="frow"><span class="L Lm">M</span><span class="nm">README.md</span><span class="st">+1</span></div>
+        <div class="frow"><span class="L La">A</span><span class="nm">notes.txt</span><span class="st">+1</span></div>
+        <div class="fsec">Changes<span class="n">65</span></div>
+        <div class="frow on"><span class="L Lm">M</span><span class="nm">alpha.txt</span><span class="st">+1 −1</span></div>
+        <div class="frow"><span class="L Lm">M</span><span class="nm">src/app.rs</span><span class="st">+1267 −351</span></div>
+        <div class="frow"><span class="L Lm">M</span><span class="nm">src/ui/layout.rs</span><span class="st">+407 −104</span></div>
+        <div class="frow"><span class="L Lm">M</span><span class="nm">src/git/watch.rs</span><span class="st">+40 −17</span></div>
+        <div class="fsec">Untracked<span class="n">55</span></div>
+        <div class="frow"><span class="L Lu">?</span><span class="nm">scratch.txt</span><span class="st">+22</span></div>
+      </div>
+      <div class="diffpane">
+        <div class="dhead"><span class="path">alpha.txt</span><span class="dim">working tree</span><span class="stat">+1 −1 · split</span></div>
+        <div class="body">
+          <div class="split" style="flex:1">
+            <div>
+              <div class="dl ctx"><span class="no">1</span><span class="sg">·</span><span>alpha</span></div>
+              <div class="dl ctx"><span class="no">2</span><span class="sg">·</span><span>beta</span></div>
+              <div class="dl del cur"><span class="no">3</span><span class="sg">−</span><span><span class="w-del">gamma</span></span></div>
+              <div class="dl ctx"><span class="no">4</span><span class="sg">·</span><span>delta</span></div>
+              <div class="dl ctx"><span class="no">5</span><span class="sg">·</span><span>epsilon</span></div>
+              <div class="dl ctx"><span class="no">6</span><span class="sg">·</span><span>zeta</span></div>
+            </div>
+            <div>
+              <div class="dl ctx"><span class="no">1</span><span class="sg">·</span><span>alpha</span></div>
+              <div class="dl ctx"><span class="no">2</span><span class="sg">·</span><span>beta</span></div>
+              <div class="dl add cur"><span class="no">3</span><span class="sg">+</span><span><span class="w-add">gamma</span> CHANGED</span></div>
+              <div class="dl ctx"><span class="no">4</span><span class="sg">·</span><span>delta</span></div>
+              <div class="dl ctx"><span class="no">5</span><span class="sg">·</span><span>epsilon</span></div>
+              <div class="dl ctx"><span class="no">6</span><span class="sg">·</span><span>zeta</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="status"><span class="here">alpha.txt</span><span><b>space</b> stage</span><span><b>tab</b> diff</span><span><b>x</b> discard</span><span><b>c</b> commit</span><span class="right"><b>1–5</b> place · <b>?</b> keys</span></div>
+  </div>
+</div>
+</body>
+</html>

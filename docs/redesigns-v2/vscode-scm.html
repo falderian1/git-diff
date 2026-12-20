@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VS Code SCM — git-diff mockup</title>
+<style>
+  /* VS Code Dark Modern tokens */
+  :root{
+    --editor:#1f1f1f; --side:#181818; --raised:#2b2b2b; --line:#2e2e2e;
+    --input:#2b2b2b; --inputbd:#3d3d3d;
+    --btn:#0e639c; --btnhov:#1177bb;
+    --fg:#cccccc; --dim:#9d9d9d; --faint:#6e6e6e;
+    --addbg:rgba(46,160,67,.16); --addword:rgba(46,160,67,.40);
+    --delbg:rgba(248,81,73,.14); --delword:rgba(248,81,73,.38);
+    --mod:#d7a84a; --unt:#73c991; --conf:#f14c4c;
+    --mono:ui-monospace,SFMono-Regular,"Cascadia Code",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{background:#101010;color:var(--fg);font:13px/1.45 var(--mono);padding:34px 22px 52px;display:flex;flex-direction:column;align-items:center}
+  .page{width:100%;max-width:122ch}
+  .intro{margin-bottom:20px}
+  .intro .kicker{font-size:11px;color:var(--mod)}
+  .intro h1{font-size:23px;font-weight:600;margin:6px 0 8px;letter-spacing:-.01em}
+  .intro .thesis{margin:0;max-width:80ch;color:var(--dim);font-size:12.5px}
+  .intro .thesis b{color:var(--fg);font-weight:500}
+
+  .term{display:flex;flex-direction:column;background:var(--editor);height:560px;overflow:hidden;box-shadow:0 24px 60px rgba(0,0,0,.55);font-size:12px}
+  .bodyrow{display:flex;flex:1;min-height:0}
+  .ptabs{display:flex;align-items:center;gap:4px;background:var(--side);padding:6px 14px;font-size:12px}
+  .ptabs .t{padding:4px 10px;color:var(--dim)}
+  .ptabs .t .k{color:var(--faint);font-size:10px;margin-right:5px}
+  .ptabs .t.on{background:var(--raised);color:#fff;font-weight:600}
+  .ptabs .t .bd{background:#c72e0f;color:#fff;border-radius:8px;padding:0 5px;font-size:10px;margin-left:5px}
+  .ptabs .gear{margin-left:auto;color:var(--dim)}
+
+
+  /* sidebar */
+  .side{width:41ch;flex:none;background:var(--side);display:flex;flex-direction:column;overflow:hidden}
+  .side-head{display:flex;align-items:center;padding:10px 12px 6px;font-size:10.5px;letter-spacing:.06em;color:var(--dim)}
+  .side-head .acts{margin-left:auto;color:var(--dim);font-size:12px;letter-spacing:.1em}
+  .branch{display:flex;align-items:baseline;gap:8px;padding:2px 12px 8px;color:var(--dim)}
+  .branch .nm{color:var(--fg);font-weight:600}
+  .branch .sync{margin-left:auto;color:var(--dim);font-size:11px}
+  .msgbox{margin:0 12px;background:var(--input);border:1px solid var(--inputbd);padding:7px 9px;color:var(--faint);display:flex;align-items:baseline}
+  .msgbox .hint{margin-left:auto;font-size:10px;color:var(--faint)}
+  .commitbtn{margin:8px 12px 4px;background:var(--btn);color:#fff;display:flex;align-items:center;justify-content:center;gap:8px;padding:6px 0;font-size:12px}
+  .commitbtn .chev{border-left:1px solid rgba(255,255,255,.35);padding:0 8px;margin-left:auto;align-self:stretch;display:flex;align-items:center}
+  .commitbtn .lbl{margin-left:auto}
+  .commitbtn .chev{margin-left:0}
+  .sec{display:flex;align-items:center;gap:8px;padding:12px 12px 3px;font-size:10.5px;letter-spacing:.06em;color:var(--dim)}
+  .sec .cnt{background:var(--raised);border-radius:8px;padding:0 6px;font-size:10px;color:var(--dim);font-variant-numeric:tabular-nums}
+  .sec .acts{margin-left:auto;color:var(--dim);font-size:12px}
+  .frow{display:flex;align-items:baseline;gap:8px;padding:2.5px 12px 2.5px 20px;color:var(--dim);white-space:nowrap}
+  .frow .fic{width:15px;height:15px;flex:none;align-self:center;display:flex;align-items:center;justify-content:center;font-size:8.5px;font-weight:700;border-radius:2px}
+  .ic-md{background:#1d3a5f;color:#7fb3e8}.ic-rs{background:#4a2c14;color:#e8a35c}
+  .ic-txt{background:#333;color:#bbb}.ic-py{background:#173a2e;color:#7fd8b0}
+  .frow .nm{color:var(--fg)}
+  .frow .p{color:var(--faint);font-size:11px;overflow:hidden;text-overflow:ellipsis}
+  .frow .st{margin-left:auto;font-size:11px;flex:none}
+  .frow .hov{display:none;color:var(--dim);font-size:11px;flex:none}
+  .frow.on{background:#2a2d2e}
+  .frow.on .hov{display:inline}
+  .stM{color:var(--mod)} .stA{color:var(--unt)} .stU{color:var(--unt)} .stD{color:var(--conf)}
+  .side .foot{margin-top:auto;padding:8px 12px;color:var(--faint);font-size:10.5px;border-top:1px solid var(--line)}
+
+  /* editor */
+  .main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--editor)}
+  .tabbar{display:flex;background:var(--side);font-size:12px}
+  .tab{padding:7px 12px;color:var(--dim);display:flex;gap:9px;align-items:center}
+  .tab.on{background:var(--editor);color:#fff;box-shadow:inset 0 1px 0 var(--mod)}
+  .tab .x{color:var(--faint);font-size:11px}
+  .crumbs{padding:4px 16px 6px;color:var(--dim);font-size:11.5px}
+  .crumbs .sep{color:var(--faint);margin:0 5px}
+  .crumbs .cur{color:var(--fg)}
+  .edhead{display:flex;align-items:baseline;gap:12px;padding:2px 16px 8px;color:var(--faint);font-size:11px}
+  .edhead .stat{margin-left:auto;font-variant-numeric:tabular-nums}
+  .edbody{flex:1;min-height:0;display:flex}
+  .split{display:grid;grid-template-columns:1fr 1fr;flex:1;min-width:0}
+  .split>div{min-width:0;overflow:hidden;padding-top:2px}
+  .split>div+div{border-left:1px solid var(--line)}
+  .dl{display:grid;grid-template-columns:42px 14px 1fr;align-items:baseline;min-height:22px;color:var(--dim)}
+  .dl .no{text-align:right;padding-right:10px;color:#858585;font-size:11px;font-variant-numeric:tabular-nums}
+  .dl .sg{text-align:center;color:var(--faint)}
+  .dl.add{background:var(--addbg)} .dl.add .sg{color:#4ec9a0} .dl.add{color:var(--fg)}
+  .dl.del{background:var(--delbg)} .dl.del .sg{color:#f07171} .dl.del{color:var(--fg)}
+  .dl.cur{background:rgba(255,255,255,.045)}
+  .w-add{background:var(--addword)} .w-del{background:var(--delword);padding:0 1px}
+  .minimap{width:52px;flex:none;background:var(--editor);border-left:1px solid var(--line);padding:8px 6px;display:flex;flex-direction:column;gap:2px}
+  .minimap i{display:block;height:2px;background:#3a3a3a}
+  .minimap i.g{background:#2ea043;opacity:.7}.minimap i.r{background:#f85149;opacity:.7}
+  .minimap i.w{width:60%}.minimap i.w2{width:82%}
+
+  .notes{margin-top:22px;background:var(--side);padding:16px 18px;font-size:12px;color:var(--dim)}
+  .notes h2{font-size:13px;margin:0 0 8px;color:var(--fg)}
+  .notes li{margin:4px 0}
+  .notes b{color:var(--fg);font-weight:500}
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="intro">
+    <div class="kicker">git-diff · mockup v3 (the one to iterate)</div>
+    <h1>VS Code SCM, terminal-native</h1>
+    <p class="thesis">Faithful to the real panel: activity bar, branch row, message box
+    with a blue Commit split-button, section headers with count chips, file rows with
+    icons, dim paths, status letters and hover actions. Adaptations are marked below —
+    every VS Code element that cannot survive a terminal is translated, not dropped.</p>
+  </div>
+
+  <div class="term">
+    <div class="ptabs">
+      <span class="t on"><span class="k">1</span>⎇ changes<span class="bd">121</span></span>
+      <span class="t"><span class="k">2</span>↺ history</span>
+      <span class="t"><span class="k">3</span>⑂ branches</span>
+      <span class="t"><span class="k">4</span>▣ stash</span>
+      <span class="t"><span class="k">5</span>▲ merge</span>
+      <span class="gear">⚙ f1</span>
+    </div>
+    <div class="bodyrow">
+
+    <div class="side">
+      <div class="side-head">SOURCE CONTROL<span class="acts">⟳ ⋯</span></div>
+      <div class="branch"><span>⎇</span><span class="nm">main</span><span class="sync">↥ 2&nbsp;&nbsp;⟳&nbsp;&nbsp;🔃</span></div>
+      <div class="msgbox"><span>Message</span><span class="hint">ctrl+enter commits on main</span></div>
+      <div class="commitbtn"><span class="lbl">✓ Commit</span><span class="chev">⌄</span></div>
+
+      <div class="sec">STAGED CHANGES<span class="cnt">2</span><span class="acts">− ⋯</span></div>
+      <div class="frow"><span class="fic ic-md">md</span><span class="nm">README.md</span><span class="st stM">M</span></div>
+      <div class="frow"><span class="fic ic-txt">txt</span><span class="nm">notes.txt</span><span class="st stA">A</span></div>
+
+      <div class="sec">CHANGES<span class="cnt">63</span><span class="acts">+ ⋯</span></div>
+      <div class="frow on"><span class="fic ic-txt">txt</span><span class="nm">alpha.txt</span><span class="hov">+ ×</span><span class="st stM">M</span></div>
+      <div class="frow"><span class="fic ic-rs">rs</span><span class="nm">app.rs</span><span class="p">src</span><span class="st stM">M</span></div>
+      <div class="frow"><span class="fic ic-rs">rs</span><span class="nm">layout.rs</span><span class="p">src/ui</span><span class="st stM">M</span></div>
+      <div class="frow"><span class="fic ic-rs">rs</span><span class="nm">watch.rs</span><span class="p">src/git</span><span class="st stM">M</span></div>
+      <div class="frow"><span class="fic ic-txt">txt</span><span class="nm">scratch.txt</span><span class="st stU">U</span></div>
+
+      <div class="sec">MERGE CONFLICTS<span class="cnt">0</span></div>
+
+      <div class="foot">graph · timeline (history lives here in VS Code — ours is place 2)</div>
+    </div>
+
+    <div class="main">
+      <div class="tabbar">
+        <span class="tab">README.md<span class="x">×</span></span>
+        <span class="tab on">alpha.txt<span class="x">×</span></span>
+      </div>
+      <div class="crumbs">src<span class="sep">›</span><span class="cur">alpha.txt</span><span class="sep">›</span>fn main</div>
+      <div class="edhead"><span>alpha.txt — Working Tree</span><span>split</span><span class="stat">+1 −1</span></div>
+      <div class="edbody">
+        <div class="split">
+          <div>
+            <div class="dl"><span class="no">1</span><span class="sg">·</span><span>alpha</span></div>
+            <div class="dl"><span class="no">2</span><span class="sg">·</span><span>beta</span></div>
+            <div class="dl del cur"><span class="no">3</span><span class="sg">−</span><span><span class="w-del">gamma</span></span></div>
+            <div class="dl"><span class="no">4</span><span class="sg">·</span><span>delta</span></div>
+            <div class="dl"><span class="no">5</span><span class="sg">·</span><span>epsilon</span></div>
+            <div class="dl"><span class="no">6</span><span class="sg">·</span><span>zeta</span></div>
+            <div class="dl"><span class="no">7</span><span class="sg">·</span><span>eta</span></div>
+          </div>
+          <div>
+            <div class="dl"><span class="no">1</span><span class="sg">·</span><span>alpha</span></div>
+            <div class="dl"><span class="no">2</span><span class="sg">·</span><span>beta</span></div>
+            <div class="dl add cur"><span class="no">3</span><span class="sg">+</span><span><span class="w-add">gamma</span> CHANGED</span></div>
+            <div class="dl"><span class="no">4</span><span class="sg">·</span><span>delta</span></div>
+            <div class="dl"><span class="no">5</span><span class="sg">·</span><span>epsilon</span></div>
+            <div class="dl"><span class="no">6</span><span class="sg">·</span><span>zeta</span></div>
+            <div class="dl"><span class="no">7</span><span class="sg">·</span><span>eta</span></div>
+          </div>
+        </div>
+        <div class="minimap">
+          <i class="w"></i><i></i><i class="w2"></i><i class="r"></i><i class="g w"></i><i></i><i class="w2"></i><i></i><i></i><i class="w"></i><i></i><i class="w2"></i><i></i><i class="g"></i><i class="w"></i><i></i><i></i><i class="w2"></i><i class="r w"></i><i></i><i class="w"></i><i></i><i></i><i class="w2"></i>
+        </div>
+      </div>
+    </div>
+    </div>
+  </div>
+
+  <div class="notes">
+    <h2>Terminal adaptations (the honest deltas)</h2>
+    <ul>
+      <li><b>Activity bar → header tabs.</b> Places sit across the top as tabs;
+          the digit is the real key (1–5, F1 for the gear). The red badge
+          is VS Code's dirty-file count, carried over from the SCM icon.</li>
+      <li><b>Hover actions → selected row only.</b> No hover in a terminal; the
+          cursor row always shows its <b>+</b> (stage) and <b>×</b> (discard).</li>
+      <li><b>Message box + blue Commit button live in the sidebar.</b> That retires
+          the fullscreen composer modal — the one real behaviour change to approve.</li>
+      <li><b>File icons → extension chips.</b> md/rs/txt in the file's icon colour;
+          a terminal has no icon font, so the chip carries the same colour signal.</li>
+      <li><b>Minimap → tick strip.</b> Change blocks as green/red ticks at their
+          relative positions, same job as VS Code's minimap, no fake text.</li>
+      <li><b>Stats (+1267 −351) leave the row.</b> VS Code rows don't show them;
+          they move to the editor head. Say the word if they should stay.</li>
+    </ul>
+  </div>
+</div>
+</body>
+</html>

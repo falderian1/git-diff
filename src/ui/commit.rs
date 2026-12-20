@@ -16,7 +16,7 @@ use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Paragraph};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::term::theme::Theme;
 
@@ -42,7 +42,7 @@ const ACTIVE_PREFIX: &str = "› ";
 /// when the focus moves.
 const IDLE_PREFIX: &str = "  ";
 
-const HINTS: &str = "ctrl+enter commit  esc cancel  ctrl+s signoff";
+const HINTS: &str = "ctrl+enter commit  f5 works too  esc cancel  ctrl+s signoff";
 const BUSY: &str = "(a write is running…)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,13 +113,17 @@ impl Composer {
     /// Apply one key press, returning whether the app should submit or close.
     pub fn handle_key(&mut self, key: KeyEvent) -> Action {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Esc => Action::Cancel,
             // Inside a modal Esc is the cancel key. Ctrl+C also cancels because
             // it is what the app uses for "quit" everywhere else, and a write
             // that has not been submitted yet cannot be lost.
             KeyCode::Char('c' | 'C') if ctrl => Action::Cancel,
-            KeyCode::Enter if ctrl => Action::Submit,
+            // Legacy terminals cannot send Ctrl+Enter as a distinct key; F5
+            // and Alt+Enter are the fallbacks that always arrive.
+            KeyCode::Enter if ctrl || alt => Action::Submit,
+            KeyCode::F(5) => Action::Submit,
             KeyCode::Enter => {
                 // A subject must stay a single line, so Enter only ever changes
                 // fields; the body is where newlines are allowed.
@@ -200,12 +204,22 @@ impl Composer {
 }
 
 /// Draw the composer into `area` (the app gives it almost the whole screen).
-pub fn draw(frame: &mut Frame, composer: &Composer, theme: &Theme, area: Rect, busy: bool) {
-    let title = if composer.amend {
-        "Amend commit"
+pub fn draw(
+    frame: &mut Frame,
+    composer: &Composer,
+    theme: &Theme,
+    area: Rect,
+    busy: bool,
+    summary: &str,
+) {
+    let mut title = if composer.amend {
+        "Amend commit".to_owned()
     } else {
-        "Commit"
+        "Commit".to_owned()
     };
+    if !summary.is_empty() {
+        title.push_str(&format!(" · {summary}"));
+    }
     let block = Block::bordered().title(title).border_style(theme.dim);
     let inner = block.inner(area);
     frame.render_widget(block, area);
@@ -263,14 +277,51 @@ fn draw_subject(frame: &mut Frame, composer: &Composer, theme: &Theme, inner: Re
     } else {
         Style::default()
     };
+    let count = composer.subject.chars().count();
+    let counter = format!("{count}/72");
+    let counter_style = if count > 72 { theme.deleted } else { theme.dim };
+    let width = inner.width as usize;
+    let subject_room = width.saturating_sub(prefix.width() + counter.width() + 1);
+    let subject = fit_width(&composer.subject, subject_room);
+    let used = prefix.width() + subject.width();
+    let gap = width.saturating_sub(used + counter.width());
+    let mut spans = vec![
+        Span::styled(prefix, prefix_style),
+        Span::styled(subject, text_style),
+    ];
+    if gap > 0 {
+        spans.push(Span::raw(" ".repeat(gap)));
+    }
+    spans.push(Span::styled(counter, counter_style));
 
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled(prefix, prefix_style),
-            Span::styled(composer.subject.clone(), text_style),
-        ])),
+        Paragraph::new(Line::from(spans)),
         Rect { height: 1, ..inner },
     );
+}
+
+/// Trim `text` to `width` columns, marking the cut with an ellipsis.
+fn fit_width(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for ch in text.chars() {
+        let w = ch.width().unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        used += w;
+        out.push(ch);
+    }
+    if used < width {
+        out.push('…');
+    }
+    out
 }
 
 fn body_lines(composer: &Composer, theme: &Theme, caret_line: usize) -> Vec<Line<'static>> {
@@ -549,7 +600,7 @@ mod tests {
 
         let mut terminal = Terminal::new(TestBackend::new(60, 8)).expect("test terminal");
         terminal
-            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false))
+            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false, ""))
             .expect("draw");
         let text = buffer_text(terminal.backend().buffer());
         assert!(text.contains("Commit"), "{text}");
@@ -562,7 +613,7 @@ mod tests {
 
         composer.amend = true;
         terminal
-            .draw(|frame| draw(frame, &composer, &theme, frame.area(), true))
+            .draw(|frame| draw(frame, &composer, &theme, frame.area(), true, ""))
             .expect("draw");
         let text = buffer_text(terminal.backend().buffer());
         assert!(text.contains("Amend commit"), "{text}");
@@ -579,7 +630,7 @@ mod tests {
         let mut composer = Composer::new();
         typed(&mut composer, "abc");
         terminal
-            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false))
+            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false, ""))
             .expect("draw");
         assert_eq!(
             terminal.backend().cursor_position(),
@@ -594,7 +645,7 @@ mod tests {
             ..Composer::new()
         };
         terminal
-            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false))
+            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false, ""))
             .expect("draw");
         assert_eq!(
             terminal.backend().cursor_position(),
@@ -605,7 +656,7 @@ mod tests {
         composer.field = Field::Subject;
         composer.subject = "日".to_owned();
         terminal
-            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false))
+            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false, ""))
             .expect("draw");
         assert_eq!(
             terminal.backend().cursor_position(),
@@ -631,7 +682,7 @@ mod tests {
         // taken): the last line must be on screen, the first one must not.
         let mut terminal = Terminal::new(TestBackend::new(24, 8)).expect("test terminal");
         terminal
-            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false))
+            .draw(|frame| draw(frame, &composer, &theme, frame.area(), false, ""))
             .expect("draw");
         let text = buffer_text(terminal.backend().buffer());
         assert!(text.contains("line 29"), "{text}");

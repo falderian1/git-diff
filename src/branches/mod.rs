@@ -279,6 +279,13 @@ impl Branches {
         self.offset = self.offset.min(self.selected);
     }
 
+    /// Clamp the scroll offset for a viewport after the row set shrank.
+    pub fn clamp_offset_to(&mut self, height: usize) {
+        let height = height.max(1);
+        self.offset = self.offset.min(self.len().saturating_sub(height));
+        self.clamp();
+    }
+
     /// Remote names for the "push to which remote" choice; `origin` first when
     /// present, because that is what git would pick.
     pub fn remote_names(&self) -> &[String] {

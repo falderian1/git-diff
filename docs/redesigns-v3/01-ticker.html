@@ -1,0 +1,1615 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ticker — git-diff redesign 01</title>
+<style>
+  :root{
+    --wrap:#070a11;
+    --void:#0f1320;
+    --panel:#151a2a;
+    --bar:#1b2236;
+    --line:#2a3350;
+    --text:#ddd9ce;
+    --muted:#8d93a8;
+    --faint:#596178;
+    --signal:#8f9dff;
+    --signal-ink:#0c1020;
+    --signal-row:#202843;
+    --add:#6fcb92;
+    --add-row:#14282a;
+    --add-word:#23573f;
+    --del:#ff837c;
+    --del-row:#2c1b26;
+    --del-word:#672b38;
+    --warn:#e8c26a;
+    --blank:#111624;
+    --mono:"CaskaydiaCove Nerd Font Mono","Cascadia Code","JetBrains Mono","IBM Plex Mono",ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{background:var(--wrap);color-scheme:dark}
+  body{
+    margin:0;background:var(--wrap);color:var(--text);
+    font:12px/1.5 var(--mono);
+    -webkit-font-smoothing:antialiased;
+  }
+  button{font:inherit;color:inherit;background:none;border:0;padding:0;margin:0;cursor:pointer;text-align:left;border-radius:0}
+  button:focus-visible,a:focus-visible{outline:2px solid var(--signal);outline-offset:-2px}
+  a{color:var(--muted);text-decoration:none;border-bottom:1px solid transparent}
+  a:hover,a:focus-visible{color:var(--text);border-bottom-color:var(--signal)}
+
+  .studybar{
+    max-width:1320px;margin:0 auto;padding:14px 16px 12px;
+    display:flex;align-items:baseline;gap:18px;flex-wrap:wrap;
+    font-size:11.5px;color:var(--muted);
+  }
+  .studybar .mark{color:var(--text);font-weight:700;letter-spacing:-.01em}
+  .studybar .direction{color:var(--signal);font-weight:700}
+  .studybar .thesis{flex:1;min-width:240px;color:var(--muted)}
+  .studybar nav{display:flex;gap:16px;white-space:nowrap}
+  .studybar nav a[aria-current="page"]{color:var(--text);border-bottom-color:var(--line)}
+
+  .stage{max-width:1320px;margin:0 auto;padding:0 16px}
+
+  /* The TUI itself: flat cells, one accent, no radii or shadows. */
+  .term{
+    position:relative;display:flex;flex-direction:column;overflow:hidden;
+    height:clamp(680px,calc(100vh - 118px),840px);
+    background:var(--void);border:1px solid var(--line);
+    font-size:13px;line-height:1.55;outline:none;
+  }
+
+  .term-top{flex:none;background:var(--panel)}
+  .ctx-row{
+    display:flex;align-items:center;justify-content:space-between;gap:16px;
+    min-height:35px;padding:6px 16px;border-bottom:1px solid var(--line);
+    color:var(--muted);font-size:11.5px;white-space:nowrap;
+  }
+  .ctx-row .left,.ctx-row .right{display:flex;align-items:center;gap:10px;min-width:0}
+  .ctx-row .repo{color:var(--text);font-weight:700}
+  .ctx-row .branch{color:var(--signal)}
+  .ctx-row .sep{color:var(--faint)}
+  .ctx-row .trunc{overflow:hidden;text-overflow:ellipsis}
+  .ctx-row .watched{display:inline-flex;align-items:center;gap:6px}
+  .ctx-row .watched::before{content:"";width:5px;height:5px;background:var(--add)}
+
+  .prompt-row{
+    display:flex;align-items:center;gap:10px;min-height:35px;padding:6px 16px;
+    border-bottom:1px solid var(--line);background:var(--bar);white-space:nowrap;
+  }
+  .prompt-row[hidden],.ctx-row[hidden]{display:none}
+  .prompt-row .slash{color:var(--signal);font-weight:700}
+  .prompt-row input{
+    flex:1;min-width:0;border:0;outline:0;background:transparent;color:var(--text);
+    font:inherit;font-size:13px;padding:0;caret-color:var(--signal);
+  }
+  .prompt-row input::placeholder{color:var(--faint)}
+  .prompt-row .prompt-hint{color:var(--faint);font-size:11px}
+
+  .head-row{
+    display:flex;align-items:center;gap:10px;
+    min-height:48px;padding:8px 16px;min-width:0;
+  }
+  .head-row .sigil{
+    flex:none;display:inline-flex;align-items:center;justify-content:center;
+    width:24px;height:24px;background:var(--bar);color:var(--signal);
+    font-size:12px;font-weight:700;
+  }
+  .head-row .sigil.s-add{color:var(--add)}
+  .head-row .sigil.s-del,.head-row .sigil.s-untracked{color:var(--del)}
+  .head-row .sigil.s-untracked{color:var(--warn)}
+  .head-title{font-size:15px;font-weight:700;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+  .head-title .dir{color:var(--muted);font-weight:400}
+  .tag{
+    flex:none;display:inline-block;padding:1px 6px;background:var(--bar);
+    color:var(--muted);font-size:10.5px;line-height:1.55;white-space:nowrap;
+  }
+  .tag.signal{background:var(--signal);color:var(--signal-ink);font-weight:700}
+  .tag.warn{color:var(--warn)}
+  .head-meta{color:var(--muted);font-size:11.5px;white-space:nowrap}
+  .stat{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:12px}
+  .stat .plus{color:var(--add)}
+  .stat .minus{color:var(--del)}
+  .head-right{margin-left:auto;display:flex;align-items:center;gap:14px;flex:none;color:var(--muted);font-size:11.5px}
+  .head-btn{white-space:nowrap;color:var(--muted);padding:2px 0}
+  .head-btn:hover{color:var(--text)}
+  .head-btn .key{color:var(--signal);font-weight:700}
+
+  .term-mid{flex:1;min-height:0;display:flex}
+
+  /* The ticker: one status glyph per row, three cells wide. */
+  .ticker{
+    flex:none;width:42px;background:var(--panel);border-right:1px solid var(--line);
+    padding:10px 0;display:flex;flex-direction:column;align-items:stretch;gap:1px;
+    overflow-y:auto;scrollbar-width:none;
+  }
+  .ticker::-webkit-scrollbar{display:none}
+  .tick-group{height:10px;display:flex;align-items:center;justify-content:center;flex:none}
+  .tick-group::before{content:"";width:16px;height:1px;background:var(--muted);opacity:.7}
+  .tick-row{
+    position:relative;flex:none;width:100%;height:28px;
+    display:flex;align-items:center;justify-content:center;
+    color:var(--faint);font-size:11.5px;font-weight:700;letter-spacing:-.03em;
+  }
+  .tick-row:hover{color:var(--text);background:var(--bar)}
+  .tick-row.active{color:var(--signal);background:var(--bar)}
+  .tick-row.active::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--signal)}
+  .tick-row.resolved{color:var(--add)}
+  .tick-empty{color:var(--faint);text-align:center;padding:10px 0;font-size:11px}
+
+  .workspace{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .workspace > .empty{padding:60px 28px;color:var(--muted);font-size:13px}
+  .workspace > .empty strong{display:block;color:var(--text);font-size:15px;margin-bottom:4px}
+  .workspace > .empty .key{color:var(--signal)}
+
+  /* diff */
+  .diff{flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden}
+  .diff-head{
+    flex:none;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1px;
+    background:var(--line);border-bottom:1px solid var(--line);
+    font-size:11px;color:var(--muted);
+  }
+  .diff.inline .diff-head,.diff.newfile .diff-head{grid-template-columns:minmax(0,1fr)}
+  .diff-head > div{
+    background:var(--panel);padding:5px 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;
+  }
+  .diff-head .prefix{color:var(--faint)}
+  .diff-head .side-label{float:right;margin-left:12px;color:var(--faint)}
+  .diff-scroll{flex:1;min-height:0;overflow:auto;scrollbar-color:var(--bar) var(--void);scrollbar-width:thin}
+  .diff-scroll::-webkit-scrollbar{width:8px;height:8px}
+  .diff-scroll::-webkit-scrollbar-thumb{background:var(--bar)}
+  .diff-scroll::-webkit-scrollbar-track{background:var(--void)}
+
+  .hunk-bar{
+    display:flex;align-items:center;gap:10px;width:100%;
+    margin-top:6px;padding:5px 14px 5px 8px;background:var(--bar);
+    color:var(--muted);font-size:11.5px;white-space:nowrap;overflow:hidden;
+  }
+  .hunk-bar:first-child{margin-top:0}
+  .hunk-bar:hover{color:var(--text)}
+  .hunk-bar .caret{flex:none;width:1ch;color:var(--signal);visibility:hidden}
+  .hunk-bar.active{color:var(--text);background:#1e2740}
+  .hunk-bar.active .caret{visibility:visible}
+  .hunk-bar .range{flex:none;font-variant-numeric:tabular-nums;color:inherit}
+  .hunk-bar.active .range{color:var(--signal)}
+  .hunk-bar .ctx{flex:1;min-width:0;display:block;overflow:hidden;text-overflow:ellipsis;color:var(--faint);font-size:11px}
+
+  .drow{display:grid;grid-template-columns:minmax(0,1fr) 1px minmax(0,1fr);background:var(--void)}
+  .drow .seam{background:var(--line);opacity:.65}
+  .side{display:grid;grid-template-columns:3.8ch 1.8ch minmax(0,1fr);min-width:0;min-height:1.55em}
+  .side.blank{background:var(--blank)}
+  .side.del{background:var(--del-row)}
+  .side.add{background:var(--add-row)}
+  .no{text-align:right;padding-right:1ch;color:var(--faint);user-select:none;font-size:11.5px;font-variant-numeric:tabular-nums}
+  .sign{text-align:center;color:var(--faint);user-select:none}
+  .side.del .sign{color:var(--del)}
+  .side.add .sign{color:var(--add)}
+  .code{white-space:pre;overflow:hidden;min-width:0;padding-right:14px;font-variant-ligatures:none}
+  .irow{display:grid;grid-template-columns:3.8ch 3.8ch 1.8ch minmax(0,1fr);min-width:0}
+  .irow.del{background:var(--del-row)}
+  .irow.add{background:var(--add-row)}
+  .irow.del .sign{color:var(--del)}
+  .irow.add .sign{color:var(--add)}
+  .w-del{background:var(--del-word);color:#ffe6e2}
+  .w-add{background:var(--add-word);color:#e6fff0}
+
+  /* history + stash inspector bits */
+  .inspector-head{flex:none;padding:12px 16px 9px;border-bottom:1px solid var(--line);background:var(--void)}
+  .commit-line{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;min-width:0}
+  .hash{color:var(--signal);font-weight:700;font-size:12px;white-space:nowrap}
+  .commit-subject{font-size:14.5px;font-weight:700;letter-spacing:-.015em;color:var(--text);line-height:1.35}
+  .commit-meta{margin-top:5px;display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;color:var(--muted);font-size:11.5px}
+  .commit-meta .dot{color:var(--faint)}
+  .commit-meta .right{margin-left:auto}
+  .ref-pill{color:var(--signal);font-size:11px;white-space:nowrap}
+  .file-rail-row{
+    flex:none;display:flex;align-items:stretch;gap:0;overflow-x:auto;
+    background:var(--panel);border-bottom:1px solid var(--line);scrollbar-width:none;
+  }
+  .file-rail-row::-webkit-scrollbar{display:none}
+  .fchip{
+    flex:none;display:flex;align-items:baseline;gap:7px;padding:6px 12px;
+    border-right:1px solid var(--line);color:var(--muted);font-size:11.5px;white-space:nowrap;
+  }
+  .fchip:hover{color:var(--text);background:var(--bar)}
+  .fchip.active{color:var(--text);background:var(--bar);box-shadow:inset 0 -2px var(--signal)}
+  .fchip .st{font-weight:700;color:var(--signal)}
+  .fchip .st.a{color:var(--add)}
+  .fchip .st.q{color:var(--warn)}
+  .fchip .fg{color:var(--faint)}
+
+  /* branches */
+  .detail{flex:1;min-height:0;overflow:auto;padding:20px 24px 28px;scrollbar-width:thin;scrollbar-color:var(--bar) var(--void)}
+  .detail-title{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:19px;font-weight:700;letter-spacing:-.025em;line-height:1.3}
+  .detail-title .bsym{color:var(--signal)}
+  .detail-sub{margin-top:4px;color:var(--muted);font-size:12px}
+  .facts{margin-top:18px;display:grid;gap:0;max-width:780px}
+  .fact{display:grid;grid-template-columns:104px minmax(0,1fr);gap:14px;padding:6px 0;border-top:1px solid var(--line);font-size:12.5px}
+  .fact:last-child{border-bottom:1px solid var(--line)}
+  .fact .k{color:var(--faint);font-size:11px;padding-top:1px}
+  .fact .v{color:var(--text);min-width:0;overflow-wrap:anywhere}
+  .fact .v.dim{color:var(--muted)}
+  .sec-label{margin:24px 0 6px;color:var(--faint);font-size:11px}
+  .mini-log{max-width:860px}
+  .mlog-row{display:grid;grid-template-columns:3.2ch 7ch minmax(0,1fr) auto;gap:10px;align-items:baseline;padding:3px 0;font-size:12px;color:var(--muted);white-space:nowrap}
+  .mlog-row .g{color:var(--signal);font-weight:700}
+  .mlog-row .h{color:var(--signal);font-size:11px}
+  .mlog-row .s{overflow:hidden;text-overflow:ellipsis;color:var(--text)}
+  .mlog-row .w{color:var(--faint);font-size:11px}
+  .mlog-row.side .g{color:var(--warn)}
+
+  /* merge */
+  .merge-wrap{flex:1;min-height:0;overflow:auto;padding:12px 16px 22px;scrollbar-width:thin;scrollbar-color:var(--bar) var(--void)}
+  .conflict-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;font-size:12px;color:var(--muted)}
+  .conflict-head strong{color:var(--text);font-size:13.5px}
+  .conflict-ctx{padding:7px 12px;background:var(--panel);color:var(--muted);font-size:12px;white-space:pre;overflow:hidden;text-overflow:ellipsis;border-top:1px solid var(--line)}
+  .conflict-ctx.after{border-top:0;border-bottom:1px solid var(--line)}
+  .merge-cols{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line)}
+  .mcol{background:var(--panel);min-width:0;display:flex;flex-direction:column;border-top:2px solid transparent}
+  .mcol.chosen{border-top-color:var(--signal)}
+  .mcol-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:5px 12px;border-bottom:1px solid var(--line);font-size:11px;color:var(--muted);white-space:nowrap}
+  .mcol.ours .mcol-head b{color:var(--add)}
+  .mcol.base .mcol-head b{color:var(--muted)}
+  .mcol.theirs .mcol-head b{color:var(--signal)}
+  .mcol.chosen .mcol-head{color:var(--text);background:var(--bar)}
+  .mcol-body{padding:8px 0;min-height:128px;overflow-x:auto;scrollbar-width:none}
+  .mcol-body::-webkit-scrollbar{display:none}
+  .mline{padding:0 12px;white-space:pre;color:var(--text);font-size:12.5px;line-height:1.65;min-height:1.65em;min-width:max-content}
+  .mcol.ours .mline.changed{background:var(--add-row)}
+  .mcol.theirs .mline.changed{background:var(--signal-row)}
+  .mcol.base .mline{color:var(--muted)}
+  .mcol .mno{display:inline-block;width:3ch;color:var(--faint);user-select:none}
+  .merge-choices{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:12px;font-size:12px}
+  .choice{padding:4px 10px;background:var(--panel);color:var(--muted);white-space:nowrap}
+  .choice:hover{color:var(--text);background:var(--bar)}
+  .choice .key{color:var(--signal);font-weight:700;margin-right:5px}
+  .choice.chosen{background:var(--signal);color:var(--signal-ink);font-weight:700}
+  .choice.chosen .key{color:var(--signal-ink)}
+  .merge-state{margin-left:auto;color:var(--faint);font-size:11.5px;white-space:nowrap}
+
+  /* bottom mode line */
+  .modebar{
+    flex:none;display:flex;align-items:stretch;justify-content:space-between;gap:16px;
+    min-height:44px;background:var(--panel);border-top:1px solid var(--line);
+  }
+  .places{display:flex;align-items:stretch;gap:1px;overflow-x:auto;scrollbar-width:none;padding:6px 8px;min-width:0}
+  .places::-webkit-scrollbar{display:none}
+  .place{
+    display:flex;align-items:baseline;gap:6px;padding:6px 9px;color:var(--muted);
+    font-size:11.5px;white-space:nowrap;flex:none;
+  }
+  .place:hover{color:var(--text);background:var(--bar)}
+  .place .k{color:var(--faint);font-size:10.5px}
+  .place .cnt{color:var(--faint);font-size:10.5px;font-variant-numeric:tabular-nums}
+  .place.active{background:var(--signal);color:var(--signal-ink);font-weight:700}
+  .place.active .k,.place.active .cnt{color:rgba(12,16,32,.62)}
+  .hints{display:flex;align-items:center;gap:12px;padding:0 16px;color:var(--faint);font-size:11px;white-space:nowrap;overflow:hidden;min-width:0}
+  .hints b{color:var(--muted);font-weight:600}
+  .hints .more{margin-left:auto;color:var(--faint)}
+
+  /* overlay */
+  .overlay{
+    position:absolute;inset:0;z-index:20;display:flex;align-items:center;justify-content:center;
+    background:rgba(7,10,17,.74);padding:24px;
+  }
+  .overlay[hidden]{display:none}
+  .modal{
+    width:min(640px,100%);max-height:100%;overflow:auto;
+    background:var(--panel);border:1px solid var(--line);padding:16px 18px 14px;
+    font-size:12px;color:var(--muted);scrollbar-width:thin;scrollbar-color:var(--bar) var(--panel);
+  }
+  .modal-title{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:12px;color:var(--text);font-size:13px;font-weight:700}
+  .modal-title .sub{color:var(--faint);font-weight:400;font-size:11px}
+  .help-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px}
+  .help-sec h3{margin:0 0 5px;color:var(--text);font-size:11.5px;font-weight:700}
+  .help-sec .row{display:grid;grid-template-columns:74px minmax(0,1fr);gap:8px;padding:1.5px 0;font-size:11.5px}
+  .help-sec .row b{color:var(--signal);font-weight:600}
+  .modal-foot{margin-top:14px;padding-top:10px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:12px;color:var(--faint);font-size:11px}
+  .modal-foot b{color:var(--muted);font-weight:600}
+  .modal-close{color:var(--muted)}
+  .modal-close:hover{color:var(--text)}
+  .commit-field{display:flex;align-items:flex-start;gap:10px;background:var(--void);border:1px solid var(--line);padding:10px 12px;margin-bottom:10px}
+  .commit-field .prompt-mark{color:var(--signal);font-weight:700;line-height:1.6}
+  .commit-field textarea{
+    flex:1;min-height:66px;resize:vertical;border:0;outline:0;background:transparent;
+    color:var(--text);font:inherit;font-size:13px;line-height:1.55;padding:0;caret-color:var(--signal);
+  }
+  .commit-field textarea::placeholder{color:var(--faint)}
+  .commit-files{display:flex;flex-direction:column;gap:2px;margin-bottom:4px}
+  .commit-files .crow{display:flex;align-items:baseline;gap:9px;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .commit-files .crow .st{color:var(--signal);font-weight:700}
+  .commit-files .crow .st.a{color:var(--add)}
+  .commit-files .crow .st.q{color:var(--warn)}
+  .commit-action{color:var(--signal);font-weight:700}
+  .commit-action:hover{color:var(--text)}
+
+  .toast{
+    position:absolute;left:50%;bottom:58px;transform:translateX(-50%);z-index:30;
+    background:var(--bar);border:1px solid var(--line);color:var(--text);
+    padding:6px 12px;font-size:11.5px;white-space:nowrap;max-width:calc(100% - 32px);overflow:hidden;text-overflow:ellipsis;
+  }
+  .toast[hidden]{display:none}
+
+  /* study notes, outside the terminal */
+  .notes{max-width:1320px;margin:0 auto;padding:26px 16px 48px}
+  .notes-grid{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:22px 36px}
+  .note h2{margin:0 0 6px;font-size:12px;font-weight:700;color:var(--text);letter-spacing:0}
+  .note p{margin:0 0 8px;color:var(--muted);font-size:11.5px;line-height:1.65;max-width:62ch}
+  .note p b{color:var(--text);font-weight:600}
+  .note code{color:var(--signal);font-size:11px}
+  .swatches{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:11px;color:var(--muted)}
+  .sw{display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+  .sw i{display:inline-block;width:10px;height:10px;border:1px solid var(--line)}
+  .keys{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px 20px;font-size:11.5px;color:var(--muted);max-width:340px}
+  .keys b{color:var(--signal);font-weight:600;display:inline-block;min-width:52px}
+  .notes-foot{margin-top:22px;padding-top:12px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;color:var(--faint);font-size:11px}
+  .notes-foot a{border-bottom-color:var(--line)}
+
+  @media (max-width:1080px){
+    .hints{display:none}
+    .modebar{min-height:42px}
+  }
+  @media (max-width:820px){
+    .studybar{padding-top:12px;padding-bottom:10px}
+    .term{height:760px;font-size:12.5px}
+    .head-row{flex-wrap:wrap;row-gap:6px}
+    .head-right{margin-left:0;width:100%;justify-content:flex-start}
+    .merge-cols{grid-template-columns:1fr}
+    .help-grid{grid-template-columns:1fr}
+    .notes-grid{grid-template-columns:1fr;gap:20px}
+    .fact{grid-template-columns:84px minmax(0,1fr)}
+  }
+  @media (max-width:560px){
+    .stage{padding:0 8px}
+    .studybar{padding-left:12px;padding-right:12px}
+    .term{height:820px;border-left:0;border-right:0}
+    .term-top,.modebar,.inspector-head{padding-left:0;padding-right:0}
+    .ctx-row,.head-row,.prompt-row{padding-left:10px;padding-right:10px}
+    .workspace .detail,.merge-wrap{padding-left:12px;padding-right:12px}
+    .ctx-row .watched{display:none}
+    .hunk-bar{padding-right:8px}
+    .side{grid-template-columns:3.2ch 1.6ch minmax(0,1fr)}
+    .code{padding-right:8px}
+    .term-mid .ticker{width:34px}
+    .mlog-row{grid-template-columns:2.4ch 7ch minmax(0,1fr)}
+    .mlog-row .w{display:none}
+    .keys{grid-template-columns:1fr}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{scroll-behavior:auto !important;transition:none !important;animation:none !important}
+  }
+</style>
+</head>
+<body>
+
+<header class="studybar">
+  <span class="mark">git-diff</span>
+  <span class="direction">redesign 01 — Ticker</span>
+  <span class="thesis">Three cells of file ticker at the margin; the patch gets the rest of the terminal.</span>
+  <nav aria-label="Design studies">
+    <a href="index.html">index</a>
+    <a href="01-ticker.html" aria-current="page">01 Ticker</a>
+    <a href="02-lens.html">02 Lens</a>
+    <a href="03-vscode-scm.html">03 VS Code</a>
+  </nav>
+</header>
+
+<main class="stage">
+  <div class="term" id="app" tabindex="-1" aria-label="git-diff TUI prototype — Ticker direction">
+    <div class="term-top">
+      <div class="prompt-row" id="promptRow" hidden>
+        <span class="slash">/</span>
+        <input id="promptInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Filter">
+        <span class="prompt-hint">enter keep · esc clear</span>
+      </div>
+      <div class="ctx-row" id="ctxRow"></div>
+      <div class="head-row" id="headRow"></div>
+    </div>
+    <div class="term-mid">
+      <nav class="ticker" id="ticker" aria-label="Navigator"></nav>
+      <section class="workspace" id="workspace" aria-label="Workspace"></section>
+    </div>
+    <footer class="modebar">
+      <nav class="places" id="placeBar" aria-label="Places"></nav>
+      <div class="hints" id="hints"></div>
+    </footer>
+    <div class="overlay" id="overlay" hidden></div>
+    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  </div>
+</main>
+
+<section class="notes" aria-label="Design notes">
+  <div class="notes-grid">
+    <div class="note">
+      <h2>What changed</h2>
+      <p><b>No sidebar, no top tab bar.</b> Files live as a three-cell ticker of status glyphs on the
+      left edge, grouped by staged / working / untracked. The selected path and its counts occupy the
+      one line above the patch, so the rail never needs width for names.</p>
+      <p><b>Focus stays in one place.</b> The ticker picks the file, the patch fills the remaining ~95%
+      of columns, and the five places sit as reverse-video cells in the bottom mode line. Hunk headers
+      and the active ticker row share the only accent, periwinkle.</p>
+      <p>It is still a plain terminal app: flat tone steps, one accent, no borders inside the body,
+      green and red only where code was added or removed. It degrades to inline on narrow screens;
+      new files always open as a single full-width column.</p>
+    </div>
+    <div class="note">
+      <h2>Palette</h2>
+      <div class="swatches">
+        <span class="sw"><i style="background:#0f1320"></i>void #0f1320</span>
+        <span class="sw"><i style="background:#151a2a"></i>panel #151a2a</span>
+        <span class="sw"><i style="background:#ddd9ce"></i>text #ddd9ce</span>
+        <span class="sw"><i style="background:#8f9dff"></i>signal #8f9dff</span>
+        <span class="sw"><i style="background:#6fcb92"></i>add #6fcb92</span>
+        <span class="sw"><i style="background:#ff837c"></i>del #ff837c</span>
+      </div>
+      <h2 style="margin-top:16px">Tradeoffs</h2>
+      <p>Filenames are not visible in the rail; recognition comes from the glyph, position and the
+      always-visible head row. With dozens of files you step with <code>j/k</code> or filter with
+      <code>/</code>. The payoff is roughly 30 extra columns for every line of the patch.</p>
+      <p>History, branches, stash and merge reuse the same shell: the ticker becomes commits, refs,
+      stashes or conflict blocks; the body becomes inspector, branch sheet, peek or three-column resolver.</p>
+    </div>
+    <div class="note">
+      <h2>Try it</h2>
+      <div class="keys">
+        <span><b>1 – 5</b> places</span>
+        <span><b>j / k</b> move item</span>
+        <span><b>n / p</b> next hunk</span>
+        <span><b>h / l</b> file in commit or stash</span>
+        <span><b>space</b> stage / unstage file</span>
+        <span><b>c</b> commit composer</span>
+        <span><b>/</b> filter the list</span>
+        <span><b>|</b> split / inline</span>
+        <span><b>o b t a</b> merge side</span>
+        <span><b>?</b> help</span>
+        <span><b>esc</b> close / clear</span>
+      </div>
+      <p style="margin-top:14px">Clickable: place cells, ticker glyphs, hunk headers, file chips,
+      merge sides, overlay actions. Typing works in the filter, commit box and index.</p>
+    </div>
+  </div>
+  <div class="notes-foot">
+    <span>git-diff · redesign study 01 / 02 · self-contained HTML · no assets, no build step</span>
+    <span><a href="02-lens.html">next: 02 Lens</a></span>
+  </div>
+</section>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ---------- data ---------- */
+
+  const H = (oldStart, newStart, ctx, lines) => ({ oldStart, newStart, ctx, lines });
+
+  const files = [
+    {
+      id: 'word', status: 'M', section: 'staged', path: 'src/diff/word.rs', lang: 'rust',
+      hunks: [
+        H(20, 20, 'const MAX_REGIONS: usize = 16;', [
+          [' ', '/// Most changed regions worth underlining in one line. Beyond this the'],
+          [' ', '/// line is mangled; one coarse range reads better.'],
+          [' ', 'const MAX_REGIONS: usize = 16;'],
+          ['-', '/// Returns byte ranges of `old` and `new` that differ.'],
+          ['+', '/// Returns byte ranges of `old` and `new` that differ, snapped.'],
+          ['+', '/// The caller picks how aggressively regions may be merged.'],
+          [' ', '///'],
+          ['-', 'pub fn emphasis(old: &str, new: &str) -> Emph {'],
+          ['+', 'pub fn emphasis(old: &str, new: &str, mode: Mode) -> Emph {'],
+          ['+', '    let limit = mode.limit(MAX_EMPHASIS_LEN);'],
+          ['-', '    if old == new || old.len() > MAX_EMPHASIS_LEN {'],
+          ['+', '    if old == new || old.len() > limit || new.len() > limit {'],
+          [' ', '        return (Vec::new(), Vec::new());'],
+          [' ', '    }'],
+        ]),
+        H(58, 61, 'fn snap_all(text: &str, regions: Vec<Range<usize>>)', [
+          [' ', '    let mut snapped: Vec<Range<usize>> = regions'],
+          [' ', '        .into_iter()'],
+          ['-', '        .map(|r| grow_to_token(text, r))'],
+          ['+', '        .map(|r| match mode {'],
+          ['+', '            Mode::Words => grow_to_token(text, r),'],
+          ['+', '            Mode::Chars => r,'],
+          ['+', '        })'],
+          [' ', '        .collect();'],
+          [' ', '    merge_overlaps(&mut snapped);'],
+        ]),
+      ]
+    },
+    {
+      id: 'cycles', status: 'A', section: 'staged', path: 'tests/cycles.rs', lang: 'rust',
+      hunks: [
+        H(1, 1, '', [
+          ['+', 'use crate::harness::{cycle, key};'],
+          ['+', ''],
+          ['+', '#[test]'],
+          ['+', 'fn enter_opens_the_selected_file() {'],
+          ['+', '    let mut app = cycle("enter", &[key("down"), key("enter")]);'],
+          ['+', '    assert_eq!(app.open_file(), "src/ui/layout.rs");'],
+          ['+', '}'],
+          ['+', ''],
+          ['+', '#[test]'],
+          ['+', 'fn escape_clears_filter_before_leaving() {'],
+          ['+', '    let mut app = cycle("escape", &[key("/"), key("escape")]);'],
+          ['+', '    assert_eq!(app.place, Place::Changes);'],
+          ['+', '}'],
+        ])
+      ]
+    },
+    {
+      id: 'layout', status: 'M', section: 'changes', path: 'src/ui/layout.rs', lang: 'rust',
+      hunks: [
+        H(22, 22, "fn seam_cell(app: &App, offset: usize, keys: bool) -> Line<'static> {", [
+          ['-', 'pub(crate) const GUTTER: u16 = 3;'],
+          ['+', 'pub(crate) const GUTTER: u16 = 1;'],
+          [' ', ''],
+          [' ', '/// One cell of the patch seam: a sign from the focused patch, or a'],
+          [' ', '/// pointer at its cursor row that leans toward the pane holding keys.'],
+          [' ', "fn seam_cell(app: &App, offset: usize, keys: bool) -> Line<'static> {"],
+          [' ', '    let theme = &app.theme;'],
+          ['-', '    let Some(diff) = app.active_diff() else {'],
+          ['+', '    let focused = app.focus == Focus::Patch;'],
+          ['+', '    let Some(diff) = app.active_diff().filter(|_| focused) else {'],
+          [' ', '        return Line::from(Span::styled("│", theme.dim));'],
+          [' ', '    };'],
+        ]),
+        H(64, 65, 'pub(crate) fn draw(frame: &mut Frame, area: Rect, app: &mut App) {', [
+          [' ', '    let chunks = Layout::vertical(['],
+          [' ', '        Constraint::Length(2),'],
+          ['-', '        Constraint::Length(3),'],
+          ['+', '        Constraint::Length(1),'],
+          [' ', '        Constraint::Min(10),'],
+          ['-', '        Constraint::Length(1),'],
+          ['+', '        Constraint::Length(2),'],
+          [' ', '    ]).split(area);'],
+        ]),
+      ]
+    },
+    {
+      id: 'status', status: 'M', section: 'changes', path: 'src/git/status.rs', lang: 'rust',
+      hunks: [
+        H(41, 41, 'impl Head {', [
+          [' ', '    pub fn label(&self) -> &str {'],
+          [' ', '        match self {'],
+          [' ', '            Head::Branch(name) => name,'],
+          ['-', '            Head::Detached(oid) => &oid[..7],'],
+          ['+', '            Head::Detached(oid) => oid.get(..7).unwrap_or(oid),'],
+          [' ', '        }'],
+          [' ', '    }'],
+          [' ', '}'],
+        ])
+      ]
+    },
+    {
+      id: 'readme', status: 'M', section: 'changes', path: 'README.md', lang: 'markdown',
+      hunks: [
+        H(3, 3, '# git-diff', [
+          [' ', "VS Code's Source Control view, in the terminal: staged/unstaged lists, per-file"],
+          ['-', 'diffs with intra-line emphasis, a commit graph, and branches, tags and stash.'],
+          ['+', 'diffs with intra-line emphasis, a commit graph, branches/tags/stash and a'],
+          ['+', 'three-pane conflict resolver — one static binary that shells out to git.'],
+          [' ', ''],
+          ['-', 'Press ? for help.'],
+          ['+', 'Press ? for the keys where you are, f to switch files.'],
+        ])
+      ]
+    },
+    {
+      id: 'notes', status: '?', section: 'untracked', path: 'notes/ticker.md', lang: 'markdown',
+      hunks: [
+        H(1, 1, '', [
+          ['+', '# Ticker notes'],
+          ['+', ''],
+          ['+', '- The ticker rail carries status, not names.'],
+          ['+', '- The full path lives in the head row.'],
+          ['+', '- Split is the default above 80 columns; inline below.'],
+        ])
+      ]
+    }
+  ];
+
+  const fileById = id => files.find(f => f.id === id);
+
+  function statsFor(file) {
+    let add = 0, del = 0;
+    for (const h of file.hunks) for (const [t] of h.lines) {
+      if (t === '+') add++;
+      if (t === '-') del++;
+    }
+    file.add = add; file.del = del;
+    return file;
+  }
+  files.forEach(statsFor);
+
+  const commits = [
+    { hash: '90ddd3e', graph: '●', subject: 'ui: one-cell seam and a named active file', author: 'git-diff tests', date: 'Nov 16, 22:41', rel: '2 days ago', refs: ['HEAD → main'], files: ['layout', 'status'] },
+    { hash: '2f1c9aa', graph: '●', subject: 'diff: snap emphasis regions to token edges', author: 'git-diff tests', date: 'Nov 15, 18:06', rel: '3 days ago', refs: [], files: ['word'] },
+    { hash: '5e81c0a', graph: '│●', subject: 'bench: token regions on 4k lines', author: 'A. Sokolova', date: 'Nov 14, 11:20', rel: '4 days ago', refs: ['feature/tokenizer'], files: ['word', 'cycles'], side: true },
+    { hash: 'c8e41d2', graph: '●│', subject: 'git: humanise detached HEAD labels', author: 'git-diff tests', date: 'Nov 13, 09:14', rel: '5 days ago', refs: [], files: ['status'] },
+    { hash: 'b71a0f3', graph: '●│', subject: 'docs: name the keys where you are', author: 'M. Ivanov', date: 'Nov 12, 16:40', rel: '6 days ago', refs: [], files: ['readme'] },
+    { hash: '41d90aa', graph: '●/', subject: 'initial skeleton', author: 'git-diff tests', date: 'Nov 11, 10:02', rel: '2 weeks ago', refs: ['v0.1.0'], files: ['readme', 'cycles'] },
+  ];
+
+  const branches = [
+    { id: 'main', kind: 'local', symbol: '●', name: 'main', upstream: 'origin/main', ahead: 2, behind: 0, head: '90ddd3e', subject: 'ui: one-cell seam and a named active file', current: true, sync: 'ahead of origin/main by 2 commits', merged: 'current branch', commits: ['90ddd3e', '2f1c9aa', 'c8e41d2', 'b71a0f3'] },
+    { id: 'feature/tokenizer', kind: 'local', symbol: '●', name: 'feature/tokenizer', upstream: 'origin/feature/tokenizer', ahead: 1, behind: 1, head: '5e81c0a', subject: 'bench: token regions on 4k lines', sync: 'diverged: 1 ahead, 1 behind', merged: 'not merged into main', commits: ['5e81c0a', '2f1c9aa'] },
+    { id: 'fix/emphasis-snap', kind: 'local', symbol: '●', name: 'fix/emphasis-snap', upstream: '', ahead: 1, behind: 0, head: 'b71a0f3', subject: 'docs: name the keys where you are', sync: 'no upstream configured', merged: '1 commit ahead of main', commits: ['b71a0f3'] },
+    { id: 'origin/main', kind: 'remote', symbol: '○', name: 'origin/main', upstream: '', ahead: 0, behind: 0, head: '2f1c9aa', subject: 'diff: snap emphasis regions to token edges', sync: 'remote-tracking ref', merged: '2 commits behind local main', commits: ['2f1c9aa', 'c8e41d2', 'b71a0f3'] },
+    { id: 'origin/feature/tokenizer', kind: 'remote', symbol: '○', name: 'origin/feature/tokenizer', upstream: '', ahead: 0, behind: 0, head: '41d90aa', subject: 'initial skeleton', sync: 'remote-tracking ref', merged: '1 commit behind local feature/tokenizer', commits: ['41d90aa'] },
+    { id: 'v0.1.0', kind: 'tag', symbol: '◆', name: 'v0.1.0', upstream: '', ahead: 0, behind: 0, head: '41d90aa', subject: 'initial skeleton', sync: 'annotated tag', merged: 'points at 41d90aa', commits: ['41d90aa'] },
+  ];
+
+  const stashes = [
+    { ref: 'stash@{0}', subject: 'WIP on main: 2f1c9aa quiet frame gutters', base: 'main', when: '18 min ago', files: ['layout', 'notes'] },
+    { ref: 'stash@{1}', subject: 'WIP on feature/tokenizer: 5e81c0a bench harness', base: 'feature/tokenizer', when: 'yesterday', files: ['word', 'cycles'] },
+    { ref: 'stash@{2}', subject: 'WIP on main: 41d90aa try sidebar widths', base: 'main', when: '4 days ago', files: ['layout'] },
+  ];
+
+  const merge = {
+    path: 'src/git/merge.rs',
+    blocks: [
+      {
+        title: 'choose_side',
+        before: 'fn choose_side(block: &Conflict, style: &Style) -> Choice {',
+        after: '}',
+        ours: ['    if style.prefer_ours {', '        return Choice::Ours;', '    }', '    let fallback = Choice::Ours;', '    fallback'],
+        base: ['    let fallback = Choice::Ours;', '    fallback'],
+        theirs: ['    if style.prefer_theirs {', '        return Choice::Theirs;', '    }', '    let fallback = Choice::Theirs;', '    fallback'],
+      },
+      {
+        title: 'merge_tip',
+        before: 'fn merge_tip(head: &Head, upstream: &Upstream) -> String {',
+        after: '}',
+        ours: ['    format!("{} ↑{}", head.label(), upstream.ahead)'],
+        base: ['    head.label().to_string()'],
+        theirs: ['    format!("{} (behind {})", head.label(), upstream.behind)'],
+      },
+    ]
+  };
+
+  const PLACES = [
+    { key: 'changes', label: 'changes', num: '1' },
+    { key: 'history', label: 'history', num: '2' },
+    { key: 'branches', label: 'branches', num: '3' },
+    { key: 'stash', label: 'stash', num: '4' },
+    { key: 'merge', label: 'merge', num: '5' },
+  ];
+
+  const HINTS = {
+    changes: '<b>j/k</b> file <b>n/p</b> hunk <b>space</b> stage <b>c</b> commit <b>/</b> filter <b>|</b> split',
+    history: '<b>j/k</b> commit <b>h/l</b> file <b>n/p</b> hunk <b>|</b> split <b>/</b> filter',
+    branches: '<b>j/k</b> branch <b>enter</b> checkout <b>/</b> filter',
+    stash: '<b>j/k</b> stash <b>h/l</b> file <b>n/p</b> hunk <b>|</b> split',
+    merge: '<b>j/k</b> block <b>o</b> ours <b>b</b> base <b>t</b> theirs <b>a</b> both',
+  };
+
+  const PLACE_NOUN = { changes: 'files', history: 'commits', branches: 'branches', stash: 'stashes', merge: 'blocks' };
+
+  /* ---------- state ---------- */
+
+  const state = {
+    place: 'changes',
+    fileId: 'layout',
+    hunk: 0,
+    diffMode: 'split',
+    diffModeAuto: true,
+    commitIdx: 0,
+    commitFileIdx: 0,
+    branchId: 'main',
+    stashIdx: 0,
+    stashFileIdx: 0,
+    mergeBlock: 0,
+    mergeChoice: [null, null],
+    filter: '',
+    prompt: false,
+    overlay: null,
+    commitMsg: '',
+    toastTimer: null,
+  };
+
+  const narrowMQ = window.matchMedia('(max-width: 760px)');
+
+  /* ---------- helpers ---------- */
+
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  const passesFilter = (text) => {
+    const terms = state.filter.toLowerCase().split(/\s+/).filter(Boolean);
+    const hay = String(text).toLowerCase();
+    return terms.every(t => hay.includes(t));
+  };
+
+  function visibleFiles() { return files.filter(f => passesFilter(f.path)); }
+  function visibleCommits() { return commits.filter(c => passesFilter(c.subject + ' ' + c.hash + ' ' + c.author)); }
+  function visibleBranches() { return branches.filter(b => passesFilter(b.name)); }
+  function visibleStashes() { return stashes.filter(s => passesFilter(s.ref + ' ' + s.subject)); }
+
+  function currentFile() {
+    const list = visibleFiles();
+    return list.find(f => f.id === state.fileId) || list[0] || null;
+  }
+  function currentCommit() {
+    const list = visibleCommits();
+    if (!list.length) return null;
+    if (!list.includes(commits[state.commitIdx])) state.commitIdx = commits.indexOf(list[0]);
+    return commits[state.commitIdx];
+  }
+  function currentBranch() {
+    const list = visibleBranches();
+    return list.find(b => b.id === state.branchId) || list[0] || null;
+  }
+  function currentStash() {
+    const list = visibleStashes();
+    if (!list.length) return null;
+    if (!list.includes(stashes[state.stashIdx])) state.stashIdx = stashes.indexOf(list[0]);
+    return stashes[state.stashIdx];
+  }
+  function currentStashFile(s) {
+    if (!s) return null;
+    const id = s.files[Math.min(state.stashFileIdx, s.files.length - 1)];
+    return fileById(id);
+  }
+  function currentCommitFile(c) {
+    if (!c) return null;
+    const id = c.files[Math.min(state.commitFileIdx, c.files.length - 1)];
+    return fileById(id);
+  }
+  function currentDiffFile() {
+    if (state.place === 'changes') return currentFile();
+    if (state.place === 'history') return currentCommitFile(currentCommit());
+    if (state.place === 'stash') return currentStashFile(currentStash());
+    return null;
+  }
+
+  function hunkRange(h) {
+    let o = 0, n = 0;
+    for (const [t] of h.lines) { if (t !== '+') o++; if (t !== '-') n++; }
+    const os = o === 0 ? 0 : h.oldStart;
+    return `@@ -${os},${o} +${h.newStart},${n} @@`;
+  }
+
+  function isNewFile(f) {
+    return !!f && (f.status === 'A' || f.status === '?');
+  }
+
+  function effMode(f) {
+    if (isNewFile(f)) return 'inline';
+    if (state.diffModeAuto && narrowMQ.matches) return 'inline';
+    return state.diffMode;
+  }
+
+  function sectionName(sec) {
+    return sec === 'staged' ? 'staged' : sec === 'changes' ? 'working' : 'untracked';
+  }
+
+  function splitPath(path) {
+    const i = path.lastIndexOf('/');
+    return i < 0 ? ['', path] : [path.slice(0, i + 1), path.slice(i + 1)];
+  }
+
+  function statusClass(status) {
+    if (status === 'A') return 's-add';
+    if (status === 'D') return 's-del';
+    if (status === '?' || status === 'U') return 's-untracked';
+    return '';
+  }
+
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.hidden = false;
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => { el.hidden = true; }, 1900);
+  }
+
+  /* ---------- word-level emphasis ---------- */
+
+  function tokenize(s) {
+    return s.match(/\s+|[A-Za-z0-9_]+|[^\sA-Za-z0-9_]/g) || [];
+  }
+
+  function lcsMark(a, b) {
+    const A = tokenize(a), B = tokenize(b);
+    const n = A.length, m = B.length;
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const keepA = new Array(n).fill(false), keepB = new Array(m).fill(false);
+    let i = 0, j = 0;
+    while (i < n && j < m) {
+      if (A[i] === B[j]) { keepA[i] = keepB[j] = true; i++; j++; }
+      else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+      else j++;
+    }
+    const pack = (tokens, keep, cls) => {
+      let out = '', buf = '', hot = false;
+      const flush = () => { if (buf) { out += hot ? `<span class="${cls}">${esc(buf)}</span>` : esc(buf); buf = ''; } };
+      for (let k = 0; k < tokens.length; k++) {
+        const h = !keep[k];
+        if (h !== hot) { flush(); hot = h; }
+        buf += tokens[k];
+      }
+      flush();
+      return out;
+    };
+    return { oldHtml: pack(A, keepA, 'w-del'), newHtml: pack(B, keepB, 'w-add') };
+  }
+
+  function wordBag(text) {
+    const bag = new Map();
+    for (const tok of tokenize(text)) {
+      if (!/[A-Za-z0-9_]/.test(tok)) continue;
+      bag.set(tok, (bag.get(tok) || 0) + 1);
+    }
+    return bag;
+  }
+
+  function lineSimilarity(a, b) {
+    const A = wordBag(a), B = wordBag(b);
+    let shared = 0;
+    for (const [tok, n] of A) shared += Math.min(n, B.get(tok) || 0);
+    return shared;
+  }
+
+  function alignBlock(dels, adds) {
+    const n = dels.length, m = adds.length;
+    const sim = Array.from({ length: n }, (_, i) => Array.from({ length: m }, (_, j) => lineSimilarity(dels[i].text, adds[j].text)));
+    const dp = Array.from({ length: n + 1 }, () => new Float32Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        const paired = sim[i][j] > 0 ? dp[i + 1][j + 1] + sim[i][j] + 0.5 : -1;
+        dp[i][j] = Math.max(paired, dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    const rows = [];
+    let i = 0, j = 0;
+    while (i < n || j < m) {
+      const paired = i < n && j < m && sim[i][j] > 0 && dp[i][j] === dp[i + 1][j + 1] + sim[i][j] + 0.5;
+      if (paired) { rows.push({ left: dels[i], right: adds[j] }); i++; j++; }
+      else if (j >= m || (i < n && dp[i + 1][j] >= dp[i][j + 1])) { rows.push({ left: dels[i], right: null }); i++; }
+      else { rows.push({ left: null, right: adds[j] }); j++; }
+    }
+    return rows;
+  }
+
+  function pairRows(h) {
+    const rows = [];
+    let o = h.oldStart, n = h.newStart, i = 0;
+    while (i < h.lines.length) {
+      const [t, text] = h.lines[i];
+      if (t === ' ') {
+        rows.push({ type: 'ctx', oldNo: o++, newNo: n++, text });
+        i++;
+      } else {
+        const dels = [], adds = [];
+        while (i < h.lines.length && h.lines[i][0] === '-') { dels.push({ no: o++, text: h.lines[i][1] }); i++; }
+        while (i < h.lines.length && h.lines[i][0] === '+') { adds.push({ no: n++, text: h.lines[i][1] }); i++; }
+        for (const pair of alignBlock(dels, adds)) rows.push({ type: 'change', left: pair.left, right: pair.right });
+      }
+    }
+    return rows;
+  }
+
+  /* ---------- diff rendering ---------- */
+
+  function renderSide(kind, no, sign, codeHtml) {
+    return `<div class="side ${kind}"><span class="no">${no ?? ''}</span><span class="sign">${sign || ' '}</span><span class="code">${codeHtml}</span></div>`;
+  }
+
+  function renderDiffHTML(file, opts = {}) {
+    const mode = opts.mode || effMode(file);
+    const activeHunk = Math.min(state.hunk, file.hunks.length - 1);
+    const showNew = isNewFile(file);
+    const basePath = splitPath(file.path)[1];
+
+    let headHTML;
+    if (mode === 'split' && !showNew) {
+      headHTML = `<div class="diff-head">
+        <div><span class="prefix">a/</span>${esc(file.path)}<span class="side-label">old</span></div>
+        <div><span class="prefix">b/</span>${esc(file.path)}<span class="side-label">new</span></div>
+      </div>`;
+    } else {
+      headHTML = `<div class="diff-head">
+        <div><span class="prefix">${showNew ? 'new file · ' : 'b/'}</span>${esc(file.path)}<span class="side-label">${showNew ? 'all added' : effMode(file)}</span></div>
+      </div>`;
+    }
+
+    let body = '';
+    file.hunks.forEach((h, hi) => {
+      const active = hi === activeHunk;
+      body += `<button class="hunk-bar ${active ? 'active' : ''}" data-act="hunk" data-hunk="${hi}" title="Select hunk ${hi + 1}">
+        <span class="caret">▌</span><span class="range">${esc(hunkRange(h))}</span>${h.ctx ? `<span class="ctx">${esc(h.ctx)}</span>` : ''}
+      </button>`;
+      const rows = pairRows(h);
+      if (mode === 'split' && !showNew) {
+        for (const r of rows) {
+          if (r.type === 'ctx') {
+            body += `<div class="drow">
+              ${renderSide('', r.oldNo, ' ', esc(r.text))}
+              <span class="seam" aria-hidden="true"></span>
+              ${renderSide('', r.newNo, ' ', esc(r.text))}
+            </div>`;
+          } else {
+            let leftHtml = '', rightHtml = '';
+            if (r.left && r.right) {
+              const mark = lcsMark(r.left.text, r.right.text);
+              leftHtml = renderSide('del', r.left.no, '-', mark.oldHtml);
+              rightHtml = renderSide('add', r.right.no, '+', mark.newHtml);
+            } else if (r.left) {
+              leftHtml = renderSide('del', r.left.no, '-', esc(r.left.text));
+              rightHtml = renderSide('blank', '', ' ', '&nbsp;');
+            } else {
+              leftHtml = renderSide('blank', '', ' ', '&nbsp;');
+              rightHtml = renderSide('add', r.right.no, '+', esc(r.right.text));
+            }
+            body += `<div class="drow">${leftHtml}<span class="seam" aria-hidden="true"></span>${rightHtml}</div>`;
+          }
+        }
+      } else {
+        for (const r of rows) {
+          if (r.type === 'ctx') {
+            body += `<div class="irow"><span class="no">${r.oldNo}</span><span class="no">${r.newNo}</span><span class="sign"> </span><span class="code">${esc(r.text)}</span></div>`;
+          } else {
+            let codeL = '', codeR = '', mark = null;
+            if (r.left && r.right) mark = lcsMark(r.left.text, r.right.text);
+            if (r.left) {
+              codeL = mark ? mark.oldHtml : esc(r.left.text);
+              body += `<div class="irow del"><span class="no">${r.left.no}</span><span class="no"></span><span class="sign">-</span><span class="code">${codeL}</span></div>`;
+            }
+            if (r.right) {
+              codeR = mark ? mark.newHtml : esc(r.right.text);
+              body += `<div class="irow add"><span class="no"></span><span class="no">${r.right.no}</span><span class="sign">+</span><span class="code">${codeR}</span></div>`;
+            }
+          }
+        }
+      }
+    });
+
+    const classes = `diff${effMode(file) === 'inline' || showNew ? ' inline' : ''}${showNew ? ' newfile' : ''}`;
+    return `<div class="${classes}" aria-label="${esc(basePath)} patch">${headHTML}<div class="diff-scroll">${body}</div></div>`;
+  }
+
+  /* ---------- header + ticker data ---------- */
+
+  function renderCtxRow() {
+    const left = `<div class="left">
+      <span class="repo">git-diff</span>
+      <span class="sep">/</span>
+      <span class="branch">main</span>
+      <span class="sep">→</span>
+      <span>origin/main</span>
+      <span class="sep">↑2 ↓0</span>
+    </div>`;
+    const filter = state.filter ? `<span class="sep">·</span><span class="trunc">/${esc(state.filter)}</span>` : '';
+    const right = `<div class="right">${filter}<span class="watched">watched</span></div>`;
+    $('#ctxRow').innerHTML = left + right;
+  }
+
+  function layoutButton(file) {
+    if (!file) return '';
+    if (isNewFile(file)) return `<span class="head-meta">new file</span>`;
+    const mode = effMode(file);
+    return `<button class="head-btn" data-act="layout-toggle" title="Toggle split / inline (|)"><span class="key">|</span> ${mode}</button>`;
+  }
+
+  function renderHead() {
+    const el = $('#headRow');
+    if (state.place === 'changes') {
+      const f = currentFile();
+      if (!f) { el.innerHTML = `<span class="head-title">changes</span><span class="head-meta">no match for “${esc(state.filter)}”</span>`; return; }
+      const [dir, base] = splitPath(f.path);
+      const hunkPos = f.hunks.length > 1 ? `hunk ${Math.min(state.hunk, f.hunks.length - 1) + 1}/${f.hunks.length}` : '';
+      el.innerHTML = `
+        <span class="sigil ${statusClass(f.status)}">${esc(f.status)}</span>
+        <span class="head-title"><span class="dir">${esc(dir)}</span>${esc(base)}</span>
+        <span class="tag ${f.section === 'staged' ? 'signal' : ''}">${sectionName(f.section)}</span>
+        <span class="stat"><span class="plus">+${f.add}</span> <span class="minus">−${f.del}</span></span>
+        <span class="head-right">
+          ${hunkPos ? `<span>${hunkPos}</span>` : ''}
+          ${layoutButton(f)}
+          <button class="head-btn" data-act="filter-open" title="Filter files (/)"><span class="key">/</span> filter</button>
+        </span>`;
+    } else if (state.place === 'history') {
+      const act = $('.term').getAttribute('data-x');
+      el.innerHTML = `
+        <span class="head-title">history</span>
+        <span class="head-meta">${visibleCommits().length} of ${commits.length} commits</span>
+        <span class="head-right">${layoutButton(currentCommitFile(currentCommit()))}
+          <button class="head-btn" data-act="filter-open" title="Filter commits (/)"><span class="key">/</span> filter</button>
+        </span>`;
+    } else if (state.place === 'branches') {
+      const local = branches.filter(b => b.kind === 'local').length;
+      const remote = branches.filter(b => b.kind === 'remote').length;
+      const tags = branches.filter(b => b.kind === 'tag').length;
+      el.innerHTML = `
+        <span class="head-title">branches</span>
+        <span class="head-meta">${local} local · ${remote} remote · ${tags} tag${tags === 1 ? '' : 's'}</span>
+        <span class="head-right"><button class="head-btn" data-act="filter-open" title="Filter branches (/)"><span class="key">/</span> filter</button></span>`;
+    } else if (state.place === 'stash') {
+      el.innerHTML = `
+        <span class="head-title">stash</span>
+        <span class="head-meta">${visibleStashes().length} of ${stashes.length} entries</span>
+        <span class="head-right">${layoutButton(currentStashFile(currentStash()))}</span>`;
+    } else {
+      const resolved = state.mergeChoice.filter(Boolean).length;
+      el.innerHTML = `
+        <span class="head-title">merge</span>
+        <span class="tag warn">MERGING</span>
+        <span class="head-meta">${esc(merge.path)} · ${resolved} of ${merge.blocks.length} blocks resolved</span>
+        <span class="head-right"><span>o/b/t/a choose</span></span>`;
+    }
+  }
+
+  function railModel() {
+    if (state.place === 'changes') {
+      const vis = visibleFiles();
+      const groups = ['staged', 'changes', 'untracked'].map(sec => ({
+        key: sec,
+        items: vis.filter(f => f.section === sec).map(f => ({
+          id: f.id, glyph: f.status, active: currentFile() && currentFile().id === f.id,
+          title: `${f.path} · ${f.status === '?' ? 'untracked' : sectionName(f.section)}`,
+        }))
+      })).filter(g => g.items.length);
+      return groups;
+    }
+    if (state.place === 'history') {
+      const cur = currentCommit();
+      const items = visibleCommits().map(c => ({
+        id: c.hash, glyph: c.graph, active: cur && c.hash === cur.hash,
+        title: `${c.hash} ${c.subject}`,
+      }));
+      return items.length ? [{ key: 'commits', items }] : [];
+    }
+    if (state.place === 'branches') {
+      const cur = currentBranch();
+      const groups = [['local', 'local'], ['remote', 'remotes'], ['tag', 'tags']].map(([kind]) => ({
+        key: kind,
+        items: visibleBranches().filter(b => b.kind === kind).map(b => ({
+          id: b.id, glyph: b.symbol, active: cur && b.id === cur.id, title: b.name,
+        }))
+      })).filter(g => g.items.length);
+      return groups;
+    }
+    if (state.place === 'stash') {
+      const cur = currentStash();
+      const items = visibleStashes().map(s => ({
+        id: s.ref, glyph: '▣', active: cur && s.ref === cur.ref, title: `${s.ref} ${s.subject}`,
+      }));
+      return items.length ? [{ key: 'stashes', items }] : [];
+    }
+    const items = merge.blocks.map((b, i) => ({
+      id: 'block-' + i, glyph: state.mergeChoice[i] ? '✓' : String(i + 1), active: state.mergeBlock === i,
+      resolved: !!state.mergeChoice[i], title: `${merge.path} · conflict block ${i + 1}: ${b.title}`,
+    }));
+    return [{ key: 'blocks', items }];
+  }
+
+  function renderTicker() {
+    const el = $('#ticker');
+    const groups = railModel();
+    if (!groups.length) { el.innerHTML = `<div class="tick-empty">∅</div>`; return; }
+    let html = '';
+    groups.forEach((g, gi) => {
+      if (gi > 0) html += `<div class="tick-group" aria-hidden="true"></div>`;
+      for (const it of g.items) {
+        html += `<button class="tick-row ${it.active ? 'active' : ''} ${it.resolved ? 'resolved' : ''}" data-act="rail" data-id="${esc(it.id)}" title="${esc(it.title)}" aria-label="${esc(it.title)}" ${it.active ? 'aria-current="true"' : ''}>${esc(it.glyph)}</button>`;
+      }
+    });
+    el.innerHTML = html;
+  }
+
+  /* ---------- workspace rendering ---------- */
+
+  function renderChangesWorkspace() {
+    const f = currentFile();
+    if (!f) {
+      return `<div class="empty"><strong>No files match “${esc(state.filter)}”.</strong>Press <span class="key">esc</span> to clear the filter, or <span class="key">/</span> to edit it.</div>`;
+    }
+    return renderDiffHTML(f);
+  }
+
+  function renderHistoryWorkspace() {
+    const c = currentCommit();
+    if (!c) return `<div class="empty"><strong>No commits match “${esc(state.filter)}”.</strong>Press <span class="key">esc</span> to clear the filter.</div>`;
+    state.commitFileIdx = Math.min(state.commitFileIdx, c.files.length - 1);
+    const f = fileById(c.files[state.commitFileIdx]);
+    let add = 0, del = 0;
+    for (const id of c.files) { add += fileById(id).add; del += fileById(id).del; }
+    const chips = c.files.map((id, i) => {
+      const cf = fileById(id);
+      const cls = cf.status === 'A' || cf.status === '?' ? 'a' : cf.status === 'M' ? '' : 'q';
+      return `<button class="fchip ${i === state.commitFileIdx ? 'active' : ''}" data-act="commit-file" data-i="${i}">
+        <span class="st ${cls}">${cf.status}</span><span>${esc(cf.path)}</span>
+        <span class="stat"><span class="plus">+${cf.add}</span> <span class="minus">−${cf.del}</span></span>
+      </button>`;
+    }).join('');
+    return `<div class="inspector-head">
+        <div class="commit-line">
+          <span class="hash">${esc(c.hash)}</span>
+          <span class="commit-subject">${esc(c.subject)}</span>
+          ${c.refs.map(r => `<span class="ref-pill">${esc(r)}</span>`).join('')}
+        </div>
+        <div class="commit-meta">
+          <span>${esc(c.author)}</span><span class="dot">·</span><span>${esc(c.date)}</span><span class="dot">·</span><span>${esc(c.rel)}</span>
+          <span class="right">${c.files.length} file${c.files.length === 1 ? '' : 's'} <span class="stat"><span class="plus">+${add}</span> <span class="minus">−${del}</span></span></span>
+        </div>
+      </div>
+      <div class="file-rail-row">${chips}</div>
+      ${renderDiffHTML(f)}`;
+  }
+
+  function renderBranchesWorkspace() {
+    const b = currentBranch();
+    if (!b) return `<div class="empty"><strong>No branches match “${esc(state.filter)}”.</strong>Press <span class="key">esc</span> to clear the filter.</div>`;
+    const kindLabel = b.kind === 'local' ? 'local branch' : b.kind === 'remote' ? 'remote-tracking' : 'tag';
+    const rows = b.commits.map(hash => {
+      const c = commits.find(x => x.hash === hash);
+      if (!c) return '';
+      return `<div class="mlog-row ${c.side ? 'side' : ''}">
+        <span class="g">${esc(c.graph)}</span><span class="h">${esc(c.hash)}</span>
+        <span class="s">${esc(c.subject)}</span><span class="w">${esc(c.rel)}</span>
+      </div>`;
+    }).join('');
+    return `<div class="detail">
+      <div class="detail-title"><span class="bsym">${b.symbol}</span><span>${esc(b.name)}</span>${b.current ? '<span class="tag signal">HEAD</span>' : ''}<span class="tag">${kindLabel}</span></div>
+      <div class="detail-sub">${b.upstream ? `tracks ${esc(b.upstream)} · ↑${b.ahead} ↓${b.behind}` : b.sync}</div>
+      <div class="facts">
+        <div class="fact"><span class="k">head</span><span class="v"><span class="hash">${esc(b.head)}</span> ${esc(b.subject)}</span></div>
+        <div class="fact"><span class="k">sync</span><span class="v ${b.kind === 'remote' ? 'dim' : ''}">${esc(b.sync)}</span></div>
+        <div class="fact"><span class="k">relative</span><span class="v dim">${esc(b.merged)}</span></div>
+        <div class="fact"><span class="k">actions</span><span class="v dim">enter checkout · m merge · r rebase · d delete · U upstream</span></div>
+      </div>
+      <div class="sec-label">recent commits on this ref</div>
+      <div class="mini-log">${rows}</div>
+    </div>`;
+  }
+
+  function renderStashWorkspace() {
+    const s = currentStash();
+    if (!s) return `<div class="empty"><strong>No stashes match “${esc(state.filter)}”.</strong>Press <span class="key">esc</span> to clear the filter.</div>`;
+    state.stashFileIdx = Math.min(state.stashFileIdx, s.files.length - 1);
+    let add = 0, del = 0;
+    for (const id of s.files) { add += fileById(id).add; del += fileById(id).del; }
+    const chips = s.files.map((id, i) => {
+      const cf = fileById(id);
+      const cls = cf.status === 'A' || cf.status === '?' ? 'a' : cf.status === 'M' ? '' : 'q';
+      return `<button class="fchip ${i === state.stashFileIdx ? 'active' : ''}" data-act="stash-file" data-i="${i}">
+        <span class="st ${cls}">${cf.status}</span><span>${esc(cf.path)}</span>
+        <span class="stat"><span class="plus">+${cf.add}</span> <span class="minus">−${cf.del}</span></span>
+      </button>`;
+    }).join('');
+    return `<div class="inspector-head">
+        <div class="commit-line"><span class="hash">${esc(s.ref)}</span><span class="commit-subject">${esc(s.subject)}</span></div>
+        <div class="commit-meta"><span>on ${esc(s.base)}</span><span class="dot">·</span><span>${esc(s.when)}</span><span class="dot">·</span><span>${s.files.length} file${s.files.length === 1 ? '' : 's'}</span>
+          <span class="right stat"><span class="plus">+${add}</span> <span class="minus">−${del}</span></span></div>
+      </div>
+      <div class="file-rail-row">${chips}</div>
+      ${renderDiffHTML(fileById(s.files[state.stashFileIdx]))}`;
+  }
+
+  function renderMergeColumn(kind, label, sub, lines, baseSet, chosen) {
+    return `<div class="mcol ${kind} ${chosen ? 'chosen' : ''}">
+      <div class="mcol-head"><b>${label}</b><span>${sub}</span>${chosen ? '<span>chosen</span>' : ''}</div>
+      <div class="mcol-body">
+        ${lines.map((ln, i) => `<div class="mline ${baseSet.has(ln) ? '' : 'changed'}"><span class="mno">${String(i + 1).padStart(2, ' ')}</span>${esc(ln)}</div>`).join('')}
+      </div>
+    </div>`;
+  }
+
+  function renderMergeWorkspace() {
+    const idx = state.mergeBlock;
+    const b = merge.blocks[idx];
+    const choice = state.mergeChoice[idx];
+    const baseSet = new Set(b.base);
+    const cols = renderMergeColumn('ours', 'ours', 'HEAD', b.ours, baseSet, choice === 'o' || choice === 'a')
+      + renderMergeColumn('base', 'base', 'stage 1', b.base, baseSet, choice === 'b')
+      + renderMergeColumn('theirs', 'theirs', 'MERGE_HEAD', b.theirs, baseSet, choice === 't' || choice === 'a');
+    const opts = [['o', 'ours'], ['b', 'base'], ['t', 'theirs'], ['a', 'both']];
+    const choiceBtns = opts.map(([k, label]) => `<button class="choice ${choice === k ? 'chosen' : ''}" data-act="merge-choice" data-choice="${k}"><span class="key">${k}</span>${label}</button>`).join('');
+    const stateText = choice ? `block ${idx + 1} / ${merge.blocks.length} · ${opts.find(o => o[0] === choice)[1]}` : `block ${idx + 1} / ${merge.blocks.length} · unresolved`;
+    return `<div class="merge-wrap">
+      <div class="conflict-head"><strong>${esc(merge.path)}</strong><span class="tag warn">conflict ${idx + 1} of ${merge.blocks.length}</span><span>${esc(b.title)}</span></div>
+      <div class="conflict-ctx">${esc(b.before)}</div>
+      <div class="merge-cols">${cols}</div>
+      <div class="conflict-ctx after">${esc(b.after)}</div>
+      <div class="merge-choices">${choiceBtns}<span class="merge-state">${stateText}</span></div>
+    </div>`;
+  }
+
+  function renderWorkspace() {
+    const el = $('#workspace');
+    if (state.place === 'changes') el.innerHTML = renderChangesWorkspace();
+    else if (state.place === 'history') el.innerHTML = renderHistoryWorkspace();
+    else if (state.place === 'branches') el.innerHTML = renderBranchesWorkspace();
+    else if (state.place === 'stash') el.innerHTML = renderStashWorkspace();
+    else el.innerHTML = renderMergeWorkspace();
+  }
+
+  /* ---------- places + hints ---------- */
+
+  function placeCount(key) {
+    if (key === 'changes') return state.filter ? `${visibleFiles().length}/${files.length}` : String(files.length);
+    if (key === 'history') return state.filter ? `${visibleCommits().length}/${commits.length}` : String(commits.length);
+    if (key === 'branches') return state.filter ? `${visibleBranches().length}/${branches.length}` : String(branches.length);
+    if (key === 'stash') return state.filter ? `${visibleStashes().length}/${stashes.length}` : String(stashes.length);
+    const unresolved = state.mergeChoice.filter(x => !x).length;
+    return resolvedText(unresolved);
+  }
+  function resolvedText(unresolved) { return unresolved === 0 ? '✓' : String(merge.blocks.length); }
+
+  function renderPlaces() {
+    $('#placeBar').innerHTML = PLACES.map(p => `<button class="place ${p.key === state.place ? 'active' : ''}" data-act="place" data-place="${p.key}" ${p.key === state.place ? 'aria-current="page"' : ''}><span class="k">${p.num}</span>${p.label}<span class="cnt">${placeCount(p.key)}</span></button>`).join('');
+    $('#hints').innerHTML = HINTS[state.place] + `<span class="more"><b>1–5</b> place · <b>?</b> keys</span>`;
+  }
+
+  /* ---------- overlays ---------- */
+
+  function renderOverlay() {
+    const ov = $('#overlay');
+    if (!state.overlay) { ov.hidden = true; ov.innerHTML = ''; return; }
+    ov.hidden = false;
+    if (state.overlay === 'help') {
+      ov.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="Keyboard help">
+        <div class="modal-title"><span>keys</span><span class="sub">esc closes</span></div>
+        <div class="help-grid">
+          <div class="help-sec"><h3>everywhere</h3>
+            <div class="row"><b>1 – 5</b><span>changes · history · branches · stash · merge</span></div>
+            <div class="row"><b>j / k</b><span>move down / up in the ticker</span></div>
+            <div class="row"><b>?</b><span>this card</span></div>
+            <div class="row"><b>esc</b><span>close, or clear the filter</span></div>
+          </div>
+          <div class="help-sec"><h3>changes</h3>
+            <div class="row"><b>space</b><span>stage or unstage the active file</span></div>
+            <div class="row"><b>c</b><span>commit composer</span></div>
+            <div class="row"><b>n / p</b><span>next / previous hunk</span></div>
+            <div class="row"><b>/</b><span>filter files by path</span></div>
+            <div class="row"><b>|</b><span>split / inline diff</span></div>
+          </div>
+          <div class="help-sec"><h3>history + stash</h3>
+            <div class="row"><b>j / k</b><span>commit or stash entry</span></div>
+            <div class="row"><b>h / l</b><span>file inside the entry</span></div>
+            <div class="row"><b>n / p</b><span>hunk inside the patch</span></div>
+            <div class="row"><b>|</b><span>split / inline diff</span></div>
+            <div class="row"><b>/</b><span>filter by message or subject</span></div>
+          </div>
+          <div class="help-sec"><h3>branches + merge</h3>
+            <div class="row"><b>j / k</b><span>branch (enter checks out) or conflict block</span></div>
+            <div class="row"><b>o b t a</b><span>in merge: ours · base · theirs · both</span></div>
+            <div class="row"><b>/</b><span>filter branches by name</span></div>
+          </div>
+        </div>
+        <div class="modal-foot"><span>ticker only carries status; the path lives in the head row</span><button class="modal-close" data-act="overlay-close">close</button></div>
+      </div>`;
+      const btn = $('[data-act="overlay-close"]', ov);
+      if (btn) btn.focus({ preventScroll: true });
+    } else if (state.overlay === 'commit') {
+      const staged = files.filter(f => f.section === 'staged');
+      const rows = staged.map(f => `<div class="crow"><span class="st ${f.status === 'A' ? 'a' : f.status === '?' ? 'q' : ''}">${esc(f.status)}</span><span>${esc(f.path)}</span><span class="stat"><span class="plus">+${f.add}</span> <span class="minus">−${f.del}</span></span></div>`).join('');
+      ov.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-label="Commit">
+        <div class="modal-title"><span>commit <span class="sub">· main</span></span><span class="sub">${staged.length} file${staged.length === 1 ? '' : 's'} staged</span></div>
+        <div class="commit-field">
+          <span class="prompt-mark">›</span>
+          <textarea id="commitInput" placeholder="message — one line, present tense" aria-label="Commit message" spellcheck="false"></textarea>
+        </div>
+        <div class="commit-files">${rows || '<div class="crow">nothing is staged yet — close this and press space on a file</div>'}</div>
+        <div class="modal-foot">
+          <span><b>ctrl+enter</b> commit · <b>esc</b> cancel</span>
+          <button class="modal-close commit-action" data-act="commit-submit">commit</button>
+        </div>
+      </div>`;
+      const ta = $('#commitInput');
+      ta.value = state.commitMsg;
+      ta.focus({ preventScroll: true });
+    }
+  }
+
+  /* ---------- main render ---------- */
+
+  function render() {
+    const promptRow = $('#promptRow');
+    const ctxRow = $('#ctxRow');
+    promptRow.hidden = !state.prompt;
+    ctxRow.hidden = !!state.prompt;
+    if (!state.prompt) renderCtxRow();
+    renderHead();
+    renderTicker();
+    renderWorkspace();
+    renderPlaces();
+    renderOverlay();
+  }
+
+  /* ---------- actions ---------- */
+
+  function setPlace(key) {
+    if (state.place === key) return;
+    state.place = key;
+    state.filter = '';
+    state.prompt = false;
+    state.overlay = null;
+    state.hunk = 0;
+    closePrompt();
+    render();
+  }
+
+  function moveRail(delta) {
+    if (state.place === 'changes') {
+      const list = visibleFiles();
+      if (!list.length) return;
+      const cur = currentFile();
+      let i = list.indexOf(cur);
+      i = Math.max(0, Math.min(list.length - 1, i + delta));
+      if (list[i].id !== state.fileId) { state.fileId = list[i].id; state.hunk = 0; }
+    } else if (state.place === 'history') {
+      const list = visibleCommits();
+      if (!list.length) return;
+      const cur = currentCommit();
+      let i = commits.indexOf(cur);
+      const visibleIdx = list.indexOf(cur);
+      const nextVisible = Math.max(0, Math.min(list.length - 1, visibleIdx + delta));
+      if (nextVisible !== visibleIdx) { state.commitIdx = commits.indexOf(list[nextVisible]); state.commitFileIdx = 0; state.hunk = 0; }
+    } else if (state.place === 'branches') {
+      const list = visibleBranches();
+      if (!list.length) return;
+      const cur = currentBranch();
+      const i = Math.max(0, Math.min(list.length - 1, list.indexOf(cur) + delta));
+      state.branchId = list[i].id;
+    } else if (state.place === 'stash') {
+      const list = visibleStashes();
+      if (!list.length) return;
+      const cur = currentStash();
+      let i = Math.max(0, Math.min(list.length - 1, list.indexOf(cur) + delta));
+      if (list[i] !== cur) { state.stashIdx = stashes.indexOf(list[i]); state.stashFileIdx = 0; state.hunk = 0; }
+    } else if (state.place === 'merge') {
+      state.mergeBlock = Math.max(0, Math.min(merge.blocks.length - 1, state.mergeBlock + delta));
+    }
+    render();
+  }
+
+  function moveHunk(delta) {
+    if (state.place === 'merge') { state.mergeBlock = (state.mergeBlock + delta + merge.blocks.length) % merge.blocks.length; render(); return; }
+    const f = currentDiffFile();
+    if (!f) return;
+    if (state.place === 'changes') {
+      const cur = currentFile();
+      if (cur && cur.id !== f.id) { state.fileId = cur.id; state.hunk = 0; }
+    }
+    state.hunk = (state.hunk + delta + f.hunks.length) % f.hunks.length;
+    render();
+  }
+
+  function cycleSubFile(delta) {
+    if (state.place === 'history') {
+      const c = currentCommit();
+      if (!c) return;
+      state.commitFileIdx = (state.commitFileIdx + delta + c.files.length) % c.files.length;
+      state.hunk = 0;
+      render();
+    } else if (state.place === 'stash') {
+      const s = currentStash();
+      if (!s) return;
+      state.stashFileIdx = (state.stashFileIdx + delta + s.files.length) % s.files.length;
+      state.hunk = 0;
+      render();
+    }
+  }
+
+  function toggleStaging() {
+    if (state.place !== 'changes') return;
+    const f = currentFile();
+    if (!f) return;
+    if (f.section === 'staged') {
+      f.section = 'changes';
+      if (f.status === 'A') f.status = '?';
+      toast(`unstaged ${f.path}`);
+    } else {
+      f.section = 'staged';
+      if (f.status === '?') f.status = 'A';
+      toast(`staged ${f.path}`);
+    }
+    render();
+  }
+
+  function toggleMode() {
+    if (!['changes', 'history', 'stash'].includes(state.place)) return;
+    const f = currentDiffFile();
+    if (!f || isNewFile(f)) { toast('a new file has no old side to split'); return; }
+    const cur = effMode(f);
+    state.diffModeAuto = false;
+    state.diffMode = cur === 'split' ? 'inline' : 'split';
+    render();
+  }
+
+  function mergeChoose(key) {
+    if (state.place !== 'merge') return;
+    state.mergeChoice[state.mergeBlock] = key;
+    const labels = { o: 'ours', b: 'base', t: 'theirs', a: 'both' };
+    const left = state.mergeChoice.filter(x => !x).length;
+    toast(`block ${state.mergeBlock + 1} → ${labels[key]}${left ? ` · ${left} unresolved` : ' · all conflicts resolved'}`);
+    render();
+  }
+
+  function openPrompt() {
+    if (state.place === 'merge') { toast('merge blocks are not filtered'); return; }
+    state.prompt = true;
+    const input = $('#promptInput');
+    input.placeholder = `filter ${PLACE_NOUN[state.place]}…`;
+    input.value = state.filter;
+    render();
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+
+  function closePrompt() {
+    state.prompt = false;
+    const pr = $('#promptRow');
+    if (pr) pr.hidden = true;
+  }
+
+  function promptInputChanged(value) {
+    state.filter = value;
+    if (state.place === 'changes') { /* currentFile() falls back to first match */ }
+    render();
+  }
+
+  function openCommit() {
+    if (state.place !== 'changes') { toast('commit composer lives in changes'); return; }
+    state.overlay = 'commit';
+    render();
+  }
+
+  function submitCommit() {
+    const ta = $('#commitInput');
+    if (ta) state.commitMsg = ta.value;
+    const msg = state.commitMsg.trim();
+    const staged = files.filter(f => f.section === 'staged');
+    if (!msg) { toast('write a commit message first'); if (ta) ta.focus(); return; }
+    if (!staged.length) { toast('nothing staged to commit'); return; }
+    state.overlay = null;
+    state.commitMsg = '';
+    toast(`committed ${staged.length} files · ${msg.slice(0, 38)}${msg.length > 38 ? '…' : ''}`);
+    closePrompt();
+    render();
+  }
+
+  function closeOverlay() {
+    if (!state.overlay) return;
+    if (state.overlay === 'commit') {
+      const ta = $('#commitInput');
+      if (ta) state.commitMsg = ta.value;
+    }
+    state.overlay = null;
+    render();
+    $('#app').focus({ preventScroll: true });
+  }
+
+  function setSelectionFromRail(id) {
+    if (state.place === 'changes') {
+      const f = files.find(x => x.id === id);
+      if (f) { state.fileId = id; state.hunk = 0; }
+    } else if (state.place === 'history') {
+      const i = commits.findIndex(c => c.hash === id);
+      if (i >= 0) { state.commitIdx = i; state.commitFileIdx = 0; state.hunk = 0; }
+    } else if (state.place === 'branches') {
+      state.branchId = id;
+    } else if (state.place === 'stash') {
+      const i = stashes.findIndex(s => s.ref === id);
+      if (i >= 0) { state.stashIdx = i; state.stashFileIdx = 0; state.hunk = 0; }
+    } else if (state.place === 'merge') {
+      const i = Number(String(id).replace('block-', ''));
+      if (Number.isInteger(i)) state.mergeBlock = Math.max(0, Math.min(merge.blocks.length - 1, i));
+    }
+    render();
+  }
+
+  /* ---------- events ---------- */
+
+  $('#app').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-act]');
+    if (!btn) return;
+    if (e.detail > 0 && btn.tagName === 'BUTTON') btn.blur();
+    const act = btn.dataset.act;
+    if (act === 'place') { setPlace(btn.dataset.place); return; }
+    if (act === 'rail') { setSelectionFromRail(btn.dataset.id); return; }
+    if (act === 'layout-toggle') { toggleMode(); return; }
+    if (act === 'filter-open') { openPrompt(); return; }
+    if (act === 'hunk') {
+      state.hunk = Number(btn.dataset.hunk);
+      render();
+      return;
+    }
+    if (act === 'commit-file') { state.commitFileIdx = Number(btn.dataset.i); state.hunk = 0; render(); return; }
+    if (act === 'stash-file') { state.stashFileIdx = Number(btn.dataset.i); state.hunk = 0; render(); return; }
+    if (act === 'merge-choice') { mergeChoose(btn.dataset.choice); return; }
+    if (act === 'overlay-close') { closeOverlay(); return; }
+    if (act === 'commit-submit') { submitCommit(); return; }
+  });
+
+  $('#promptInput').addEventListener('input', (e) => promptInputChanged(e.target.value));
+  $('#promptInput').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault(); e.stopPropagation();
+      state.prompt = false;
+      const val = e.target.value;
+      state.filter = val.trim();
+      render();
+      $('#app').focus({ preventScroll: true });
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      state.prompt = false;
+      state.filter = '';
+      e.target.value = '';
+      render();
+      $('#app').focus({ preventScroll: true });
+    }
+  });
+
+  window.addEventListener('keydown', (e) => {
+    const t = e.target;
+    const tag = t && t.tagName;
+    if (state.overlay) {
+      if (state.overlay === 'help') {
+        if (e.key === 'Escape' || e.key === '?') { e.preventDefault(); closeOverlay(); }
+        return;
+      }
+      if (state.overlay === 'commit') {
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeOverlay(); }
+        else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitCommit(); }
+        return;
+      }
+    }
+    if (tag === 'INPUT' || tag.toUpperCase() === 'TEXTAREA') return;
+    if (tag === 'BUTTON' && (e.key === ' ' || e.key === 'Enter')) return;
+    if (tag === 'A' && e.key === 'Enter') return;
+
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key;
+
+    if (k === '1' || k === '2' || k === '3' || k === '4' || k === '5') {
+      e.preventDefault(); setPlace(PLACES[Number(k) - 1].key); return;
+    }
+    if (k === '?') { e.preventDefault(); state.overlay = 'help'; render(); return; }
+    if (k === 'Escape') {
+      e.preventDefault();
+      if (state.prompt) { closePrompt(); state.filter = ''; $('#promptInput').value = ''; render(); return; }
+      if (state.filter) { state.filter = ''; render(); return; }
+      return;
+    }
+    if (k === 'j' || k === 'ArrowDown') { e.preventDefault(); moveRail(1); return; }
+    if (k === 'k' || k === 'ArrowUp') { e.preventDefault(); moveRail(-1); return; }
+    if (k === 'n') { e.preventDefault(); moveHunk(1); return; }
+    if (k === 'p') { e.preventDefault(); moveHunk(-1); return; }
+    if (k === 'h' || k === 'ArrowLeft') { e.preventDefault(); cycleSubFile(-1); return; }
+    if (k === 'l' || k === 'ArrowRight') { e.preventDefault(); cycleSubFile(1); return; }
+    if (k === ' ') { e.preventDefault(); toggleStaging(); return; }
+    if (k === 'c') { e.preventDefault(); openCommit(); return; }
+    if (k === '|') { e.preventDefault(); toggleMode(); return; }
+    if (k === '/') { e.preventDefault(); openPrompt(); return; }
+    if (state.place === 'merge') {
+      if (k === 'o' || k === 'b' || k === 't' || k === 'a') { e.preventDefault(); mergeChoose(k); return; }
+    }
+    if (k === 'Enter' && state.place === 'branches') {
+      e.preventDefault();
+      const b = currentBranch();
+      if (b) toast(`checkout ${b.name} · working tree clean enough`);
+      return;
+    }
+  });
+
+  narrowMQ.addEventListener('change', () => {
+    if (!state.overlay && ['changes', 'history', 'stash'].includes(state.place)) render();
+  });
+
+  render();
+  $('#app').focus({ preventScroll: true });
+})();
+</script>
+</body>
+</html>

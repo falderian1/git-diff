@@ -1,8 +1,8 @@
 # Packaging
 
-Three recipes. `packaging/local/` installs the checkout you are standing in —
+Three recipes. The root `PKGBUILD` installs the checkout you are standing in —
 that is the one that works before anything is tagged or pushed; the two AUR
-recipes are for publishing.
+recipes under `packaging/` are for publishing.
 
 Two *published* Arch packages, deliberately: most people should never install a
 Rust toolchain to run a TUI.
@@ -15,11 +15,15 @@ Rust toolchain to run a TUI.
 ### Install what is in front of you
 
 ```sh
-cd packaging/local
+cd /path/to/git-diff
 makepkg -si          # -i needs sudo; without it you only get the .pkg.tar.zst
+# or with yay:
+yay -Bi /path/to/git-diff
 ```
 
-The result is linked statically (`-C target-feature=+crt-static` against the
+Tests are not run by `makepkg` (they compile every test binary in release
+mode and made local installs take minutes); run `cargo test` yourself or let
+CI do it. The result is linked statically (`-C target-feature=+crt-static` against the
 host libc, no musl toolchain needed), so `ldd` reports "statically linked" and
 the installed binary does not care which glibc the machine has. Two things in
 `makepkg.conf` break that link and are handled in the recipe:

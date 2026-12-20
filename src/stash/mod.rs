@@ -9,6 +9,7 @@ use crate::diff::unified::{self, FilePatch};
 use crate::diff::view::Layout as DiffLayout;
 use crate::git::repo::Repo;
 use crate::git::stash::{Entry, Scope};
+use crate::syntax::SyntaxSource;
 
 /// One file of a stash, with the numbers the peek list shows.
 pub struct PeekFile {
@@ -17,6 +18,7 @@ pub struct PeekFile {
     pub deletions: u64,
     pub binary: bool,
     pub patch: FilePatch,
+    pub source: SyntaxSource,
 }
 
 /// The peek pane: the files a stash touched, and the selected one's patch.
@@ -153,8 +155,34 @@ impl Stash {
         self.selected_entry().map(|entry| entry.reference.as_str())
     }
 
-    /// Fill the list's per-entry `stats`, one `git stash show --shortstat` per
-    /// entry. Called on load, not per frame.
+    /// Fill the per-entry stats only for rows currently on screen. One git
+    /// process per visible stash instead of one per stash in the whole stack.
+    /// Returns whether any row gained stats (the renderer should repaint).
+    pub fn load_visible_stats(&mut self, repo: &Repo, height: usize) -> bool {
+        let rows = height.max(1);
+        let start = self.offset.min(self.visible.len());
+        let end = (start + rows).min(self.visible.len());
+        let indices: Vec<usize> = self.visible[start..end]
+            .iter()
+            .copied()
+            .filter(|index| {
+                self.entries
+                    .get(*index)
+                    .is_some_and(|entry| entry.stats.is_none())
+            })
+            .collect();
+        let mut changed = false;
+        for index in indices {
+            if let Ok(stats) = repo.stash_stats(&self.entries[index].reference) {
+                self.entries[index].stats = Some(stats);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Fill stats for every entry. Kept for callers that want the whole stack
+    /// (tests, one-shot reports); the UI uses [`Self::load_visible_stats`].
     pub fn load_stats(&mut self, repo: &Repo) {
         for entry in &mut self.entries {
             if entry.stats.is_none() {
@@ -182,16 +210,29 @@ impl Stash {
         match repo.stash_diff(&reference) {
             Ok(text) => match unified::parse(&text) {
                 Ok(patches) => {
+                    let full = repo
+                        .stash_diff_full(&reference)
+                        .ok()
+                        .and_then(|text| unified::parse(&text).ok());
                     peek.files = patches
                         .into_iter()
                         .map(|patch| {
                             let (insertions, deletions) = patch.counts();
+                            let path = patch.display_path().to_owned();
+                            let source = full
+                                .as_ref()
+                                .and_then(|files| {
+                                    files.iter().find(|file| file.display_path() == path)
+                                })
+                                .map(SyntaxSource::from_patch)
+                                .unwrap_or_else(|| SyntaxSource::from_patch(&patch));
                             PeekFile {
-                                path: patch.display_path().to_owned(),
+                                path,
                                 insertions,
                                 deletions,
                                 binary: patch.binary,
                                 patch,
+                                source,
                             }
                         })
                         .collect();
@@ -215,7 +256,8 @@ impl Stash {
             return;
         };
         let patch = file.patch.clone();
-        let mut state = DiffState::new(file.path.clone(), false, patch, layout);
+        let mut state =
+            DiffState::with_source(file.path.clone(), false, patch, file.source.clone(), layout);
         state.subtitle = Some(format!("·  {}", peek.reference.clone()));
         peek.patch = Some(state);
     }
@@ -267,6 +309,13 @@ impl Stash {
         self.offset = self.offset.min(self.selected);
     }
 
+    /// Clamp the scroll offset for a viewport after the row set shrank.
+    pub fn clamp_offset_to(&mut self, height: usize) {
+        let height = height.max(1);
+        self.offset = self.offset.min(self.len().saturating_sub(height));
+        self.clamp();
+    }
+
     /// Move the peek cursor between files.
     pub fn peek_move(&mut self, delta: isize, height: usize, layout: DiffLayout) {
         let Some(peek) = &mut self.peek else {
@@ -281,6 +330,24 @@ impl Stash {
             return;
         }
         peek.selected = next;
+        let height = height.max(1);
+        if peek.selected < peek.offset {
+            peek.offset = peek.selected;
+        } else if peek.selected >= peek.offset + height {
+            peek.offset = peek.selected + 1 - height;
+        }
+        self.open_selected_file(layout);
+    }
+
+    /// Jump the peek cursor to one end and keep that file on screen.
+    pub fn peek_edge(&mut self, end: bool, height: usize, layout: DiffLayout) {
+        let Some(peek) = &mut self.peek else {
+            return;
+        };
+        if peek.files.is_empty() {
+            return;
+        }
+        peek.selected = if end { peek.files.len() - 1 } else { 0 };
         let height = height.max(1);
         if peek.selected < peek.offset {
             peek.offset = peek.selected;

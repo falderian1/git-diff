@@ -21,18 +21,18 @@ use std::sync::mpsc::{self, Receiver};
 
 use notify::{RecursiveMode, Watcher as _};
 
-/// Path fragments whose events never require a refresh.
+/// Git-internal path fragments whose events never require a refresh.
 ///
 /// Compared as a substring of the event path, including the surrounding
 /// separators so a directory named `objects` in the worktree is not mistaken
-/// for `.git/objects`.
-const NOISE: [&str; 6] = [
+/// for `.git/objects`. Build churn (`target/`, `node_modules/`) is matched by
+/// component against the watched root instead, so a tracked `src/target/`
+/// file stays visible.
+const NOISE: [&str; 4] = [
     "/.git/objects/",
     "/.git/logs/",
     "/.git/index.lock",
     "/.git/worktrees/",
-    "/target/",
-    "/node_modules/",
 ];
 
 /// A running recursive watch on the worktree.
@@ -48,6 +48,7 @@ impl Watcher {
     /// simply refreshes on its own timer.
     pub fn new(root: &Path) -> Result<Self, notify::Error> {
         let (tx, rx) = mpsc::channel();
+        let watch_root = root.to_path_buf();
 
         let mut watcher =
             notify::recommended_watcher(move |event: Result<notify::Event, notify::Error>| {
@@ -61,7 +62,7 @@ impl Watcher {
                 if matches!(event.kind, notify::EventKind::Access(_)) {
                     return;
                 }
-                if event.paths.iter().any(|path| is_noise(path)) {
+                if event.paths.iter().any(|path| is_noise(path, &watch_root)) {
                     return;
                 }
                 // The receiver is dropped when the app quits; a failed send is
@@ -85,9 +86,19 @@ impl Watcher {
     }
 }
 
-fn is_noise(path: &Path) -> bool {
+fn is_noise(path: &Path, root: &Path) -> bool {
     let text = path.to_string_lossy();
-    NOISE.iter().any(|fragment| text.contains(fragment))
+    if NOISE.iter().any(|fragment| text.contains(fragment)) {
+        return true;
+    }
+    // `target` and `node_modules` are churn only at the repository root: a
+    // tracked file under `src/target/` is a real edit and must refresh the view.
+    let relative = path.strip_prefix(root).unwrap_or(path);
+    let mut components = relative.components();
+    let Some(first) = components.next().and_then(|part| part.as_os_str().to_str()) else {
+        return false;
+    };
+    first == "target" || first == "node_modules"
 }
 
 #[cfg(test)]
@@ -96,14 +107,26 @@ mod tests {
 
     #[test]
     fn noise_paths_are_recognised() {
-        assert!(is_noise(Path::new("/repo/.git/objects/ab/cdef0123456789")));
-        assert!(is_noise(Path::new("/repo/.git/logs/HEAD")));
-        assert!(is_noise(Path::new("/repo/.git/index.lock")));
-        assert!(is_noise(Path::new("/repo/target/debug/build/out")));
-        assert!(is_noise(Path::new("/repo/node_modules/left-pad/index.js")));
-        assert!(!is_noise(Path::new("/repo/src/main.rs")));
-        // Only the exact `/target/` prefix is ignored: a file whose *name*
-        // starts with "target" is a normal edit.
-        assert!(!is_noise(Path::new("/repo/targets.rs")));
+        let root = Path::new("/repo");
+        assert!(is_noise(
+            Path::new("/repo/.git/objects/ab/cdef0123456789"),
+            root
+        ));
+        assert!(is_noise(Path::new("/repo/.git/logs/HEAD"), root));
+        assert!(is_noise(Path::new("/repo/.git/index.lock"), root));
+        assert!(is_noise(Path::new("/repo/target/debug/build/out"), root));
+        assert!(is_noise(
+            Path::new("/repo/node_modules/left-pad/index.js"),
+            root
+        ));
+        assert!(!is_noise(Path::new("/repo/src/main.rs"), root));
+        // Only root-level directories are ignored: tracked files under a
+        // nested `target/`, and names starting with "target", are real edits.
+        assert!(!is_noise(Path::new("/repo/src/target/mod.rs"), root));
+        assert!(!is_noise(
+            Path::new("/repo/src/node_modules/data.txt"),
+            root
+        ));
+        assert!(!is_noise(Path::new("/repo/targets.rs"), root));
     }
 }

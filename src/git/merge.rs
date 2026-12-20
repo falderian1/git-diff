@@ -20,18 +20,32 @@
 //! possible because you have unmerged files" is the most common thing to hit here
 //! and the UI must be able to say it without the user reading a hint block.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::path::{Component, Path};
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Component, Path, PathBuf};
 use std::process::Output;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::exec::GitError;
 use super::repo::{Operation, Repo, RepoError};
 
-/// Marker lines git writes into a conflicted file. Each is seven repeated
-/// characters followed by a space and the label, so a line of seven `<` inside a
-/// Markdown table cell is not mistaken for one.
-const MARKERS: [&[u8]; 3] = [b"<<<<<<< ", b"||||||| ", b">>>>>>> "];
+/// Marker lines git writes into a conflicted file. A bare marker (no label)
+/// counts too, matching the parser's `marker_label` acceptance.
+const MARKERS: [&[u8]; 3] = [b"<<<<<<<", b"|||||||", b">>>>>>>"];
+
+/// Distinguishes this call's scratch directory from every other load's.
+static SCRATCH_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Remove one call's scratch directory on every exit path, including errors.
+struct ScratchGuard(PathBuf);
+
+impl Drop for ScratchGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
 
 impl Repo {
     /// Paths with unmerged index entries, sorted.
@@ -82,15 +96,20 @@ impl Repo {
             ));
         }
 
-        let expression = format!(":{stage}:{path}");
-        let probe = self
-            .git()
-            .run(&["rev-parse", "--verify", "--quiet", &expression])?;
+        let mut expression = format!(":{stage}:").into_bytes();
+        expression.extend_from_slice(&self.path_bytes(path));
+        let expression = OsString::from_vec(expression);
+        let probe = self.git().run(&[
+            OsString::from("rev-parse"),
+            OsString::from("--verify"),
+            OsString::from("--quiet"),
+            expression.clone(),
+        ])?;
         if !probe.status.success() {
             return Ok(None);
         }
 
-        let output = self.git().run_ok(&["show", &expression])?;
+        let output = self.git().run_ok(&[OsString::from("show"), expression])?;
         // A blob is bytes; the view is text. Lossy decoding is the only lossless
         // option for the API, and it leaves every valid UTF-8 conflict intact.
         Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
@@ -119,13 +138,25 @@ impl Repo {
             return Ok(None);
         };
 
-        let scratch = self.git_dir().join("git-diff-merge");
-        fs::create_dir_all(&scratch).map_err(|err| {
+        let root = self.git_dir().join("git-diff-merge");
+        fs::create_dir_all(&root).map_err(|err| {
+            sentence(
+                &["merge-file"],
+                format!("could not create {}: {err}", root.display()),
+            )
+        })?;
+        let scratch = root.join(format!(
+            "{}-{}",
+            std::process::id(),
+            SCRATCH_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&scratch).map_err(|err| {
             sentence(
                 &["merge-file"],
                 format!("could not create {}: {err}", scratch.display()),
             )
         })?;
+        let _guard = ScratchGuard(scratch.clone());
         let ours_path = scratch.join("ours");
         let base_path = scratch.join("base");
         let theirs_path = scratch.join("theirs");
@@ -161,7 +192,6 @@ impl Repo {
             &paths[1],
             &paths[2],
         ]);
-        let _ = fs::remove_dir_all(&scratch);
         let output = output?;
         // A positive exit code is the number of conflicts, which is the normal
         // case here; only a negative one means the command itself failed.
@@ -178,15 +208,21 @@ impl Repo {
     /// not mean "resolved", it means "nothing to show". Matching on raw bytes
     /// avoids decoding a binary file just to conclude it has no marker.
     pub fn has_conflict_markers(&self, path: &str) -> Result<bool, RepoError> {
-        let bytes = match fs::read(self.workdir().join(path)) {
+        let bytes = match fs::read(self.path(path)) {
             Ok(bytes) => bytes,
             Err(_) => return Ok(false),
         };
-        // `split` on `\n` leaves the `\r` of a CRLF file on the line, which does
-        // not affect `starts_with`, so CRLF and LF resolve identically.
-        Ok(bytes
-            .split(|byte| *byte == b'\n')
-            .any(|line| MARKERS.iter().any(|marker| line.starts_with(marker))))
+        // `split` on `\n` leaves the `\r` of a CRLF file after the label, which
+        // is harmless: only the marker and its optional space are inspected.
+        Ok(bytes.split(|byte| *byte == b'\n').any(|line| {
+            MARKERS.iter().any(|marker| {
+                if !line.starts_with(marker) {
+                    return false;
+                }
+                let rest = &line[marker.len()..];
+                rest.is_empty() || rest.starts_with(b" ")
+            })
+        }))
     }
 
     /// Write resolved text to the worktree file, byte for byte.
@@ -211,11 +247,34 @@ impl Repo {
             ));
         }
 
-        let target = self.workdir().join(relative);
+        let target = self.path(path);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|err| fs_error(path, err))?;
         }
         fs::write(&target, content.as_bytes()).map_err(|err| fs_error(path, err))
+    }
+
+    /// Delete one worktree path (resolving a modify/delete conflict to the
+    /// deleted side). Already gone is not an error.
+    pub fn remove_worktree(&self, path: &str) -> Result<(), RepoError> {
+        let relative = Path::new(path);
+        let escapes = relative.components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        });
+        if path.is_empty() || relative.is_absolute() || escapes {
+            return Err(sentence(
+                &["rm", "--"],
+                format!("{path:?} is not a path inside the repository; it was not removed"),
+            ));
+        }
+        match fs::remove_file(self.path(path)) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(fs_error(path, err)),
+        }
     }
 
     /// Finish the operation waiting in the repository and name what happened.

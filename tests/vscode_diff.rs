@@ -82,9 +82,6 @@ impl Cells {
             frame: true,
             keys: keys.map(str::to_owned),
             layout: Some(Layout::Flat),
-            structure: None,
-            chrome: None,
-            frame_style: None,
             color: Some(ColorMode::Always),
             no_syntax: true,
             config: None,
@@ -146,15 +143,24 @@ impl Cells {
             .join("\n")
     }
 
-    /// Where the diff pane's numbers start on this row: past the sidebar
-    /// divider (light `│`, or heavy `┃` while the list owns the keys), the
-    /// three-cell gutter and the one-column cursor margin.
-    fn pane_start(&self, y: usize) -> usize {
-        self.rows[y]
+    /// Where the diff pane's cursor margin sits: one column before the first
+    /// gutter number (a digit, its sign, one space) found on any row. The
+    /// geometry is the same on every row — context rows carry a blank sign,
+    /// so the margin is read off a changed row instead of the queried one.
+    /// There is no divider glyph to anchor on any more: the tone step
+    /// between sidebar and editor is the seam.
+    fn pane_start(&self, _y: usize) -> usize {
+        self.rows
             .iter()
-            .position(|(symbol, _, _)| *symbol == '│' || *symbol == '┃')
-            .unwrap_or_else(|| panic!("no sidebar divider: {}", self.text(y)))
-            + 3
+            .find_map(|row| {
+                (40..row.len().saturating_sub(2)).find(|x| {
+                    row[*x].0.is_ascii_digit()
+                        && matches!(row[x + 1].0, '+' | '-')
+                        && row[x + 2].0 == ' '
+                })
+            })
+            .map(|x| x - 1)
+            .unwrap_or_else(|| panic!("no gutter on any row:\n{}", self.dump()))
     }
 
     /// First column at or after `from` where `needle` starts, matched cell by
@@ -180,11 +186,18 @@ impl Cells {
         self.rows[y][x].2
     }
 
-    /// Column of the overview-ruler tick on this row, if it has one.
+    /// Column of the overview-ruler tick on this row, if it has one: the
+    /// minimap's change tick (`█`) at the right edge, falling back to the
+    /// one-column ruler the renderer itself draws there.
     fn ruler(&self, y: usize) -> Option<usize> {
         self.rows[y]
             .iter()
-            .rposition(|(symbol, _, _)| *symbol == '▌')
+            .rposition(|(symbol, _, _)| *symbol == '█')
+            .or_else(|| {
+                self.rows[y]
+                    .iter()
+                    .rposition(|(symbol, _, _)| *symbol == '▌')
+            })
     }
 }
 
@@ -205,7 +218,10 @@ fn a_changed_row_is_washed_from_the_gutter_to_the_pane_edge() {
     // words that changed are washed harder, so both washes count as "on".
     let washes = [expected(theme.add_bg), expected(theme.add_word)];
     let ruler = cells.ruler(line).expect("ruler tick");
-    for x in start..ruler {
+    // The minimap strip owns the last six columns now; the wash must reach
+    // it, not run underneath it.
+    let end = ruler.min(WIDTH as usize - 6);
+    for x in start..end {
         let bg = cells.background(line, x);
         assert!(
             washes.contains(&bg),
@@ -254,8 +270,8 @@ fn a_removed_row_is_washed_red_and_an_unchanged_row_is_not_washed() {
     let start = cells.column(context, "println!");
     assert_eq!(
         cells.background(context, start),
-        Color::Reset,
-        "an unchanged row must not be washed"
+        expected(theme.editor_bg),
+        "an unchanged row carries no diff wash (only the editor surface)"
     );
 }
 
@@ -341,8 +357,9 @@ fn the_gutter_is_numbers_and_signs_like_the_editor() {
     assert_eq!(cells.rows[row][pane].0, '2', "{}", cells.text(row));
     assert_eq!(cells.rows[row][pane + 1].0, '+');
     assert_eq!(cells.rows[row][pane + 2].0, ' ');
-    // The gutter itself is not washed; only the text area is.
-    assert_eq!(cells.background(row, pane), Color::Reset);
+    // The gutter itself is not washed; only the text area is. (The editor
+    // surface shows through, which is the same statement in the new frame.)
+    assert_eq!(cells.background(row, pane), expected(theme.editor_bg));
 
     let removed = cells.find("let total = 1;");
     let pane = cells.pane_start(removed) + 1;
@@ -410,11 +427,13 @@ fn a_pure_insertion_leaves_the_other_pane_blank() {
     let cells = Cells::render(&root, DiffLayout::Split);
     let row = cells.find("trailing note");
     let text = cells.text(row);
-    let pane = cells.pane_start(row);
+    // The left pane is blank on this row, so its margin is read off a normal
+    // row (same geometry); the divider search starts there.
+    let margin = cells.pane_start(cells.find("let total = 2;"));
     let divider = cells
-        .find_from(row, pane, "│")
+        .find_from(row, margin, "│")
         .expect("divider between the panes");
-    let left: String = text.chars().skip(pane).take(divider - pane).collect();
+    let left: String = text.chars().skip(margin).take(divider - margin).collect();
     let right: String = text.chars().skip(divider).collect();
     let left = left.as_str();
     let right = right.as_str();
@@ -460,9 +479,9 @@ fn the_settings_popup_is_opaque() {
     );
 
     // Outside the popup the screen is still the normal list, not a dimmed layer.
-    let top = cells.text(1);
+    let top = cells.text(0);
     assert!(
-        top.contains("changes") || top.contains("staged"),
-        "the header must still be there: {top}"
+        top.contains("watched") && top.contains("repo"),
+        "the title bar must still be there: {top}"
     );
 }

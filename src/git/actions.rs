@@ -16,6 +16,8 @@
 
 use std::io;
 
+use std::ffi::{OsStr, OsString};
+
 use super::exec::GitError;
 use super::repo::{Repo, RepoError};
 use crate::diff::unified::{self, FilePatch};
@@ -71,8 +73,33 @@ impl Repo {
         ];
         if let Some(path) = path {
             args.push("--");
-            args.push(path);
+            let mut argv: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+            argv.push(self.path_os(path));
+            return self.first_patch(&argv);
         }
+        self.first_patch(&args)
+    }
+
+    /// Whole-file version of [`Self::diff_commit`], for syntax state only.
+    pub fn diff_commit_full(&self, oid: &str, path: &str) -> Result<FilePatch, RepoError> {
+        let args = self.args_with_path(
+            &[
+                "-c",
+                "core.quotePath=false",
+                "-c",
+                "core.fsmonitor=false",
+                "show",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "-U1000000",
+                "--format=",
+                oid,
+                "--",
+            ],
+            path,
+        );
         self.first_patch(&args)
     }
 
@@ -100,8 +127,32 @@ impl Repo {
         ];
         if let Some(path) = path {
             args.push("--");
-            args.push(path);
+            let mut argv: Vec<OsString> = args.into_iter().map(OsString::from).collect();
+            argv.push(self.path_os(path));
+            return self.first_patch(&argv);
         }
+        self.first_patch(&args)
+    }
+
+    /// Whole-file version of [`Self::diff_commit_worktree`], for syntax only.
+    pub fn diff_commit_worktree_full(&self, oid: &str, path: &str) -> Result<FilePatch, RepoError> {
+        let args = self.args_with_path(
+            &[
+                "-c",
+                "core.quotePath=false",
+                "-c",
+                "core.fsmonitor=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "-U1000000",
+                oid,
+                "--",
+            ],
+            path,
+        );
         self.first_patch(&args)
     }
 
@@ -121,8 +172,11 @@ impl Repo {
     /// `git switch --detach` needs git ≥ 2.23; the project already requires
     /// git ≥ 2.30, so there is no `checkout` fallback.
     pub fn checkout_detached(&self, rev: &str) -> Result<String, RepoError> {
-        self.git().run_ok(&["switch", "--detach", rev])?;
-        let short = self.resolve_rev(rev)?;
+        // Resolve before the checkout, and pass an oid: `git switch` has no
+        // `--` that also accepts a revision, so a leading `-` would be an option.
+        let oid = self.resolve_full_rev(rev)?;
+        self.git().run_ok(&["switch", "--detach", &oid])?;
+        let short = self.resolve_rev(&oid)?;
         Ok(format!("checked out {short}"))
     }
 
@@ -148,9 +202,33 @@ impl Repo {
     /// created.
     pub fn create_branch(&self, name: &str, at: &str) -> Result<String, RepoError> {
         self.validate_ref(name, "branch")?;
-        self.git().run_ok(&["branch", name, at])?;
-        let short = self.resolve_rev(name)?;
+        // An oid keeps a revision starting with `-` out of git's option slot.
+        let oid = self.resolve_full_rev(at)?;
+        self.git().run_ok(&["branch", "--", name, &oid])?;
+        let short = self.resolve_rev(&oid)?;
         Ok(format!("created branch {name} at {short}"))
+    }
+
+    /// Check out a new local branch tracking `remote_ref` (e.g. `origin/topic`)
+    /// and switch to it in one step.
+    pub fn checkout_tracking_branch(
+        &self,
+        name: &str,
+        remote_ref: &str,
+    ) -> Result<String, RepoError> {
+        self.validate_ref(name, "branch")?;
+        if remote_ref.is_empty() || remote_ref.starts_with('-') {
+            return Err(RepoError::Git(GitError::Spawn {
+                argv: vec!["switch".to_owned(), "-c".to_owned(), name.to_owned()],
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    format!("refusing remote ref {remote_ref:?}: a leading `-` reads as an option"),
+                ),
+            }));
+        }
+        self.git()
+            .run_ok(&["switch", "-c", name, "--track", remote_ref])?;
+        Ok(format!("checked out {name} tracking {remote_ref}"))
     }
 
     /// `message = None` creates a lightweight tag, `Some` an annotated one
@@ -162,18 +240,21 @@ impl Repo {
         message: Option<&str>,
     ) -> Result<String, RepoError> {
         self.validate_ref(name, "tag")?;
+        // Resolve first: the oid is the commit the caller named, and passing it
+        // keeps a revision starting with `-` out of option position.
+        let oid = self.resolve_full_rev(at)?;
         match message {
             Some(message) => {
                 self.git()
-                    .run_ok_with_input(&["tag", "-a", "-F", "-", name, at], message.as_bytes())?;
+                    .run_ok_with_input(&["tag", "-a", "-F", "-", name, &oid], message.as_bytes())?;
             }
             None => {
-                self.git().run_ok(&["tag", name, at])?;
+                self.git().run_ok(&["tag", name, &oid])?;
             }
         }
         // Resolve the target, not the tag: an annotated tag names a tag object,
         // while the caller asked which commit was tagged.
-        let short = self.resolve_rev(at)?;
+        let short = self.resolve_rev(&oid)?;
         Ok(format!("created tag {name} at {short}"))
     }
 
@@ -184,8 +265,11 @@ impl Repo {
     /// consult [`Repo::operation`] and offer continue/abort instead of treating
     /// the worktree as ordinary.
     pub fn cherry_pick(&self, oid: &str) -> Result<String, RepoError> {
-        self.git().run_ok(&["cherry-pick", "--no-edit", oid])?;
-        let short = self.resolve_rev(oid)?;
+        // A screen revision may be a range expression or start with `-`; an
+        // oid is unambiguous and safe in git's argument position.
+        let full = self.resolve_full_rev(oid)?;
+        self.git().run_ok(&["cherry-pick", "--no-edit", &full])?;
+        let short = self.resolve_rev(&full)?;
         Ok(format!("cherry-picked {short}"))
     }
 
@@ -194,8 +278,9 @@ impl Repo {
     /// As with [`Repo::cherry_pick`], a conflict returns the git error and
     /// leaves `REVERT_HEAD` behind; the caller must check [`Repo::operation`].
     pub fn revert(&self, oid: &str) -> Result<String, RepoError> {
-        self.git().run_ok(&["revert", "--no-edit", oid])?;
-        let short = self.resolve_rev(oid)?;
+        let full = self.resolve_full_rev(oid)?;
+        self.git().run_ok(&["revert", "--no-edit", &full])?;
+        let short = self.resolve_rev(&full)?;
         Ok(format!("reverted {short}"))
     }
 
@@ -207,11 +292,13 @@ impl Repo {
     /// runtime guard here, because a scripted reset is a legitimate request.
     pub fn reset(&self, mode: ResetMode, rev: &str) -> Result<String, RepoError> {
         // Resolve before the reset moves HEAD: `HEAD^` names a different commit
-        // afterwards, and the returned sentence must describe what was reset to.
-        let short = self.resolve_rev(rev)?;
+        // afterwards. Pass the oid so a revision starting with `-` is not read
+        // as an option, and the sentence describes what was actually reset to.
+        let oid = self.resolve_full_rev(rev)?;
+        let short = self.resolve_rev(&oid)?;
         // `as_str` is the bare name (`soft`), so the flag is built here.
         let flag = format!("--{}", mode.as_str());
-        self.git().run_ok(&["reset", &flag, rev])?;
+        self.git().run_ok(&["reset", &flag, &oid])?;
         Ok(format!("reset {flag} to {short}"))
     }
 
@@ -256,7 +343,7 @@ impl Repo {
     }
 
     /// Run a diff-shaped command and parse the first file section.
-    fn first_patch(&self, args: &[&str]) -> Result<FilePatch, RepoError> {
+    fn first_patch<S: AsRef<OsStr>>(&self, args: &[S]) -> Result<FilePatch, RepoError> {
         let output = self.git().run_ok(args)?;
         let text = String::from_utf8_lossy(&output.stdout);
         let mut files = unified::parse(&text)?;
