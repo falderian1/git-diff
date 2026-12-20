@@ -371,6 +371,7 @@ pub enum Overlay {
 pub enum Place {
     Changes,
     History,
+    Graph,
     Branches,
     Stash,
     Merge,
@@ -381,6 +382,7 @@ impl Place {
         match self {
             Self::Changes => "changes",
             Self::History => "history",
+            Self::Graph => "graph",
             Self::Branches => "branches",
             Self::Stash => "stash",
             Self::Merge => "merge",
@@ -2833,7 +2835,7 @@ impl App {
         // can still type punctuation into a real query.
         let diff_searching =
             self.place == Place::Changes && self.diff.as_ref().is_some_and(|d| d.searching);
-        let inspector_searching = self.place == Place::History
+        let inspector_searching = matches!(self.place, Place::History | Place::Graph)
             && self
                 .history
                 .inspector
@@ -2920,6 +2922,10 @@ impl App {
                 self.enter_place(Place::Merge);
                 return true;
             }
+            KeyCode::Char('6') => {
+                self.enter_place(Place::Graph);
+                return true;
+            }
             _ => {}
         }
 
@@ -2928,7 +2934,7 @@ impl App {
         if key.code == KeyCode::Char('z') && !ctrl && !self.pending_g {
             let has_pane = match self.place {
                 Place::Changes => true,
-                Place::History => self.history.inspector.is_some(),
+                Place::History | Place::Graph => self.history.inspector.is_some(),
                 Place::Stash => self.stash.peek.is_some(),
                 Place::Branches | Place::Merge => false,
             };
@@ -2990,7 +2996,7 @@ impl App {
         }
 
         match self.place {
-            Place::History => {
+            Place::History | Place::Graph => {
                 // While the inspector is open the commit list is not drawn, so
                 // its keys must never go there: `Worktree` drives the file
                 // column, `Inspector` the patch.
@@ -3134,7 +3140,7 @@ impl App {
                     self.select_edge(end);
                 }
             }
-            Place::History => {
+            Place::History | Place::Graph => {
                 if self.history.inspector.is_some() {
                     let height = self.history_height;
                     if self.focus == Focus::Worktree {
@@ -3354,7 +3360,7 @@ impl App {
     fn active_diff_mut(&mut self) -> Option<&mut DiffState> {
         match self.place {
             Place::Changes => self.diff.as_mut(),
-            Place::History => self
+            Place::History | Place::Graph => self
                 .history
                 .inspector
                 .as_mut()
@@ -3371,7 +3377,7 @@ impl App {
     pub(crate) fn active_diff(&self) -> Option<&DiffState> {
         match self.place {
             Place::Changes => self.diff.as_ref(),
-            Place::History => self
+            Place::History | Place::Graph => self
                 .history
                 .inspector
                 .as_ref()
@@ -4716,7 +4722,7 @@ impl App {
         self.pending_bracket = None;
         self.place = place;
         match place {
-            Place::History => {
+            Place::History | Place::Graph => {
                 self.overlay = None;
                 self.focus = Focus::Worktree;
                 self.history.layout = self.diff_layout;
@@ -4784,7 +4790,7 @@ impl App {
         // reload on `enter_place`, so paying for history/branches/stash git
         // processes after every stage or commit is wasted on large repos.
         match self.place {
-            Place::History => self.history.reload(&self.repo),
+            Place::History | Place::Graph => self.history.reload(&self.repo),
             Place::Branches => self.branches.reload(&self.repo),
             Place::Stash => {
                 self.stash.reload(&self.repo);
@@ -6155,7 +6161,7 @@ impl App {
                         self.move_selection(step);
                         true
                     }
-                    Place::History => {
+                    Place::History | Place::Graph => {
                         if self.history.inspector.is_some() {
                             // The commit list is hidden behind the inspector;
                             // scrolling it would move a cursor nobody can see.
@@ -6320,7 +6326,7 @@ impl App {
                         self.stash.selected = *row;
                         self.stash.ensure_visible(self.stash_height);
                     }
-                    Place::History => {
+                    Place::History | Place::Graph => {
                         self.history.selected = *row;
                         self.history.ensure_visible(self.history_height);
                     }
@@ -6442,6 +6448,7 @@ impl App {
             Some("3") => Some(Place::Branches),
             Some("4") => Some(Place::Stash),
             Some("5") => Some(Place::Merge),
+            Some("6") => Some(Place::Graph),
             _ => None,
         };
         if let Some(place) = first_place {

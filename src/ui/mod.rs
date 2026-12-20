@@ -4,6 +4,7 @@
 pub mod branches;
 pub mod commit;
 pub mod diff;
+pub mod graph;
 pub mod help;
 pub mod history;
 pub mod layout;

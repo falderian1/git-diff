@@ -52,6 +52,11 @@ pub const COMMANDS: &[Command] = &[
         keys: &["5"],
     },
     Command {
+        label: "go to graph",
+        shown: "6",
+        keys: &["6"],
+    },
+    Command {
         label: "commit",
         shown: "c",
         keys: &["1", "c"],
@@ -226,7 +231,16 @@ mod tests {
     #[test]
     fn a_subsequence_finds_a_command() {
         assert!(matches("gch", &COMMANDS[0]));
-        assert!(matches("COMMIT", &COMMANDS[5]));
+        let commit = COMMANDS
+            .iter()
+            .find(|command| command.label == "commit")
+            .expect("commit command");
+        assert!(matches("COMMIT", commit));
+        let graph = COMMANDS
+            .iter()
+            .find(|command| command.label == "go to graph")
+            .expect("graph place command");
+        assert_eq!(graph.keys, &["6"]);
     }
 
     #[test]

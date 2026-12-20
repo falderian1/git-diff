@@ -2306,6 +2306,61 @@ fn a_rejected_commit_gives_the_message_back() {
 // ---- history ---------------------------------------------------------
 
 #[test]
+fn history_graph_spaces_lanes_and_keeps_the_subject_visible() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(&root, "README.md", "base\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "base"]);
+    git(&root, &["switch", "-c", "feature"]);
+    write(&root, "feature.txt", "feature\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "feature work"]);
+    git(&root, &["switch", "main"]);
+    write(&root, "main.txt", "main\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "main work"]);
+    git(
+        &root,
+        &[
+            "merge",
+            "--no-ff",
+            "feature",
+            "-m",
+            "Merge branch 'feature'",
+        ],
+    );
+    // A remote-tracking ref for the same branch: the row should not repeat it.
+    git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    let frame = render(&root, Some("6"));
+    assert!(
+        frame.contains("○──╮"),
+        "a merge should draw a spaced corner:\n{frame}"
+    );
+    assert!(
+        frame.contains("├──○") || frame.contains("○──┤"),
+        "the closing lane should join a commit with a proper junction:\n{frame}"
+    );
+    assert!(
+        frame.contains("Merge branch 'feature'"),
+        "refs must not evict the subject:\n{frame}"
+    );
+    assert!(
+        frame.contains("HEAD→main") && !frame.contains("origin/main"),
+        "remote duplicate of the local branch should be folded away:\n{frame}"
+    );
+    assert!(
+        frame.contains("commit details"),
+        "the graph tab should carry the selected commit's details:\n{frame}"
+    );
+}
+
+#[test]
 fn history_lists_commits_with_refs_and_stats() {
     let fixture = history_repo();
     let frame = render(&fixture.root, Some("2"));
@@ -2328,6 +2383,28 @@ fn history_lists_commits_with_refs_and_stats() {
     assert!(frame.contains("+1"), "per-commit stats missing:\n{frame}");
     assert!(frame.contains("git-diff tests"), "author missing:\n{frame}");
     assert_snapshot("history.txt", &frame);
+}
+
+#[test]
+fn graph_place_shows_commit_details_and_opens_the_inspector() {
+    let fixture = history_repo();
+    let frame = render(&fixture.root, Some("6"));
+    assert!(
+        frame.contains("commit details"),
+        "the detail pane is missing:\n{frame}"
+    );
+    assert!(frame.contains("author"), "author field missing:\n{frame}");
+    assert!(
+        frame.contains("fix off-by-one"),
+        "subject missing:\n{frame}"
+    );
+    assert_snapshot("graph.txt", &frame);
+
+    let inspector = render(&fixture.root, Some("6,enter"));
+    assert!(
+        inspector.contains("Author:") && inspector.contains("pub fn one() -> u8"),
+        "enter on the graph opens the same commit inspector:\n{inspector}"
+    );
 }
 
 #[test]

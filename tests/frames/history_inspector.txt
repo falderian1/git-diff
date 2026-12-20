@@ -1,5 +1,5 @@
  repo — main                                          ⌕ main — repo                                           ● watched
- changes  history  branches  stash  merge                                                                              ⚙
+ changes  history  branches  stash  merge  graph                                                                       ⚙
 ─────────━━━━━━━━━──────────────────────────────────────────────────────────────────────────────────────────────────────
 ▸ 90ddd3e  fix off-by-one  git-diff tests  2021-03-01 00:00
   files  1 changed                       ├   src › lib.rs 1/1  ·  introduced by 90ddd3e   Ln 1/1            +1 -1 split

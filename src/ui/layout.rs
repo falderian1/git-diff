@@ -12,7 +12,9 @@ use crate::cli::FocusStyle;
 use crate::git::jobs::JobState;
 use crate::git::status::Head;
 use crate::term::theme::Theme;
-use crate::ui::{branches, commit, diff, help, history, merge, palette, settings, stash, worktree};
+use crate::ui::{
+    branches, commit, diff, graph, help, history, merge, palette, settings, stash, worktree,
+};
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal. VS Code's SCM panel does not
@@ -257,7 +259,7 @@ fn head_label(app: &App) -> String {
     }
 }
 
-fn place_counts(app: &App) -> [usize; 5] {
+fn place_counts(app: &App) -> [usize; 6] {
     [
         app.counts.staged + app.counts.changes + app.counts.conflicts + app.counts.untracked,
         app.history.commits.len(),
@@ -266,6 +268,7 @@ fn place_counts(app: &App) -> [usize; 5] {
             + app.branches.refs.tags.len(),
         app.stash.entries.len(),
         app.counts.conflicts,
+        app.history.commits.len(),
     ]
 }
 
@@ -372,12 +375,13 @@ fn draw_place_tabs(frame: &mut Frame, area: Rect, app: &mut App) {
     }
     frame.buffer_mut().set_style(area, theme.sidebar_bg);
     let counts = place_counts(app);
-    let places: [(Place, &str); 5] = [
+    let places: [(Place, &str); 6] = [
         (Place::Changes, "changes"),
         (Place::History, "history"),
         (Place::Branches, "branches"),
         (Place::Stash, "stash"),
         (Place::Merge, "merge"),
+        (Place::Graph, "graph"),
     ];
     let mut spans: Vec<Span<'static>> = Vec::new();
     let mut x = area.x;
@@ -1050,6 +1054,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 );
             }
         }
+        Place::Graph => {
+            graph::draw(frame, app, work);
+            if app.history.inspector.is_none() {
+                let area = graph::list_area(work);
+                push_row_hits(
+                    app,
+                    area,
+                    Place::Graph,
+                    app.history.offset,
+                    app.history.commits.len(),
+                );
+            }
+        }
         Place::Branches => {
             branches::draw(frame, app, work);
             let area = Rect {
@@ -1392,12 +1409,14 @@ fn footer_line(app: &App) -> Line<'static> {
         return Line::from(Span::styled(notice.clone(), theme.modified));
     }
 
-    if app.place == Place::History {
+    if matches!(app.place, Place::History | Place::Graph) {
         let in_inspector = app.focus == Focus::Inspector;
         let keys = if in_inspector {
             "tab files  z zoom  q close  j/k line  n/p hunk  w vs worktree  | layout  / find"
         } else if app.history.inspector.is_some() {
             "esc back  tab patch  j/k file  enter open  a author  / message  p path  y sha"
+        } else if app.place == Place::Graph {
+            "esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert"
         } else {
             "esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert  x reset"
         };

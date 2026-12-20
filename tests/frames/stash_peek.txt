@@ -1,5 +1,5 @@
  repo — main                                    ⌕ main — repo                                    origin/main  ● watched
- changes  history  branches  stash  merge                                                                              ⚙
+ changes  history  branches  stash  merge  graph                                                                       ⚙
 ────────────────────────────━━━━━━━─────────────────────────────────────────────────────────────────────────────────────
 ▌ stash@{0}                    ▐   notes.txt ·  stash@{0}   Ln 1/1                                             +1 split
  notes.txt +1                  ·  ▌1+ scratch                                                                       ██▌

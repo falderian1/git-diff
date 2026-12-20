@@ -1,5 +1,5 @@
  repo — main                                          ⌕ main — repo                                           ● watched
- changes 4  history  branches  stash  merge                                                                            ⚙
+ changes 4  history  branches  stash  merge  graph                                                                     ⚙
 ━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
  SOURCE CONTROL                      ⟳
  ⎇ main

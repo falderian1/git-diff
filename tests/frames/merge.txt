@@ -1,5 +1,5 @@
  repo — main                                     ⌕ main — repo                                      MERGING   ● watched
- changes 1  history  branches  stash  merge                                                                            ⚙
+ changes 1  history  branches  stash  merge  graph                                                                     ⚙
 ─────────────────────────────────────━━━━━━━────────────────────────────────────────────────────────────────────────────
 ┌ resolve src/main.rs — 1 conflict, 1 unresolved ──────────────────────────────────────────────────────────────────────┐
 │ours (HEAD)────────────────────────── │ base────────────────────────────────── │ theirs───────────────────────────────│

@@ -1,5 +1,5 @@
  repo — main                                          ⌕ main — repo                                           ● watched
- changes 5  history  branches  stash  merge                                                                            ⚙
+ changes 5  history  branches  stash  merge  graph                                                                     ⚙
 ━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
  SOURCE CONTROL                      ⟳ ▌ README.md (Staged) ×
  ⎇ main                                  README.md (Index)   Ln 1/2                                            +1 split

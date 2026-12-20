@@ -1,0 +1,439 @@
+//! The Graph place: the commit topology gets its own roomy screen, with the
+//! selected commit's full details beside it. History stays a dense list.
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::app::App;
+use crate::history::{relative, timestamp};
+use crate::term::theme::Theme;
+use crate::ui::history::{draw_inspector, lane_style, ref_labels, ref_spans, truncate};
+
+const MIN_DETAIL_WIDTH: u16 = 100;
+const GUTTER: u16 = 3;
+const FIELD_WIDTH: usize = 7;
+
+pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
+    if app.history.inspector.is_some() {
+        draw_inspector(frame, app, area);
+        return;
+    }
+    let theme = app.theme;
+    let header = Rect { height: 1, ..area };
+    let body = Rect {
+        y: area.y + 1,
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    let list = list_area(area);
+    draw_header(frame, app, theme, header);
+
+    if body.width >= MIN_DETAIL_WIDTH {
+        let columns = Layout::horizontal([
+            Constraint::Length(list.width),
+            Constraint::Length(GUTTER),
+            Constraint::Min(20),
+        ])
+        .split(body);
+        draw_list(frame, app, columns[0]);
+        crate::ui::layout::plain_divider(frame, columns[1], &theme);
+        draw_detail(frame, app, columns[2]);
+    } else {
+        draw_list(frame, app, body);
+    }
+}
+
+/// The left list rect, shared with the layout's click-row hit map.
+pub fn list_area(work: Rect) -> Rect {
+    let body = Rect {
+        y: work.y + 1,
+        height: work.height.saturating_sub(1),
+        ..work
+    };
+    if body.width >= MIN_DETAIL_WIDTH {
+        let width = (body.width as usize * 58 / 100).clamp(52, 96) as u16;
+        Rect { width, ..body }
+    } else {
+        body
+    }
+}
+
+fn draw_header(frame: &mut Frame, app: &App, theme: Theme, area: Rect) {
+    let history = &app.history;
+    let mut spans = vec![
+        Span::styled(" graph", theme.group.add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!(
+                "  {} commit{}",
+                history.commits.len(),
+                if history.commits.len() == 1 { "" } else { "s" }
+            ),
+            theme.dim,
+        ),
+    ];
+    if let Some(author) = &history.filter.author {
+        spans.push(Span::styled(format!("  author:{author}"), theme.modified));
+    }
+    if let Some(grep) = &history.filter.grep {
+        spans.push(Span::styled(format!("  grep:{grep}"), theme.modified));
+    }
+    if let Some(path) = &history.filter.path {
+        spans.push(Span::styled(format!("  path:{path}"), theme.modified));
+    }
+    if let Some(pickaxe) = &history.filter.pickaxe
+        && !pickaxe.is_empty()
+    {
+        spans.push(Span::styled(format!("  code:{pickaxe}"), theme.modified));
+    }
+    if history.loading {
+        spans.push(Span::styled("  loading…", theme.dim));
+    } else if !history.exhausted {
+        spans.push(Span::styled("  j loads more", theme.dim));
+    }
+    let hint = if history.filtered() {
+        "  a author  / message  p path  esc clear  enter inspect"
+    } else {
+        "  enter inspect  a author  / message  p path  b/t branch/tag  esc back"
+    };
+    spans.push(Span::styled(hint, theme.dim));
+    frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
+}
+
+fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
+    let height = area.height as usize;
+    app.history_height = height;
+    app.history.ensure_visible(height);
+    let history = &app.history;
+
+    if let Some(error) = &history.error {
+        let message = Paragraph::new(vec![
+            Line::from(""),
+            Line::from(Span::styled(format!("  {error}"), theme.deleted)),
+            Line::from(Span::styled(
+                "  press r to try again, esc back to the worktree",
+                theme.dim,
+            )),
+        ]);
+        frame.render_widget(message, area);
+        return;
+    }
+    if history.is_empty() {
+        let hint = if history.filtered() {
+            "  no commits match this filter — esc clears it"
+        } else {
+            "  no commits yet — the first one appears after your first commit"
+        };
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(""),
+                Line::from(Span::styled(hint, theme.dim)),
+            ]),
+            area,
+        );
+        return;
+    }
+
+    let mut lines = Vec::with_capacity(height);
+    for index in history.offset..(history.offset + height).min(history.commits.len()) {
+        lines.push(commit_line(
+            app,
+            index,
+            area.width,
+            index == history.selected,
+        ));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'static> {
+    let history = &app.history;
+    let theme = &app.theme;
+    let Some(commit) = history.commits.get(index) else {
+        return Line::default();
+    };
+    let mut spans: Vec<Span<'static>> = vec![if selected {
+        Span::styled("▌", theme.cursor_bar)
+    } else {
+        Span::raw(" ")
+    }];
+
+    let mut graph_cells = 0usize;
+    if let Some(row) = history.graph.rows.get(index) {
+        let mut run = String::new();
+        let mut run_lane = 0usize;
+        let mut run_node = false;
+        let flush = |spans: &mut Vec<Span<'static>>, run: &mut String, lane: usize, node: bool| {
+            if run.is_empty() {
+                return;
+            }
+            let style = lane_style(theme, lane);
+            let style = if node {
+                style.add_modifier(Modifier::BOLD)
+            } else {
+                style
+            };
+            spans.push(Span::styled(std::mem::take(run), style));
+        };
+        for (column, cell) in row.cells.iter().enumerate() {
+            let lane = column / crate::history::graph::LANE_WIDTH;
+            let node = row.is_node(column);
+            if !run.is_empty() && (lane != run_lane || node != run_node) {
+                flush(&mut spans, &mut run, run_lane, run_node);
+            }
+            run_lane = lane;
+            run_node = node;
+            run.push(*cell);
+        }
+        flush(&mut spans, &mut run, run_lane, run_node);
+        graph_cells = row.cells.len();
+    }
+    // Text follows this row's own graph width, like `git log --graph`: no
+    // global column of blank air pushing subjects away from short rows.
+    spans.push(Span::raw("  "));
+    let graph_used = 1 + graph_cells + 2;
+
+    let remaining = (width as usize).saturating_sub(graph_used);
+    let min_subject = match width as usize {
+        w if w >= 100 => 24,
+        w if w >= 70 => 16,
+        _ => 8,
+    };
+    let refs = ref_spans(app, &commit.refs, remaining.saturating_sub(min_subject));
+    let refs_width: usize = refs.iter().map(|span| span.content.width()).sum();
+    let refs_extra = if refs.is_empty() { 0 } else { refs_width + 1 };
+    let subject_room = remaining.saturating_sub(refs_extra);
+    let subject = truncate(&commit.subject, subject_room);
+
+    if !refs.is_empty() {
+        spans.extend(refs);
+        spans.push(Span::raw(" "));
+    }
+    spans.push(Span::styled(
+        format!("{subject:<subject_room$}"),
+        Style::default(),
+    ));
+
+    let mut line = Line::from(spans);
+    if selected {
+        line = Line::from(
+            line.spans
+                .into_iter()
+                .map(|span| Span::styled(span.content, span.style.add_modifier(Modifier::REVERSED)))
+                .collect::<Vec<_>>(),
+        );
+    }
+    line
+}
+
+fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
+    let theme = app.theme;
+    let history = &app.history;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let width = (area.width as usize).saturating_sub(2).max(10);
+
+    lines.push(Line::from(Span::styled(
+        " commit details",
+        theme.group.add_modifier(Modifier::BOLD),
+    )));
+    lines.push(Line::default());
+
+    let Some(commit) = history.selected_commit() else {
+        lines.push(Line::from(Span::styled("  no commit selected", theme.dim)));
+        frame.render_widget(Paragraph::new(lines), area);
+        return;
+    };
+    let (added, deleted) = history
+        .stats
+        .get(history.selected)
+        .copied()
+        .unwrap_or((0, 0));
+
+    lines.push(Line::from(vec![
+        Span::styled(" ", theme.dim),
+        Span::styled(commit.oid.clone(), theme.path.add_modifier(Modifier::BOLD)),
+    ]));
+    lines.push(Line::default());
+
+    push_field(
+        &mut lines,
+        "author",
+        &format!("{} <{}>", commit.author, commit.email),
+        width,
+        &theme,
+        Style::default(),
+    );
+    let when = timestamp(commit.time);
+    let ago = relative(commit.time, crate::history::now());
+    push_field(
+        &mut lines,
+        "date",
+        &format!("{when}  ({ago})"),
+        width,
+        &theme,
+        Style::default(),
+    );
+    let parents = if commit.parents.is_empty() {
+        "root commit".to_owned()
+    } else {
+        commit
+            .parents
+            .iter()
+            .map(|oid| crate::history::short(oid))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    push_field(
+        &mut lines,
+        "parents",
+        &parents,
+        width,
+        &theme,
+        Style::default(),
+    );
+    let refs: Vec<String> = ref_labels(app, &commit.refs)
+        .into_iter()
+        .map(|label| label.text)
+        .collect();
+    if !refs.is_empty() {
+        push_field(
+            &mut lines,
+            "refs",
+            &refs.join("  "),
+            width,
+            &theme,
+            Style::default(),
+        );
+    }
+    if added > 0 || deleted > 0 {
+        let mut parts = Vec::new();
+        if added > 0 {
+            parts.push(format!("+{added}"));
+        }
+        if deleted > 0 {
+            parts.push(format!("-{deleted}"));
+        }
+        push_field(
+            &mut lines,
+            "changes",
+            &parts.join(" "),
+            width,
+            &theme,
+            Style::default(),
+        );
+    }
+    lines.push(Line::default());
+    let subject_width = width.saturating_sub(1);
+    let mut wrapped = Vec::new();
+    wrap_into(&commit.subject, subject_width, &mut wrapped);
+    for text in wrapped {
+        lines.push(Line::from(Span::styled(
+            format!(" {text}"),
+            theme.path.add_modifier(Modifier::BOLD),
+        )));
+    }
+    if !commit.body.trim().is_empty() {
+        lines.push(Line::default());
+        let mut wrapped = Vec::new();
+        wrap_into(commit.body.trim_end(), subject_width, &mut wrapped);
+        for text in wrapped {
+            lines.push(Line::from(Span::styled(format!(" {text}"), theme.dim)));
+        }
+    }
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        "  enter opens files and patch",
+        theme.faint,
+    )));
+    frame.render_widget(Paragraph::new(lines), area);
+}
+
+fn push_field(
+    lines: &mut Vec<Line<'static>>,
+    label: &str,
+    value: &str,
+    width: usize,
+    theme: &Theme,
+    style: Style,
+) {
+    let prefix = format!(" {label:<FIELD_WIDTH$} ");
+    let value_width = width.saturating_sub(prefix.width()).max(1);
+    let mut wrapped = Vec::new();
+    wrap_into(value, value_width, &mut wrapped);
+    if wrapped.is_empty() {
+        wrapped.push(String::new());
+    }
+    for (index, text) in wrapped.into_iter().enumerate() {
+        let lead = if index == 0 {
+            prefix.clone()
+        } else {
+            " ".repeat(prefix.width())
+        };
+        lines.push(Line::from(vec![
+            Span::styled(lead, theme.dim),
+            Span::styled(text, style),
+        ]));
+    }
+}
+
+fn wrap_into(text: &str, width: usize, out: &mut Vec<String>) {
+    let width = width.max(1);
+    for paragraph in text.split('\n') {
+        if paragraph.trim().is_empty() {
+            out.push(String::new());
+            continue;
+        }
+        let mut line = String::new();
+        let mut used = 0usize;
+        for word in paragraph.split_whitespace() {
+            let mut remaining = word;
+            loop {
+                let word_width = remaining.width();
+                if used == 0 {
+                    if word_width <= width {
+                        line.push_str(remaining);
+                        used = word_width;
+                        break;
+                    }
+                    let mut cut = 0usize;
+                    let mut columns = 0usize;
+                    for (index, ch) in remaining.char_indices() {
+                        let w = ch.width().unwrap_or(0);
+                        if columns + w > width {
+                            break;
+                        }
+                        columns += w;
+                        cut = index + ch.len_utf8();
+                    }
+                    if cut == 0 {
+                        cut = remaining
+                            .chars()
+                            .next()
+                            .map_or(remaining.len(), char::len_utf8);
+                    }
+                    out.push(remaining[..cut].to_owned());
+                    remaining = &remaining[cut..];
+                    if remaining.is_empty() {
+                        break;
+                    }
+                    continue;
+                }
+                if used + 1 + word_width <= width {
+                    line.push(' ');
+                    line.push_str(remaining);
+                    used += 1 + word_width;
+                    break;
+                }
+                out.push(std::mem::take(&mut line));
+                used = 0;
+            }
+        }
+        if !line.is_empty() {
+            out.push(line);
+        }
+    }
+}

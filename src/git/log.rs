@@ -217,7 +217,6 @@ impl Repo {
             "core.quotePath=false",
             "log",
             "--topo-order",
-            "--date-order",
             "-M",
             "--no-color",
             max_count.as_str(),

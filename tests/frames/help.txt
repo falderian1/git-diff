@@ -31,7 +31,7 @@
                       │   r         refresh                                                      │
                       │                                                                          │
                       │ EVERYWHERE                                                               │
-                      │   1 – 5     changes · history · branches · stash · merge                 │
+                      │   1 – 6     changes · history · branches · stash · merge · graph         │
                       │   ?, F2     this help                                                    │
                       │   :         command palette (type a name, Enter to run)                  │
                       │   F1        settings (saved as you change them)                          │

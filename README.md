@@ -19,10 +19,14 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
   A new file opens as a single full-width column, as it does in the editor
   (there is nothing to diff against), and the pane follows the file-list cursor
   without stealing the keys.
-- **History** — paged log with a lane graph, ref pills, dates, `+x −y`, filters
-  by author, message, path and code (`git log -S`), a commit inspector whose
-  file patches open in that same diff pane, and
+- **History** — dense paged log with a simple coloured marker, ref pills,
+  dates, `+x −y`, filters by author, message, path and code (`git log -S`), a
+  commit inspector whose file patches open in that same diff pane, and
   checkout/branch/tag/cherry-pick/revert/reset.
+- **Graph** — the topology gets its own roomy place: spaced coloured lanes,
+  hollow nodes and clean corners on the left, the selected commit's full
+  details (sha, author, date, parents, refs, stats, message) beside it, and the
+  same inspector/filters/actions as History.
 - **Branches, remotes, tags, stash** — tracking state, checkout with a dirty-tree
   check, rename/delete/set-upstream, merge/rebase with conflict handoff, fetch,
   push (`--force-with-lease`), pull with progress in the footer and a terminal
@@ -43,8 +47,10 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
 a save in your editor shows up here; `--frame` renders one screen headlessly,
 which is how the snapshot suite and any bug report work.
 
-Five places, switched from anywhere: `1` changes · `2` history · `3`
-branches/remotes/tags · `4` stash · `5` merge.
+Future polish and nice-to-have ideas live in [ROADMAP.md](ROADMAP.md).
+
+Six places, switched from anywhere: `1` changes · `2` history ·
+`3` branches/remotes/tags · `4` stash · `5` merge · `6` graph.
 
 ## Build and run
 
@@ -134,8 +140,8 @@ patch on screen from the file you were on. Staging, marks and discard work on
 the narrowed list — that is the point of it.
 
 Places: `1` changes · `2` history · `3` branches/remotes/tags · `4` stash ·
-`5` merge. `Esc` walks back one level at a time, and on the changes place it
-clears the list filter first.
+`5` merge · `6` graph. `Esc` walks back one level at a time, and on the changes
+place it clears the list filter first.
 
 ### `e`: hand the file to your editor
 
@@ -210,6 +216,10 @@ leave the place · `b` new branch here · `t` new tag here · `c` cherry-pick ·
 `v` revert · `x` reset (soft/mixed/hard) · `o` check out this commit (detached)
 · `y` copy the sha (OSC 52, so it lands in your real clipboard) · `w` open the
 inspector showing what applying the commit now would do.
+
+Keys, graph: the same navigation, filters, inspector and actions as history.
+The left column draws the topology with spaced coloured lanes; the right column
+pins the selected commit's sha, author, date, parents, refs, stats and message.
 
 Keys, inspector: `j`/`k` scroll the patch lines · `Tab` (or `h`) hand the keys
 to the changed-file column, where `j`/`k` pick a file; `Tab` again returns ·

@@ -1,5 +1,5 @@
  repo — main                                    ⌕ main — repo                                    origin/main  ● watched
- changes  history  branches  stash  merge                                                                              ⚙
+ changes  history  branches  stash  merge  graph                                                                       ⚙
 ──────────────────━━━━━━━━━━────────────────────────────────────────────────────────────────────────────────────────────
  local:2  remotes:2  tags:1   / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  p push  P force
 ▌ ● main  89b15f8

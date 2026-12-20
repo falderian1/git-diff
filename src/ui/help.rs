@@ -26,7 +26,10 @@ const fn row(key: &'static str, what: &'static str) -> Binding {
 }
 
 const GLOBAL: &[Binding] = &[
-    row("1 – 5", "changes · history · branches · stash · merge"),
+    row(
+        "1 – 6",
+        "changes · history · branches · stash · merge · graph",
+    ),
     row("?, F2", "this help"),
     row(":", "command palette (type a name, Enter to run)"),
     row("F1", "settings (saved as you change them)"),
@@ -113,6 +116,17 @@ const HISTORY: &[Binding] = &[
     row("w", "the commit applied to the worktree"),
 ];
 
+const GRAPH: &[Binding] = &[
+    row("j / k", "move the graph (pages load as you scroll)"),
+    row("Shift+J/K", "half a page down / up  (Ctrl+D/U too)"),
+    row("Ctrl+F/B", "a page down / up"),
+    row("Enter", "open files and patch for this commit"),
+    row("/ a p s", "filter by message · author · path · code"),
+    row("Esc", "clear filters, then leave"),
+    row("b / t", "branch / tag at this commit"),
+    row("y", "copy the sha"),
+];
+
 const INSPECTOR: &[Binding] = &[
     row("j / k", "line in the patch"),
     row("Tab", "changed files (j/k picks there)"),
@@ -187,6 +201,12 @@ fn sections(app: &App) -> Vec<(&'static str, &'static [Binding])> {
                 out.push(("commit inspector", INSPECTOR));
             }
             out.push(("history", HISTORY));
+        }
+        Place::Graph => {
+            if app.history.inspector.is_some() {
+                out.push(("commit inspector", INSPECTOR));
+            }
+            out.push(("graph", GRAPH));
         }
         Place::Branches => out.push(("branches, remotes, tags", BRANCHES)),
         Place::Stash => out.push(("stash", STASH)),

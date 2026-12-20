@@ -12,18 +12,14 @@ use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::App;
+use crate::git::log::Commit;
 use crate::history::{History, Inspector, relative, short, timestamp};
 use crate::term::theme::Theme;
 use crate::ui::diff as diffpane;
 use crate::ui::layout::{GUTTER, divider, focus_treatment, pane_area};
 
-/// Column widths of the non-subject blocks on a list row.
-const AUTHOR_WIDTH: usize = 14;
-const DATE_WIDTH: usize = 10;
-/// "5y ago" — the widest relative label `relative` produces.
-const AGO_WIDTH: usize = 8;
+/// Commit id column; the only column every width keeps.
 const SHA_WIDTH: usize = 7;
-const STATS_WIDTH: usize = 11;
 
 pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.history.inspector.is_some() {
@@ -124,7 +120,7 @@ fn draw_list_header(frame: &mut Frame, history: &History, theme: &Theme, area: R
     if history.loading {
         spans.push(Span::styled("  loading…", theme.dim));
     } else if !history.exhausted {
-        spans.push(Span::styled("  j scrolls for more", theme.dim));
+        spans.push(Span::styled("  j loads more", theme.dim));
     }
     let hint = if history.filtered() {
         "  a author  / message  p path  esc clear  enter inspect  r refresh"
@@ -135,82 +131,139 @@ fn draw_list_header(frame: &mut Frame, history: &History, theme: &Theme, area: R
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
-/// One commit row: graph, ref pills, subject, then the right-hand columns.
+/// Which right-hand metadata columns fit at this width. The subject always
+/// keeps a minimum share; fixed furniture never crowds it to zero.
+#[derive(Clone, Copy)]
+struct Columns {
+    author: Option<usize>,
+    date: Option<usize>,
+    ago: Option<usize>,
+    stats: Option<usize>,
+}
+
+fn columns(width: usize) -> Columns {
+    if width >= 120 {
+        Columns {
+            author: Some(14),
+            date: Some(10),
+            ago: Some(8),
+            stats: Some(11),
+        }
+    } else if width >= 100 {
+        Columns {
+            author: Some(14),
+            date: Some(10),
+            ago: None,
+            stats: Some(11),
+        }
+    } else if width >= 85 {
+        Columns {
+            author: None,
+            date: Some(10),
+            ago: None,
+            stats: Some(11),
+        }
+    } else if width >= 70 {
+        Columns {
+            author: None,
+            date: None,
+            ago: None,
+            stats: Some(9),
+        }
+    } else {
+        Columns {
+            author: None,
+            date: None,
+            ago: None,
+            stats: None,
+        }
+    }
+}
+
+fn right_columns(commit: &Commit, added: u64, deleted: u64, cols: Columns) -> String {
+    let mut parts = Vec::new();
+    if let Some(width) = cols.author {
+        parts.push(format!("{:<width$}", truncate(&commit.author, width)));
+    }
+    if let Some(width) = cols.date {
+        parts.push(format!(
+            "{:>width$}",
+            truncate(&date_only(commit.time), width)
+        ));
+    }
+    if let Some(width) = cols.ago {
+        parts.push(format!(
+            "{:>width$}",
+            truncate(&relative(commit.time, now_seconds()), width)
+        ));
+    }
+    parts.push(format!("{:<SHA_WIDTH$}", commit.short()));
+    if let Some(width) = cols.stats {
+        parts.push(format!(
+            "{:>width$}",
+            truncate(&stats_label(added, deleted), width)
+        ));
+    }
+    parts.join(" ")
+}
+
+/// One commit row: a single coloured marker, ref pills, subject, then the
+/// right-hand columns. The lane topology lives in the Graph place.
 fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'static> {
     let history = &app.history;
     let theme = &app.theme;
     let Some(commit) = history.commits.get(index) else {
         return Line::default();
     };
-    let row = history.graph.rows.get(index);
-    let graph_width = history.graph.width.max(1);
+    let lane = history
+        .graph
+        .rows
+        .get(index)
+        .map(|row| row.lane)
+        .unwrap_or(0);
 
-    let mut spans: Vec<Span<'static>> = vec![if selected {
-        Span::styled("▌", theme.cursor_bar)
-    } else {
-        Span::raw(" ")
-    }];
-    if let Some(row) = row {
-        let cells = row.cells.iter().collect::<String>();
-        // The node gets the branch colour; the rest of the lane plumbing stays
-        // dim so a busy graph does not outshine the subjects it annotates.
-        let mut rest = String::new();
-        let mut node_seen = false;
-        for (column, cell) in row.cells.iter().enumerate() {
-            if column == row.lane && *cell == crate::history::graph::NODE {
-                if !rest.is_empty() {
-                    spans.push(Span::styled(std::mem::take(&mut rest), theme.dim));
-                }
-                spans.push(Span::styled(cell.to_string(), theme.branch));
-                node_seen = true;
-            } else {
-                rest.push(*cell);
-            }
-        }
-        if !rest.is_empty() {
-            spans.push(Span::styled(rest, theme.dim));
-        }
-        if !node_seen {
-            spans.push(Span::styled(cells, theme.dim));
-        }
-    }
-    spans.push(Span::raw(
-        " ".repeat(graph_width.saturating_sub(spans_width(&spans)) + 1),
-    ));
+    let mut spans: Vec<Span<'static>> = vec![
+        if selected {
+            Span::styled("▌", theme.cursor_bar)
+        } else {
+            Span::raw(" ")
+        },
+        Span::styled(
+            crate::history::graph::NODE.to_string(),
+            lane_style(theme, lane).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+    ];
+    // One margin column, the marker, and its space.
+    let graph_used = 3;
 
     let (added, deleted) = history.stats.get(index).copied().unwrap_or((0, 0));
-    // The absolute date is the fact; the relative one is what makes a list
-    // scannable. Both, because either alone lies about something the reader
-    // wants: "5y ago" hides the ordering, "2021-03-01" hides "that was ages ago".
-    let right = format!(
-        "{:<AUTHOR_WIDTH$} {:>DATE_WIDTH$} {:>AGO_WIDTH$} {:<SHA_WIDTH$} {:>STATS_WIDTH$}",
-        truncate(&commit.author, AUTHOR_WIDTH),
-        date_only(commit.time),
-        relative(commit.time, now_seconds()),
-        commit.short(),
-        stats_label(added, deleted),
-    );
-    let right_width = AUTHOR_WIDTH + DATE_WIDTH + AGO_WIDTH + SHA_WIDTH + STATS_WIDTH + 4;
-
-    let refs = ref_spans(app, &commit.refs);
-    let refs_width: usize = refs
-        .iter()
-        .map(|span| span.content.width())
-        .sum::<usize>()
-        .saturating_add(refs.len().saturating_sub(1));
-    let used = graph_width + 1 + refs_width + usize::from(!refs.is_empty()) + right_width + 1;
-    let subject_room = (width as usize).saturating_sub(used);
+    let cols = columns(width as usize);
+    let right = right_columns(commit, added, deleted, cols);
+    let right_width = right.width();
+    let min_subject = match width as usize {
+        w if w >= 100 => 24,
+        w if w >= 70 => 16,
+        _ => 8,
+    };
+    let refs_budget = (width as usize).saturating_sub(graph_used + right_width + 1 + min_subject);
+    let refs = ref_spans(app, &commit.refs, refs_budget);
+    let refs_width = spans_width(&refs);
+    let refs_extra = if refs.is_empty() { 0 } else { refs_width + 1 };
+    let subject_room = (width as usize).saturating_sub(graph_used + right_width + 1 + refs_extra);
     let subject = truncate(&commit.subject, subject_room);
 
     if !refs.is_empty() {
         spans.extend(refs);
         spans.push(Span::raw(" "));
     }
-    // Padded so the right-hand columns line up whatever the subject length.
+    // Padded so the right-hand columns line up whatever the subject length,
+    // with one clear column before the metadata columns start.
     spans.push(Span::styled(
         format!("{subject:<subject_room$}"),
         Style::default(),
     ));
+    spans.push(Span::raw(" "));
     spans.push(Span::styled(right, theme.dim));
 
     let mut line = Line::from(spans);
@@ -241,31 +294,131 @@ fn stats_label(added: u64, deleted: u64) -> String {
     }
 }
 
-fn ref_spans(app: &App, refs: &[String]) -> Vec<Span<'static>> {
+pub(crate) struct RefLabel {
+    pub(crate) text: String,
+    pub(crate) style: Style,
+}
+
+/// Ref pills for one row, with the remote duplicate of a local branch folded
+/// away (`origin/release/3.37.x` beside `release/3.37.x` says the same thing
+/// twice).
+pub(crate) fn ref_labels(app: &App, refs: &[String]) -> Vec<RefLabel> {
+    let theme = &app.theme;
+    let mut locals: Vec<&str> = Vec::new();
+    for reference in refs {
+        if let Some(branch) = reference.strip_prefix("HEAD -> ") {
+            locals.push(branch);
+        } else if reference != "HEAD"
+            && !reference.starts_with("tag: ")
+            && !reference.starts_with("origin/")
+        {
+            locals.push(reference);
+        }
+    }
+    let mut labels = Vec::new();
+    for reference in refs {
+        if let Some(branch) = reference.strip_prefix("HEAD -> ") {
+            labels.push(RefLabel {
+                text: format!("HEAD→{branch}"),
+                style: theme.branch.add_modifier(Modifier::BOLD),
+            });
+        } else if let Some(tag) = reference.strip_prefix("tag: ") {
+            labels.push(RefLabel {
+                text: tag.to_owned(),
+                style: theme.renamed,
+            });
+        } else if reference == "HEAD" {
+            labels.push(RefLabel {
+                text: "HEAD".to_owned(),
+                style: theme.selected,
+            });
+        } else if let Some(remote_branch) = reference.strip_prefix("origin/") {
+            if locals.contains(&remote_branch) {
+                continue;
+            }
+            labels.push(RefLabel {
+                text: reference.clone(),
+                style: theme.modified,
+            });
+        } else if reference.contains('/') && !locals.contains(&reference.as_str()) {
+            labels.push(RefLabel {
+                text: reference.clone(),
+                style: theme.modified,
+            });
+        } else {
+            labels.push(RefLabel {
+                text: reference.clone(),
+                style: theme.branch,
+            });
+        }
+    }
+    labels
+}
+
+/// Ref pills clipped to `budget` columns; anything that did not fit is summed
+/// up as `+N` so the row never steals the subject's width.
+pub(crate) fn ref_spans(app: &App, refs: &[String], budget: usize) -> Vec<Span<'static>> {
+    let labels = ref_labels(app, refs);
+    if labels.is_empty() || budget == 0 {
+        return Vec::new();
+    }
     let theme = &app.theme;
     let mut spans = Vec::new();
-    for reference in refs {
-        if !spans.is_empty() {
-            spans.push(Span::raw(" "));
-        }
-        if let Some(branch) = reference.strip_prefix("HEAD -> ") {
-            spans.push(Span::styled(
-                "HEAD",
-                theme.selected.add_modifier(Modifier::BOLD),
-            ));
-            spans.push(Span::styled("→", theme.dim));
-            spans.push(Span::styled(branch.to_owned(), theme.branch));
-        } else if let Some(tag) = reference.strip_prefix("tag: ") {
-            spans.push(Span::styled(tag.to_owned(), theme.renamed));
-        } else if *reference == "HEAD" {
-            spans.push(Span::styled("HEAD", theme.selected));
-        } else if reference.contains('/') {
-            spans.push(Span::styled(reference.clone(), theme.modified));
+    let mut used = 0usize;
+    let mut shown = 0usize;
+    for (index, label) in labels.iter().enumerate() {
+        let separator = usize::from(shown > 0);
+        let width = label.text.width();
+        if used + separator + width <= budget {
+            if separator == 1 {
+                spans.push(Span::raw(" "));
+                used += 1;
+            }
+            spans.push(Span::styled(label.text.clone(), label.style));
+            used += width;
+            shown = index + 1;
+        } else if shown == 0 && budget >= 4 {
+            let clipped = truncate(&label.text, budget);
+            used = clipped.width();
+            spans.push(Span::styled(clipped, label.style));
+            shown = index + 1;
+            break;
         } else {
-            spans.push(Span::styled(reference.clone(), theme.branch));
+            break;
+        }
+    }
+    let remaining = labels.len().saturating_sub(shown);
+    if remaining > 0 {
+        let overflow = format!("+{remaining}");
+        let separator = usize::from(used > 0);
+        if used + separator + overflow.width() <= budget {
+            if separator == 1 {
+                spans.push(Span::raw(" "));
+            }
+            spans.push(Span::styled(overflow, theme.dim));
         }
     }
     spans
+}
+
+/// Rotating palette for graph lanes; every theme already carries these
+/// semantic colours, so the graph follows the active theme family and mode.
+pub(crate) fn lane_style(theme: &Theme, lane: usize) -> Style {
+    let base = match lane % 6 {
+        0 => theme.branch,
+        1 => theme.added,
+        2 => theme.modified,
+        3 => theme.renamed,
+        4 => theme.deleted,
+        5 => theme.conflict,
+        _ => theme.dim,
+    };
+    // Keep only the hue: `branch` carries BOLD for branch names, and a bold
+    // lane reads as a thicker, chunkier stroke than its neighbours.
+    Style {
+        fg: base.fg,
+        ..Style::default()
+    }
 }
 
 fn spans_width(spans: &[Span<'static>]) -> usize {
@@ -276,7 +429,7 @@ fn now_seconds() -> i64 {
     crate::history::now()
 }
 
-fn truncate(text: &str, width: usize) -> String {
+pub(crate) fn truncate(text: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
@@ -297,7 +450,7 @@ fn truncate(text: &str, width: usize) -> String {
     out
 }
 
-fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
+pub(crate) fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     app.history_height = area.height.saturating_sub(1) as usize;
     let theme = app.theme;
     let header_area = Rect { height: 1, ..area };

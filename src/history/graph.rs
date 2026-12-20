@@ -11,17 +11,19 @@
 //! open lanes to the right, and a parent that another lane already waits for
 //! merges into that lane.
 //!
+//! Lanes are drawn three columns apart (node, two strokes, next node), so the
+//! dedicated Graph tab has room to breathe: a merge is `○──╮`, a join `├──○`,
+//! a crossing `○──┼──╮`.
+//!
 //! When two lanes wait for the same commit the right-hand one is dropped: one
-//! commit is drawn once. On criss-cross history that can leave a merge line
-//! ending a row before its commit — the price of a compact graph, and the same
-//! compromise `git log --graph` makes when it collapses lanes.
-
-/// A graph wider than this says less than it costs: the subject and the stats
-/// columns are what a reader is looking for.
-pub const MAX_LANES: usize = 8;
+//! commit is drawn once, just as `git log --graph` collapses lanes.
 
 /// The glyph a commit itself occupies.
-pub const NODE: char = '●';
+pub const NODE: char = '○';
+
+/// Visual columns per lane: the lane column plus two stroke columns before
+/// the next lane starts.
+pub const LANE_WIDTH: usize = 3;
 
 /// One commit as the graph needs it: an id and the ids of its parents.
 #[derive(Debug, Clone, Copy)]
@@ -33,7 +35,7 @@ pub struct Node<'a> {
 /// The drawing for one commit row.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Row {
-    /// Column the commit glyph is in.
+    /// Logical lane the commit glyph is in (`node_column` is `lane * LANE_WIDTH`).
     pub lane: usize,
     /// Columns the parents were routed to, in parent order.
     pub parents: Vec<usize>,
@@ -41,14 +43,20 @@ pub struct Row {
     pub joins: Vec<usize>,
     /// Lanes opened on this row for parents.
     pub opens: Vec<usize>,
-    /// One character per column; padding to the right is implicit.
+    /// One character per drawn cell, gaps between lanes included; padding to
+    /// the right is implicit.
     pub cells: Vec<char>,
 }
 
 impl Row {
+    /// Visual column of this row's commit dot.
+    pub fn node_column(&self) -> usize {
+        self.lane * LANE_WIDTH
+    }
+
     /// True when `column` is this commit's own glyph rather than plumbing.
     pub fn is_node(&self, column: usize) -> bool {
-        column == self.lane && self.cells.get(column) == Some(&NODE)
+        column == self.node_column() && self.cells.get(column) == Some(&NODE)
     }
 }
 
@@ -59,16 +67,49 @@ pub struct Graph {
     pub width: usize,
 }
 
+const UP: u8 = 1;
+const DOWN: u8 = 2;
+const LEFT: u8 = 4;
+const RIGHT: u8 = 8;
+
+/// Box-drawing glyph for a cell's connections. A dangling half-line still gets
+/// a full stroke, so a lane crossing the page edge never looks broken.
+fn glyph(bits: u8) -> char {
+    let up = bits & UP != 0;
+    let down = bits & DOWN != 0;
+    let left = bits & LEFT != 0;
+    let right = bits & RIGHT != 0;
+    match (up, down, left, right) {
+        (false, false, false, false) => ' ',
+        (true, false, false, false) | (false, true, false, false) | (true, true, false, false) => {
+            '│'
+        }
+        (false, false, true, false) | (false, false, false, true) | (false, false, true, true) => {
+            '─'
+        }
+        (true, false, false, true) => '╰',
+        (true, false, true, false) => '╯',
+        (false, true, false, true) => '╭',
+        (false, true, true, false) => '╮',
+        (true, true, false, true) => '├',
+        (true, true, true, false) => '┤',
+        (false, true, true, true) => '┬',
+        (true, false, true, true) => '┴',
+        (true, true, true, true) => '┼',
+    }
+}
+
 /// Lay out `nodes` newest first.
 pub fn build(nodes: &[Node<'_>]) -> Graph {
     let mut lanes: Vec<Option<String>> = Vec::new();
     let mut rows = Vec::with_capacity(nodes.len());
-    let mut width = 0;
+    let mut width = 0usize;
 
     for node in nodes {
-        // The lane already waiting for this commit, else a free one, else a new
-        // one, else — at the cap — the last lane, which is the most recently
-        // opened and so the least established line in the picture.
+        // Which lanes carry a line down from the row above, before this commit
+        // reserves its own.
+        let before: Vec<bool> = lanes.iter().map(Option::is_some).collect();
+
         let lane = match lanes
             .iter()
             .position(|slot| slot.as_deref() == Some(node.oid))
@@ -76,32 +117,16 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
             Some(index) => index,
             None => match lanes.iter().position(Option::is_none) {
                 Some(index) => index,
-                None if lanes.len() < MAX_LANES => {
+                None => {
                     lanes.push(None);
                     lanes.len() - 1
                 }
-                None => MAX_LANES - 1,
             },
         };
-        while lanes.len() <= lane && lanes.len() < MAX_LANES {
-            lanes.push(None);
-        }
         // Reserve the lane while routing: it is this commit's, so it is neither
         // free for a parent nor waiting for one.
         lanes[lane] = Some(node.oid.to_owned());
 
-        // The row starts as the plumbing that passes through it.
-        let mut cells: Vec<char> = lanes
-            .iter()
-            .map(|slot| if slot.is_some() { '│' } else { ' ' })
-            .collect();
-        if cells.len() <= lane {
-            cells.resize(lane + 1, ' ');
-        }
-        cells[lane] = NODE;
-
-        // Route the parents before touching the lanes: each target is read from
-        // the state the row above left behind.
         let mut targets = Vec::with_capacity(node.parents.len());
         let mut joins = Vec::new();
         let mut opens = Vec::new();
@@ -133,41 +158,12 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
                 lanes[free] = Some((*parent).to_owned());
                 opens.push(free);
                 free
-            } else if lanes.len() < MAX_LANES {
+            } else {
                 lanes.push(Some((*parent).to_owned()));
                 opens.push(lanes.len() - 1);
                 lanes.len() - 1
-            } else {
-                // No room: the parent is real but cannot be drawn without
-                // widening the column past the cap.
-                continue;
             };
             targets.push(target);
-        }
-
-        for target in &targets {
-            let target = *target;
-            if target == lane {
-                continue;
-            }
-            if cells.len() <= target {
-                cells.resize(target + 1, ' ');
-            }
-            let (from, to) = if target > lane {
-                (lane + 1, target)
-            } else {
-                (target, lane)
-            };
-            for cell in cells.iter_mut().take(to).skip(from) {
-                // A crossing keeps its vertical meaning readable while showing
-                // that something runs through it.
-                *cell = match *cell {
-                    '│' => '┼',
-                    ' ' => '─',
-                    other => other,
-                };
-            }
-            cells[target] = if target > lane { '╮' } else { '╯' };
         }
 
         let first_parent = node
@@ -193,7 +189,76 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
             lanes.pop();
         }
 
-        width = width.max(cells.len().min(MAX_LANES));
+        let lane_count = lanes
+            .len()
+            .max(before.len())
+            .max(lane + 1)
+            .max(targets.iter().map(|target| target + 1).max().unwrap_or(0));
+        let columns = (lane_count - 1) * LANE_WIDTH + 1;
+        let node_column = lane * LANE_WIDTH;
+        let mut bits = vec![0u8; columns];
+
+        // Lanes passing through this row keep their vertical stroke.
+        for index in 0..lane_count {
+            if index == lane {
+                continue;
+            }
+            let column = index * LANE_WIDTH;
+            if column >= columns {
+                continue;
+            }
+            let up = before.get(index).copied().unwrap_or(false);
+            let down = lanes.get(index).is_some_and(Option::is_some);
+            if up && down {
+                bits[column] |= UP | DOWN;
+            } else if up {
+                bits[column] |= UP;
+            } else if down {
+                bits[column] |= DOWN;
+            }
+        }
+
+        // Horizontal arms from the commit dot to every routed parent lane.
+        for &target in &targets {
+            if target == lane {
+                continue;
+            }
+            let target_column = target * LANE_WIDTH;
+            let (left, right) = if node_column < target_column {
+                (node_column, target_column)
+            } else {
+                (target_column, node_column)
+            };
+            for cell in bits.iter_mut().take(right).skip(left + 1) {
+                *cell |= LEFT | RIGHT;
+            }
+            if target_column > node_column {
+                bits[target_column] |= LEFT;
+                bits[node_column] |= RIGHT;
+            } else {
+                bits[target_column] |= RIGHT;
+                bits[node_column] |= LEFT;
+            }
+        }
+
+        let mut cells: Vec<char> = (0..columns)
+            .map(|column| {
+                if column == node_column {
+                    NODE
+                } else {
+                    glyph(bits[column])
+                }
+            })
+            .collect();
+        // Trailing empty cells are the renderer's padding, not part of the row.
+        while cells.last() == Some(&' ') {
+            cells.pop();
+        }
+        if cells.is_empty() {
+            cells.push(NODE);
+        }
+        width = width.max(cells.len());
+
         rows.push(Row {
             lane,
             parents: targets,
@@ -232,7 +297,7 @@ mod tests {
     fn a_linear_history_is_one_lane() {
         let graph = graph(&[("a", &["b"]), ("b", &["c"]), ("c", &[])]);
         assert_eq!(graph.width, 1);
-        assert_eq!(cells(&graph), vec!["●", "●", "●"]);
+        assert_eq!(cells(&graph), vec!["○", "○", "○"]);
         assert!(graph.rows.iter().all(|row| row.lane == 0));
         assert!(graph.rows[2].parents.is_empty());
     }
@@ -240,14 +305,14 @@ mod tests {
     #[test]
     fn a_merge_opens_a_lane_and_joins_it_back() {
         let graph = graph(&[("a", &["b", "c"]), ("b", &["d"]), ("c", &["d"]), ("d", &[])]);
-        assert_eq!(graph.width, 2);
-        assert_eq!(cells(&graph), vec!["●╮", "●│", "╯●", "●"]);
+        assert_eq!(graph.width, 4);
+        assert_eq!(cells(&graph), vec!["○──╮", "○  │", "├──○", "○"]);
         assert_eq!(graph.rows[0].opens, vec![1]);
         assert_eq!(graph.rows[2].joins, vec![0]);
         assert_eq!(graph.rows[2].lane, 1);
         // The commit row draws its own glyph, the plumbing rows do not.
-        assert!(graph.rows[0].is_node(0) && !graph.rows[0].is_node(1));
-        assert!(!graph.rows[2].is_node(0) && graph.rows[2].is_node(1));
+        assert!(graph.rows[0].is_node(0) && !graph.rows[0].is_node(3));
+        assert!(!graph.rows[2].is_node(0) && graph.rows[2].is_node(3));
     }
 
     #[test]
@@ -260,13 +325,16 @@ mod tests {
             ("e", &[]),
         ]);
         assert_eq!(graph.rows[0].parents, vec![0, 1, 2]);
-        assert_eq!(cells(&graph)[0], "●╮╮");
+        assert_eq!(cells(&graph)[0], "○──┬──╮");
+        assert_eq!(cells(&graph)[1], "○  │  │");
+        assert_eq!(cells(&graph)[2], "├──○  │");
+        assert_eq!(cells(&graph)[3], "├─────○");
         assert_eq!(graph.rows[1].lane, 0);
         assert_eq!(graph.rows[4].lane, 0);
     }
 
     #[test]
-    fn criss_cross_history_stays_within_the_page_width() {
+    fn criss_cross_history_keeps_one_commit_per_row() {
         let graph = graph(&[
             ("a", &["b", "c"]),
             ("b", &["d", "e"]),
@@ -276,7 +344,7 @@ mod tests {
             ("f", &[]),
         ]);
         assert_eq!(graph.rows.len(), 6);
-        assert_eq!(graph.width, 3);
+        assert_eq!(graph.width, 7);
         for row in &graph.rows {
             assert_eq!(
                 row.cells.iter().filter(|cell| **cell == NODE).count(),
@@ -284,19 +352,21 @@ mod tests {
                 "one commit per row: {:?}",
                 row.cells
             );
-            assert!(row.cells.len() <= MAX_LANES);
-            assert!(row.lane < row.cells.len());
+            assert!(row.is_node(row.node_column()));
         }
-        // Every routed parent has a corner glyph on its child's row, so no
-        // line can end in mid-air.
+        // Every routed parent has a stroke on its target column, so no line
+        // can end in mid-air.
         for row in &graph.rows {
             for target in &row.parents {
                 if *target == row.lane {
                     continue;
                 }
                 assert!(
-                    matches!(row.cells.get(*target), Some('╮') | Some('╯')),
-                    "parent lane {target} has no corner in {:?}",
+                    matches!(
+                        row.cells.get(target * LANE_WIDTH),
+                        Some('╮' | '╭' | '├' | '┤' | '┼' | '┬' | '┴')
+                    ),
+                    "parent lane {target} has no junction in {:?}",
                     row.cells
                 );
             }
@@ -307,17 +377,17 @@ mod tests {
     fn a_parent_outside_the_page_keeps_its_lane_open() {
         // A page that starts mid-history: `a`'s parent is older than the page.
         let graph = graph(&[("a", &["older"]), ("b", &["c"]), ("c", &[])]);
-        assert_eq!(cells(&graph)[0], "●");
+        assert_eq!(cells(&graph)[0], "○");
         assert_eq!(graph.rows[0].parents, vec![0]);
         // `older` never arrives, so lane 0 stays occupied and `b` starts a new
         // lane: exactly what a page boundary looks like — the line continues
         // off the page and the next commit is a separate one.
         assert_eq!(graph.rows[1].lane, 1);
-        assert_eq!(cells(&graph)[1], "│●");
+        assert_eq!(cells(&graph)[1], "│  ○");
     }
 
     #[test]
-    fn many_heads_are_capped_instead_of_widening_forever() {
+    fn many_heads_keep_distinct_lanes_instead_of_overwriting_one() {
         let mut rows: Vec<(String, Vec<String>)> = Vec::new();
         for index in 0..12 {
             rows.push((
@@ -337,8 +407,11 @@ mod tests {
             .map(|((oid, _), parents)| Node { oid, parents })
             .collect();
         let graph = build(&nodes);
-        assert!(graph.width <= MAX_LANES);
-        assert!(graph.rows.iter().all(|row| row.cells.len() <= MAX_LANES));
+        // The old cap forced new commits into the last lane and silently
+        // dropped parent edges; every lane now has its own column.
+        assert_eq!(graph.rows.len(), 13);
+        assert!(graph.width >= 15);
+        assert!(graph.rows.iter().all(|row| row.is_node(row.node_column())));
     }
 
     #[test]
@@ -355,6 +428,6 @@ mod tests {
         // inherits the lane; the loop this guards against is a lane pointing
         // back at the row above it.
         assert_eq!(graph.rows[0].parents, vec![0]);
-        assert_eq!(cells(&graph), vec!["●", "●"]);
+        assert_eq!(cells(&graph), vec!["○", "○"]);
     }
 }
