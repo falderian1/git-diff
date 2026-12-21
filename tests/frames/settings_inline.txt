@@ -1,25 +1,25 @@
  repo — main                                          ⌕ main — repo                                           ● watched
  changes 5  history  branches  stash  merge  graph                                                                     ⚙
 ━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
- SOURCE CONTROL                      ⟳ ▌ Cargo.toml (Working Tree) ×
- ⎇ main                                  Cargo.toml (Working Tree)   Ln 1/9                                +1 -1 inline
- Message                 ctrl+enter/f5  ▌1  [package]
-                                         2  name = "demo"
-                                         3- version = "0.1.0"                                                         ▌
- ✓ Commit                 3 files +2 │⌄  3+ version = "0.2.0"                                                         ▌
- STAGED CHANGES  3                − ⋯    4  edition = "2021"
-   Cargo.toml                  +1 + × M  5  license = "MIT"
-  README.md                       +1 M   6  description = "demo crate"                                              ██
-  core.rs src  <- src/lib.rs         R   7
-                                         8  [dependencies]
- CHANGES  2             ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
-  Cargo.toml            │   file list       flat       one flat list, or folders that fold     │                    ██
-                        │ › diff pane       inline     side by side, or inline                 │
+ SOURCE CONTROL              ⟳ ▌ Cargo.toml (Working Tree) ×
+ ⎇ main                          Cargo.toml (Working Tree)   Ln 3/9                                        +1 -1 inline
+ Message         ctrl+enter/f5   1  [package]
+                                 2  name = "demo"
+                                ▌3- version = "0.1.0"
+ ✓ Commit         3 files +2 │⌄  3+ version = "0.2.0"
+ STAGED CHANGES  3        − ⋯    4  edition = "2021"
+   Cargo.toml          +1 + × M  5  license = "MIT"
+  README.md               +1 M   6  description = "demo crate"
+  core.rs src  <- src/lib.rs R    ⋯ 3 unchanged lines 7–9 — f shows the whole file
+                        ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
+ CHANGES  2             │   file list       flat       one flat list, or folders that fold     │
+  Cargo.toml           +│ › diff pane       inline     side by side, or inline                 │
                         │   colour          never      auto follows NO_COLOR and TERM          │
-  notes.txt             │   theme           terminal   vscode, kanagawa, kaolin, gruvbox, eve… │
-                        │   mode            auto       dark, light, or auto from COLORFGBG     │
+                        │   theme           terminal   vscode, kanagawa, kaolin, gruvbox, eve… │
+  notes.txt             │   mode            auto       dark, light, or auto from COLORFGBG     │
                         │   syntax colours  on         highlight code, lazily parsed           │
                         │   watch files     on         refresh when files change               │
+                        │   minimap         off        overview strip at the diff's right edge │
                         │   active pane     dim        border, dim, or wash on the active pane │
                         │  theme ██ ██ ██ ██ ██ ██  branch · change · add · delete · rename ·  │
                         │  space or ←/→ change · j/k move · / search · esc closes · ? keys     │
@@ -36,5 +36,5 @@
 
 
 
- j/k move  space stage  c commit
-Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  | layout  / find
+ j/k move  space stage  c commi
+Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  | layout  / find

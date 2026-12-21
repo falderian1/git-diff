@@ -33,6 +33,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         body,
         "Select a file and press enter to see its diff.",
         focused,
+        app.config.minimap,
     );
 }
 
@@ -158,6 +159,7 @@ pub fn draw_patch(
     area: Rect,
     placeholder: &str,
     focused: bool,
+    minimap: bool,
 ) {
     let Some(diff) = pane else {
         draw_placeholder(frame, theme, area, placeholder);
@@ -190,12 +192,14 @@ pub fn draw_patch(
     diff.ensure_visible(body_area.height as usize);
     draw_header(frame, diff, theme, header_area, focused);
     if cols_height > 0 {
-        draw_cols_head(frame, diff, theme, cols_area);
+        draw_cols_head(frame, diff, theme, cols_area, minimap);
     }
 
-    let rows = render_rows(diff, theme, body_area);
+    let rows = render_rows(diff, theme, body_area, minimap);
     Paragraph::new(rows).render(body_area, frame.buffer_mut());
-    draw_minimap(frame, diff, theme, body_area);
+    if minimap {
+        draw_minimap(frame, diff, theme, body_area);
+    }
 
     if search_height > 0 {
         draw_search(
@@ -225,7 +229,7 @@ pub fn body_height(diff: Option<&DiffState>, area: Rect) -> usize {
 /// The two editor titles above a split patch: `layout.rs · Index` on the left
 /// and `layout.rs · Working Tree` on the right, separated by the same seam as
 /// the lines below so the two sides read as two files.
-fn draw_cols_head(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
+fn draw_cols_head(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, minimap: bool) {
     if area.height == 0 || area.width < 12 {
         return;
     }
@@ -237,7 +241,7 @@ fn draw_cols_head(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect
         .map(|s| s.trim_matches(['(', ')']))
         .unwrap_or(if diff.staged { "Index" } else { "Working Tree" });
     let old_side = if diff.staged { "HEAD" } else { "Index" };
-    let ruler = 1u16.min(area.width);
+    let ruler = if minimap { 1u16.min(area.width) } else { 0 };
     let panes_width = area.width.saturating_sub(ruler);
     let half = panes_width.saturating_sub(1) / 2;
     let left_width = half;
@@ -486,11 +490,15 @@ fn gutter_used(numbers: usize, marker: bool) -> usize {
     numbers + 3 + usize::from(marker)
 }
 
-fn render_rows(diff: &mut DiffState, theme: &Theme, area: Rect) -> Vec<Line<'static>> {
+fn render_rows(
+    diff: &mut DiffState,
+    theme: &Theme,
+    area: Rect,
+    minimap: bool,
+) -> Vec<Line<'static>> {
     let split = diff.model.layout.two_columns();
-    // A one-column ruler on the right edge, like the diff marks down the side
-    // of VS Code's overview ruler.
-    let ruler = 1u16.min(area.width);
+    // A one-column ruler on the right edge when the minimap is enabled.
+    let ruler = if minimap { 1u16.min(area.width) } else { 0 };
     let panes_width = area.width.saturating_sub(ruler);
     // A patch that only adds (or only removes) has one empty column in split
     // mode; giving the populated side both halves is what a person does by
@@ -610,13 +618,15 @@ fn render_rows(diff: &mut DiffState, theme: &Theme, area: Rect) -> Vec<Line<'sta
                         spans
                     }
                 };
-                let tick = row.kind();
-                let (glyph, style) = match tick {
-                    Some(LineKind::Add) => ('▌', theme.bar_add),
-                    Some(LineKind::Del) => ('▌', theme.bar_del),
-                    _ => (' ', Style::default()),
-                };
-                spans.push(Span::styled(glyph.to_string(), style));
+                if ruler > 0 {
+                    let tick = row.kind();
+                    let (glyph, style) = match tick {
+                        Some(LineKind::Add) => ('▌', theme.bar_add),
+                        Some(LineKind::Del) => ('▌', theme.bar_del),
+                        _ => (' ', Style::default()),
+                    };
+                    spans.push(Span::styled(glyph.to_string(), style));
+                }
                 lines.push(Line::from(spans));
             }
         }
@@ -647,11 +657,7 @@ fn pane(
         LineKind::Del => (theme.del_bg, '-'),
         _ => (theme.path, ' '),
     };
-    let numbers_style = if selected {
-        theme.cursor_gutter
-    } else {
-        theme.gutter
-    };
+    let numbers_style = if selected { theme.cursor } else { theme.gutter };
     // A row that carries no diff wash gets a faint one of its own so the line
     // reads as a block; a washed row keeps its red or green and is picked out by
     // the bar and the bright numbers instead.

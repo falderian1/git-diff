@@ -757,13 +757,8 @@ impl Theme {
             .bg(Color::DarkGray)
             .add_modifier(Modifier::BOLD);
         self.group = Style::default().add_modifier(Modifier::BOLD);
-        self.add_bg = Style::default();
-        self.del_bg = Style::default();
-        let emphasis = Style::default()
-            .add_modifier(Modifier::UNDERLINED)
-            .add_modifier(Modifier::BOLD);
-        self.add_word = emphasis;
-        self.del_word = emphasis;
+        // Keep the built-in muted diff washes/word tints: losing them made
+        // added/removed rows look flat next to the rest of the diff.
         self.cursor_bar = Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD);
@@ -1285,6 +1280,11 @@ mod tests {
         assert_eq!(theme.dim, Style::default().add_modifier(Modifier::DIM));
         assert_eq!(theme.selected.fg, Some(Color::Reset));
         assert_eq!(theme.selected.bg, Some(Color::DarkGray));
+        // Diff washes stay available at truecolor/256 depths.
+        assert!(theme.add_bg.bg.is_some());
+        assert!(theme.del_bg.bg.is_some());
+        assert!(theme.add_word.bg.is_some());
+        assert!(theme.del_word.bg.is_some());
         // Syntax keeps the terminal's detected colour depth instead of being
         // crushed into 16 slots.
         let syntax = theme.syntax(Rgb {

@@ -90,6 +90,7 @@ const DIFF: &[Binding] = &[
     row("z", "zoom the patch; z again to go back"),
     row("n / p", "next / previous change block"),
     row("|", "split ⇄ inline"),
+    row("f", "fold / unfold unchanged context"),
     row("> / <", "scroll sideways  (l / → / + / − too)"),
     row("H / L", "half a screen sideways"),
     row("0", "back to the first column"),
@@ -138,6 +139,7 @@ const INSPECTOR: &[Binding] = &[
     row("Ctrl+F/B", "a page down / up"),
     row("w", "commit patch ⇄ commit vs worktree"),
     row("| / /", "layout · search inside the patch"),
+    row("f", "fold / unfold unchanged context"),
     row(
         "> / <  H / L  0",
         "scroll sideways · half a screen · back to column 0",
@@ -173,6 +175,7 @@ const STASH: &[Binding] = &[
     row("d", "drop (typed)"),
     row("u", "undo the last drop"),
     row("> / <", "scroll the patch sideways in the peek"),
+    row("f", "fold / unfold unchanged context"),
 ];
 
 const MERGE: &[Binding] = &[

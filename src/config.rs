@@ -57,6 +57,8 @@ pub struct Config {
     pub watch: bool,
     /// How the pane holding the keys is marked.
     pub focus: FocusStyle,
+    /// Draw the overview minimap strip on the right edge of the diff.
+    pub minimap: bool,
     /// Explicit sidebar width in columns; `None` uses the responsive default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<u16>,
@@ -74,6 +76,7 @@ impl Default for Config {
             syntax: true,
             watch: true,
             focus: FocusStyle::Dim,
+            minimap: false,
             sidebar_width: None,
         }
     }
@@ -123,11 +126,12 @@ pub enum Setting {
     Mode,
     Syntax,
     Watch,
+    Minimap,
     Focus,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 8] = [
+    pub const ALL: [Setting; 9] = [
         Setting::Layout,
         Setting::DiffLayout,
         Setting::Color,
@@ -135,6 +139,7 @@ impl Setting {
         Setting::Mode,
         Setting::Syntax,
         Setting::Watch,
+        Setting::Minimap,
         Setting::Focus,
     ];
 
@@ -147,6 +152,7 @@ impl Setting {
             Setting::Mode => "mode",
             Setting::Syntax => "syntax colours",
             Setting::Watch => "watch files",
+            Setting::Minimap => "minimap",
             Setting::Focus => "active pane",
         }
     }
@@ -161,6 +167,7 @@ impl Setting {
             Setting::Mode => "mode",
             Setting::Syntax => "syntax",
             Setting::Watch => "watch",
+            Setting::Minimap => "minimap",
             Setting::Focus => "focus",
         }
     }
@@ -174,6 +181,7 @@ impl Setting {
             Setting::Mode => "dark, light, or auto from COLORFGBG",
             Setting::Syntax => "highlight code, lazily parsed",
             Setting::Watch => "refresh when files change",
+            Setting::Minimap => "overview strip at the diff's right edge",
             Setting::Focus => "border, dim, or wash on the active pane",
         }
     }
@@ -200,10 +208,11 @@ impl Setting {
                 FocusStyle::Dim => "dim",
                 FocusStyle::Wash => "wash",
             },
-            Setting::Syntax | Setting::Watch => {
+            Setting::Syntax | Setting::Watch | Setting::Minimap => {
                 let on = match self {
                     Setting::Syntax => config.syntax,
-                    _ => config.watch,
+                    Setting::Watch => config.watch,
+                    _ => config.minimap,
                 };
                 if on { "on" } else { "off" }
             }
@@ -231,6 +240,7 @@ impl Setting {
             Setting::Mode => config.mode = config.mode.next(),
             Setting::Syntax => config.syntax = !config.syntax,
             Setting::Watch => config.watch = !config.watch,
+            Setting::Minimap => config.minimap = !config.minimap,
             Setting::Focus => {
                 config.focus = match config.focus {
                     FocusStyle::Border => FocusStyle::Dim,

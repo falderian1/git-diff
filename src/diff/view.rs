@@ -318,6 +318,58 @@ fn build_rows(patch: &FilePatch, layout: Layout) -> Model {
     model
 }
 
+/// Lines of unchanged context kept around each changed block when context is
+/// folded. Enough to see the surrounding statement, not the whole file.
+pub const FOLD_CONTEXT: usize = 3;
+
+/// Collapse long runs of unchanged rows into one note row, keeping
+/// [`FOLD_CONTEXT`] rows around every changed block. `hunks` is rebuilt for
+/// the folded row list so `n`/`p` and search keep working.
+pub fn fold_context(model: &mut Model, context: usize) {
+    let total = model.rows.len();
+    let mut keep = vec![false; total];
+    let mut any = false;
+    for (index, row) in model.rows.iter().enumerate() {
+        if changed(row) {
+            any = true;
+            let start = index.saturating_sub(context);
+            let end = (index + context + 1).min(total);
+            for slot in keep.iter_mut().take(end).skip(start) {
+                *slot = true;
+            }
+        }
+    }
+    if !any {
+        return;
+    }
+    let mut rows: Vec<Row> = Vec::with_capacity(total);
+    let mut index = 0;
+    while index < total {
+        if keep[index] {
+            rows.push(model.rows[index].clone());
+            index += 1;
+            continue;
+        }
+        let start = index;
+        while index < total && !keep[index] {
+            index += 1;
+        }
+        let hidden = index - start;
+        let first = model.rows[start].side().and_then(|side| side.no);
+        let last = model.rows[index - 1].side().and_then(|side| side.no);
+        let range = match (first, last) {
+            (Some(a), Some(b)) if a == b => format!(" line {a}"),
+            (Some(a), Some(b)) => format!(" lines {a}–{b}"),
+            _ => String::new(),
+        };
+        rows.push(Row::Note(format!(
+            "⋯ {hidden} unchanged{range} — f shows the whole file"
+        )));
+    }
+    model.rows = rows;
+    model.hunks = change_blocks(&model.rows);
+}
+
 /// Whether a row shows changed content, from either side.
 fn changed(row: &Row) -> bool {
     match row {

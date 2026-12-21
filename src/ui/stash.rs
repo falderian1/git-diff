@@ -171,6 +171,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
         // `z` gives the patch the whole body, as it does everywhere else.
         let theme_owned = app.theme;
         let style = app.config.focus;
+        let minimap = app.config.minimap;
         diffpane::draw_patch(
             frame,
             peek_mut(app),
@@ -178,6 +179,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
             pane_area(area, style),
             "  this stash has no textual changes",
             true,
+            minimap,
         );
         focus_treatment(frame, area, true, style, &theme_owned);
         return;
@@ -253,6 +255,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
 
     let theme_owned = app.theme;
     let on_patch = app.focus == crate::app::Focus::Diff;
+    let minimap = app.config.minimap;
     diffpane::draw_patch(
         frame,
         peek_mut(app),
@@ -260,6 +263,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
         patch_area,
         "  this stash has no textual changes",
         on_patch,
+        minimap,
     );
     focus_treatment(frame, list, on_files, style, &theme_owned);
     focus_treatment(frame, patch, on_patch, style, &theme_owned);

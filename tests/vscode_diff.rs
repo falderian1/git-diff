@@ -89,6 +89,8 @@ impl Cells {
         };
         let repo = Repo::discover(root).expect("repository");
         let mut app = App::new(repo, &cli).expect("app");
+        // These tests also exercise the overview ruler, which is opt-in now.
+        app.config.minimap = true;
         // These tests pin the VS Code diff washes; the app default follows the
         // terminal palette, which has no guaranteed background colours.
         app.theme = Theme::with_theme(
@@ -160,7 +162,7 @@ impl Cells {
         self.rows
             .iter()
             .find_map(|row| {
-                (40..row.len().saturating_sub(2)).find(|x| {
+                (20..row.len().saturating_sub(2)).find(|x| {
                     row[*x].0.is_ascii_digit()
                         && matches!(row[x + 1].0, '+' | '-')
                         && row[x + 2].0 == ' '
@@ -314,8 +316,9 @@ fn the_cursor_bar_follows_the_keys() {
 fn the_cursor_gutter_stays_visible_on_a_washed_row() {
     let temp = fixture();
     let root = temp.path().join("repo");
-    // `j` puts the cursor on the changed line, whose text carries the red wash.
-    let cells = Cells::render_with(&root, DiffLayout::Inline, Some("l,j"));
+    // Opening lands on the first changed row (`let total = 1;`), whose text
+    // carries the red wash.
+    let cells = Cells::render_with(&root, DiffLayout::Inline, Some("l"));
     let row = cells.find("let total = 1;");
     let margin = cells.pane_start(row);
     let number = cells.rows[row][margin + 1];
@@ -323,16 +326,21 @@ fn the_cursor_gutter_stays_visible_on_a_washed_row() {
     let theme = Theme::new(ColorDepth::TrueColor);
 
     assert_eq!(
-        number.2,
-        theme.cursor_gutter.bg.expect("the accent background"),
-        "the cursor line's gutter is filled, not just brightened: {:?}",
+        number.1,
+        theme.cursor.fg.expect("cursor ink"),
+        "the cursor line's number uses the bright cursor ink: {:?}",
         number
     );
     assert_ne!(
-        number.2, neighbour.2,
+        number.1, neighbour.1,
         "and it differs from the rows above and below"
     );
-    // The row keeps its wash: the gutter is a block, the text is still red.
+    // The row keeps its wash: only the number brightens, not a solid block.
+    assert_eq!(
+        number.2,
+        theme.editor_bg.bg.expect("editor surface"),
+        "no solid gutter background on a washed row"
+    );
     assert_eq!(
         cells.rows[row][margin + 4].2,
         theme.del_bg.bg.expect("removed row wash"),

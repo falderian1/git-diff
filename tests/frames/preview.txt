@@ -1,26 +1,22 @@
  repo — main                                          ⌕ main — repo                                           ● watched
  changes 5  history  branches  stash  merge  graph                                                                     ⚙
 ━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
- SOURCE CONTROL                      ⟳ ▌ README.md (Staged) ×
- ⎇ main                                  README.md (Index)   Ln 1/2                                            +1 split
- Message                 ctrl+enter/f5   README.md  ·  HEAD                    │ README.md  ·  Index
-                                        ▌1  one                               │▌1  one
-                                                                               │ 2+ two                               ▌
- ✓ Commit                 3 files +2 │⌄
- STAGED CHANGES  3                − ⋯
-  Cargo.toml                      +1 M
-   README.md                   +1 + × M
-  core.rs src  <- src/lib.rs         R
+ SOURCE CONTROL              ⟳ ▌ README.md (Staged) ×
+ ⎇ main                          README.md (Index)   Ln 2/2                                                    +1 split
+ Message         ctrl+enter/f5   README.md  ·  HEAD                        │ README.md  ·  Index
+                                 1  one                                   │ 1  one
+                                                                           │▌2+ two
+ ✓ Commit         3 files +2 │⌄
+ STAGED CHANGES  3        − ⋯
+  Cargo.toml              +1 M
+   README.md           +1 + × M
+  core.rs src  <- src/lib.rs R
 
- CHANGES  2                       + ⋯
-  Cargo.toml                   +1 -1 M
-
-
-  notes.txt                       +1 ?
+ CHANGES  2               + ⋯
+  Cargo.toml           +1 -1 M
 
 
-
-                                                                                                                    ██
+  notes.txt               +1 ?
 
 
 
@@ -36,5 +32,9 @@
 
 
 
- j/k move  space stage  c commit
+
+
+
+
+ j/k move  space stage  c commi
 README.md   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help

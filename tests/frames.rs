@@ -641,6 +641,8 @@ fn ctrl_wheel_jumps_to_the_next_change_block() {
         .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
         .expect("draw");
     app.handle_key(key(KeyCode::Char('l')));
+    app.handle_key(key(KeyCode::Char('g')));
+    app.handle_key(key(KeyCode::Char('g')));
     let before = app.diff.as_ref().expect("diff").row;
     app.handle_mouse(MouseEvent {
         column: 80,
@@ -800,7 +802,7 @@ fn diff_header_pins_cursor_line_and_enclosing_symbol() {
         .lines()
         .find(|line| line.contains("src › calc.rs") && line.contains("(Working Tree)"))
         .unwrap_or_else(|| panic!("missing diff header:\n{frame}"));
-    assert!(header.contains("Ln 1/4"), "missing line position: {header}");
+    assert!(header.contains("Ln 2/4"), "missing line position: {header}");
     assert!(
         header.contains("pub fn total"),
         "missing enclosing symbol: {header}"
@@ -812,7 +814,7 @@ fn diff_header_pins_cursor_line_and_enclosing_symbol() {
         .find(|line| line.contains("src › calc.rs") && line.contains("(Working Tree)"))
         .unwrap_or_else(|| panic!("missing moved header:\n{moved}"));
     assert!(
-        header.contains("Ln 2/4"),
+        header.contains("Ln 3/4"),
         "the header follows the cursor: {header}"
     );
     assert!(
@@ -967,7 +969,7 @@ fn shift_j_and_k_are_the_control_key_half_page() {
     // Shift is the pane's "big step": J/K half a page, H/L half a screen
     // sideways. The control keys stay, so both spellings must agree exactly.
     let tall = tall_repo();
-    let top = render(&tall.root, Some("l"));
+    let top = render(&tall.root, Some("l,f"));
     assert!(
         top.contains("line 1"),
         "the patch starts at the top:\n{top}"
@@ -975,20 +977,20 @@ fn shift_j_and_k_are_the_control_key_half_page() {
 
     // Half a screen means the text moves, not only the cursor. Headless
     // replay uses the 40-row frame geometry, so half a page is ~18 lines.
-    let down = render(&tall.root, Some("l,J"));
+    let down = render(&tall.root, Some("l,f,J"));
     assert_ne!(down, top, "Shift+J must scroll the patch");
     assert!(
         down.contains("line 18") && !down.contains("line 1 "),
         "half a screen down:\n{down}"
     );
     assert_eq!(
-        render(&tall.root, Some("l,J,K")),
+        render(&tall.root, Some("l,f,J,K")),
         top,
         "Shift+K must undo Shift+J"
     );
     assert_eq!(
         down,
-        render(&tall.root, Some("l,ctrl-d")),
+        render(&tall.root, Some("l,f,ctrl-d")),
         "Shift+J should be Ctrl+D in the patch"
     );
 
@@ -1062,12 +1064,25 @@ fn the_two_layouts_are_the_two_vs_code_modes() {
     assert!(split.contains("split"), "split layout not labelled");
     assert!(split.contains("│"), "split layout has no column divider");
 
-    // Both views carry the whole file, like the VS Code diff editor: neither
-    // shows `@@` headers, and both reach past the last change.
+    // Compact context is the default; `f` unfolds the whole file. Neither
+    // view shows `@@` headers.
     for frame in [&inline, &split] {
         assert!(
+            frame.contains("unchanged") && frame.contains("f shows the whole file"),
+            "the fold note should be present:\n{frame}"
+        );
+        assert!(
+            !frame.contains("serde = \"1\""),
+            "tail should be folded:\n{frame}"
+        );
+    }
+    for frame in [
+        &render(&fixture.root, Some("l,f,|")),
+        &render(&fixture.root, Some("l,f")),
+    ] {
+        assert!(
             frame.contains("serde = \"1\""),
-            "the whole file should be present:\n{frame}"
+            "f should show the whole file:\n{frame}"
         );
         assert!(!frame.contains("@@ -"), "@@ header leaked:\n{frame}");
     }
@@ -1290,14 +1305,14 @@ fn the_pane_that_owns_the_keys_is_marked() {
 #[test]
 fn gg_and_ge_jump_to_the_ends() {
     let fixture = long_repo();
-    let top = render(&fixture.root, Some("l,g,g"));
+    let top = render(&fixture.root, Some("l,f,g,g"));
     assert!(top.contains("line one"), "gg is the top:\n{top}");
     assert!(
         !top.contains("line three hundred"),
         "not the bottom:\n{top}"
     );
 
-    let bottom = render(&fixture.root, Some("l,g,e"));
+    let bottom = render(&fixture.root, Some("l,f,g,e"));
     assert!(
         bottom.contains("line three hundred"),
         "ge is the bottom:\n{bottom}"
@@ -1382,7 +1397,7 @@ fn brackets_walk_the_sections_of_the_list() {
 #[test]
 fn ctrl_f_and_ctrl_b_page_the_patch() {
     let fixture = long_repo();
-    let down = render(&fixture.root, Some("l,ctrl-f"));
+    let down = render(&fixture.root, Some("l,f,ctrl-f"));
     // Headless replay renders at the 40-row frame geometry, so a page is
     // 35 lines — not the 19 a 24-row interactive default would give.
     assert!(down.contains("line 36"), "one page down:\n{down}");
@@ -1391,7 +1406,7 @@ fn ctrl_f_and_ctrl_b_page_the_patch() {
         "the first line scrolled off:\n{down}"
     );
 
-    let back = render(&fixture.root, Some("l,ctrl-f,ctrl-b"));
+    let back = render(&fixture.root, Some("l,f,ctrl-f,ctrl-b"));
     assert!(back.contains("line one"), "one page back:\n{back}");
 }
 
@@ -1776,7 +1791,7 @@ fn a_split_row_stages_only_the_two_lines_it_shows() {
     // shows deletion `k` next to addition `k`. Selecting the first of those
     // rows must stage exactly those two lines: the four lines between them in
     // the hunk belong to other rows and were never picked.
-    let frame = render(&fixture.root, Some("l,j,j,v,space"));
+    let frame = render(&fixture.root, Some("l,j,v,space"));
     // The picked row shows `three` against `B2`, and the four lines between
     // those two inside the hunk belong to rows nobody touched.
     assert_eq!(
@@ -3061,7 +3076,7 @@ fn discarding_selected_lines_takes_out_only_those_lines() {
     let fixture = comments_repo();
     // Three added lines, the first two selected with `v` and a `j`: `d` throws
     // them away, `y` says yes.
-    let frame = render(&fixture.root, Some("l,j,v,j,d,y"));
+    let frame = render(&fixture.root, Some("l,v,j,d,y"));
     assert!(
         frame.contains("discarded hunk"),
         "the selection must go through:\n{frame}"

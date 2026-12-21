@@ -474,6 +474,7 @@ pub(crate) fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
             body,
             "No file selected.",
             focused,
+            app.config.minimap,
         );
         return;
     }
@@ -508,6 +509,7 @@ pub(crate) fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
         patch_area,
         "No file selected.",
         focused,
+        app.config.minimap,
     );
     focus_treatment(frame, columns[0], on_files, style, &theme);
     focus_treatment(frame, columns[2], !on_files, style, &theme);

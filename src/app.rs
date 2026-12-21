@@ -784,13 +784,51 @@ pub struct DiffState {
     pub visual: Option<usize>,
     pub added: usize,
     pub deleted: usize,
+    /// When true, unchanged regions outside a few context lines are folded
+    /// into note rows (GitLab-style compact diff).
+    pub context_folded: bool,
 }
 
 impl DiffState {
+    fn build_model(patch: &FilePatch, layout: DiffLayout, folded: bool) -> Model {
+        let mut model = view::build(patch, layout);
+        if folded {
+            view::fold_context(&mut model, view::FOLD_CONTEXT);
+        }
+        model
+    }
+
     /// Rebuild the rows for a different pane mode, keeping the cursor.
     pub fn relayout(&mut self, layout: DiffLayout) {
-        self.model = view::build(&self.patch, layout);
+        self.model = Self::build_model(&self.patch, layout, self.context_folded);
         self.row = self.row.min(self.model.len().saturating_sub(1));
+    }
+
+    /// Toggle compact context folding, keeping the cursor on the same line
+    /// when it was on one (or clamping when it was on a fold note).
+    pub fn toggle_fold(&mut self) {
+        let anchor = self.model.rows.get(self.row).and_then(|row| match row {
+            view::Row::Line { left, right } => {
+                right.as_ref().or(left.as_ref()).map(|side| side.source)
+            }
+            view::Row::Note(_) => None,
+        });
+        let layout = self.model.layout;
+        self.context_folded = !self.context_folded;
+        self.model = Self::build_model(&self.patch, layout, self.context_folded);
+        if let Some(anchor) = anchor
+            && let Some(index) = self.model.rows.iter().position(|row| match row {
+                view::Row::Line { left, right } => [left, right]
+                    .into_iter()
+                    .flatten()
+                    .any(|side| side.source == anchor),
+                view::Row::Note(_) => false,
+            })
+        {
+            self.row = index;
+        } else {
+            self.row = self.row.min(self.model.len().saturating_sub(1));
+        }
     }
 
     /// Throw away the cached syntax pass, or start a new one — what the
@@ -827,7 +865,7 @@ impl DiffState {
         syntax_source: syntax::SyntaxSource,
         layout: DiffLayout,
     ) -> Self {
-        let model = view::build(&patch, layout);
+        let model = Self::build_model(&patch, layout, true);
         let styles = PatchStyles::with_source(&patch, &syntax_source, true);
         let added = patch
             .hunks
@@ -841,7 +879,11 @@ impl DiffState {
             .flat_map(|hunk| &hunk.lines)
             .filter(|line| line.kind == LineKind::Del)
             .count();
-        let row = model.first_content_row();
+        let row = model
+            .hunks
+            .first()
+            .copied()
+            .unwrap_or_else(|| model.first_content_row());
         Self {
             path,
             staged,
@@ -859,6 +901,7 @@ impl DiffState {
             visual: None,
             added,
             deleted,
+            context_folded: true,
         }
     }
 
@@ -2623,7 +2666,7 @@ impl App {
 
     /// Re-read the open diff with the current layout, keeping the cursor row.
     fn reload_diff(&mut self) {
-        let Some((path, staged, row, offset, pan, query, searching, visual)) =
+        let Some((path, staged, row, offset, pan, query, searching, visual, folded)) =
             self.diff.as_ref().map(|diff| {
                 (
                     diff.path.clone(),
@@ -2634,6 +2677,7 @@ impl App {
                     diff.query.clone(),
                     diff.searching,
                     diff.visual,
+                    diff.context_folded,
                 )
             })
         else {
@@ -2641,6 +2685,10 @@ impl App {
         };
         if let Ok((patch, source, _truncated)) = self.read_patch(&path, staged) {
             let mut state = DiffState::with_source(path, staged, patch, source, self.diff_layout);
+            if !folded {
+                state.context_folded = false;
+                state.model = DiffState::build_model(&state.patch, self.diff_layout, false);
+            }
             if self.no_syntax {
                 state.styles = syntax::PatchStyles::default();
             }
@@ -3381,6 +3429,12 @@ impl App {
         }
     }
 
+    fn toggle_diff_fold(&mut self) {
+        if let Some(diff) = self.active_diff_mut() {
+            diff.toggle_fold();
+        }
+    }
+
     fn handle_diff_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
         if self.diff.is_none() {
             self.focus = Focus::Worktree;
@@ -3435,6 +3489,7 @@ impl App {
             KeyCode::Char('K') => self.diff_half(-1),
             KeyCode::Char('f') if ctrl => self.diff_page(1),
             KeyCode::Char('b') if ctrl => self.diff_page(-1),
+            KeyCode::Char('f') => self.toggle_diff_fold(),
             KeyCode::Char('n') => self.diff_next(),
             KeyCode::Char('p') => self.diff_previous_hunk(),
             KeyCode::Char('H') => self.diff_scroll(-(self.page_width() as isize / 2)),
@@ -4980,7 +5035,7 @@ impl App {
     /// Grow or shrink the sidebar by `delta` columns and persist it.
     fn adjust_sidebar(&mut self, delta: i16) {
         let screen = (self.screen_width.max(40)) as u16;
-        let fallback = crate::ui::layout::default_sidebar_width(screen);
+        let fallback = crate::ui::layout::default_sidebar_width(screen, self.diff.is_some());
         let current = self.config.sidebar_width.unwrap_or(fallback) as i16;
         let max = screen.saturating_sub(24).max(16) as i16;
         let next = (current + delta).clamp(16, max) as u16;
@@ -5380,6 +5435,7 @@ impl App {
                 self.diff_layout = self.diff_layout.next();
                 self.stash.open_selected_file(self.diff_layout);
             }
+            KeyCode::Char('f') => self.toggle_diff_fold(),
             KeyCode::Char('g') | KeyCode::Home => {
                 self.stash.peek_edge(false, height, self.diff_layout);
             }
@@ -6064,6 +6120,7 @@ impl App {
             KeyCode::PageUp => self.diff_page(-1),
             KeyCode::Char('f') if ctrl => self.diff_page(1),
             KeyCode::Char('b') if ctrl => self.diff_page(-1),
+            KeyCode::Char('f') => self.toggle_diff_fold(),
             KeyCode::Char('n') => self.diff_next(),
             KeyCode::Char('p') => self.diff_previous_hunk(),
             KeyCode::Char('w') => self.toggle_inspector_side(),

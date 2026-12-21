@@ -1,25 +1,22 @@
  repo — main                                          ⌕ main — repo                                           ● watched
  changes 5  history  branches  stash  merge  graph                                                                     ⚙
 ━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
- SOURCE CONTROL                      ⟳ ▌ Cargo.toml (Working Tree) ×
- ⎇ main                                  Cargo.toml (Working Tree)   Ln 1/9                                +1 -1 inline
- Message                 ctrl+enter/f5  ▌1  [package]
-                                         2  name = "demo"
-                                         3- version = "0.1.0"                                                         ▌
- ✓ Commit                 3 files +2 │⌄  3+ version = "0.2.0"                                                         ▌
- STAGED CHANGES  3                − ⋯    4  edition = "2021"
-   Cargo.toml                  +1 + × M  5  license = "MIT"
-  README.md                       +1 M   6  description = "demo crate"                                              ██
-  core.rs src  <- src/lib.rs         R   7
-                                         8  [dependencies]
- CHANGES  2                       + ⋯    9  serde = "1"
-  Cargo.toml                   +1 -1 M                                                                              ██
+ SOURCE CONTROL              ⟳ ▌ Cargo.toml (Working Tree) ×
+ ⎇ main                          Cargo.toml (Working Tree)   Ln 3/9                                        +1 -1 inline
+ Message         ctrl+enter/f5   1  [package]
+                                 2  name = "demo"
+                                ▌3- version = "0.1.0"
+ ✓ Commit         3 files +2 │⌄  3+ version = "0.2.0"
+ STAGED CHANGES  3        − ⋯    4  edition = "2021"
+   Cargo.toml          +1 + × M  5  license = "MIT"
+  README.md               +1 M   6  description = "demo crate"
+  core.rs src  <- src/lib.rs R    ⋯ 3 unchanged lines 7–9 — f shows the whole file
+
+ CHANGES  2               + ⋯
+  Cargo.toml           +1 -1 M
 
 
-  notes.txt                       +1 ?
-
-
-
+  notes.txt               +1 ?
 
 
 
@@ -36,5 +33,8 @@
 
 
 
- j/k move  space stage  c commit
-Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  | layout  / find
+
+
+
+ j/k move  space stage  c commi
+Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  | layout  / find

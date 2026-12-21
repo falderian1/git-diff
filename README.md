@@ -11,11 +11,13 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
   selected line, multi-select, a commit composer with amend and signoff, a
   staged summary and a `n/72` subject counter, and a cancellable write queue
   with a job log (`F3`).
-- **Diff** — a copy of the VS Code diff editor: whole file, no hunk headers,
-  inline and split, the editor's four washes, an overview ruler, word-level
-  emphasis, and lazy syntax colouring mapped onto the same terminal palette, which
-  never stops working on a big file. The header pins the cursor's line and the
-  nearest enclosing declaration while the patch scrolls.
+- **Diff** — a VS Code-style diff editor: opens at the first changed block with
+  compact context (3 lines around each change; `f` expands the whole file), no
+  hunk headers, inline and split, the editor's four washes, word-level emphasis
+  and lazy syntax colouring, which never stops working on a big file. The
+  sidebar narrows while a patch is open; the optional overview minimap
+  (`minimap = true` / F1) is off by default. The header pins the cursor's line
+  and nearest enclosing declaration while the patch scrolls.
   A new file opens as a single full-width column, as it does in the editor
   (there is nothing to diff against), and the pane follows the file-list cursor
   without stealing the keys.
@@ -170,7 +172,7 @@ cursor, and every change is
 applied and written immediately — file list
 (flat/tree), diff pane
 (split/inline), colour (auto/always/never), theme (terminal by default, or vscode, kanagawa, kaolin, gruvbox, everforest, flexoki), mode (auto/dark/light), syntax colours,
-file watching and active pane (border/dim/wash). The last one marks the pane
+file watching, the diff minimap (off by default) and active pane (border/dim/wash). The last one marks the pane
 that owns the keys: a full rule, a dimmed idle pane, or a background wash. `theme` and `mode` switch the colour scheme; the diff
 washes to the Light+ hues for a light terminal. Nothing needs a config file edited by hand; the file
 exists so the choice survives a restart:
@@ -188,6 +190,7 @@ watch = true
 theme = "terminal"
 mode = "auto"
 focus = "dim"
+# minimap = true
 ```
 
 `--config PATH` uses another file, `--no-config` ignores the file and writes
@@ -288,7 +291,7 @@ page · `gg`/`ge` start/end (`G` too)
 · `Tab` moves the keys back to the list · `z` zoom the patch ·
 `n` next match or next hunk · `p` previous hunk · `|` cycle
 split ⇄ inline · `>`/`<` eight columns sideways, `Shift+H`/`Shift+L` half a screen, `0` back to
-the first column · `/` search · `r` reload ·
+the first column · `/` search · `f` fold/unfold unchanged context · `r` reload ·
 `Space` stage or unstage the hunk under the cursor · `v` start a line selection
 (`Space` stages it, `d` discards it) · `Esc`/`h` back to the list.
 

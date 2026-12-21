@@ -19,7 +19,10 @@ use crate::ui::{
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal. VS Code's SCM panel does not
 /// shrink when the editor opens, so neither does this one.
-pub(crate) fn default_sidebar_width(width: u16) -> u16 {
+pub(crate) fn default_sidebar_width(width: u16, diff_open: bool) -> u16 {
+    if diff_open && width >= 84 {
+        return (width * 26 / 100).clamp(24, 34);
+    }
     if width >= 84 {
         (width * 33 / 100).clamp(30, 40)
     } else if width >= 56 {
@@ -29,10 +32,10 @@ pub(crate) fn default_sidebar_width(width: u16) -> u16 {
     }
 }
 
-pub(crate) fn sidebar_width(width: u16, _diff_open: bool, configured: Option<u16>) -> u16 {
+pub(crate) fn sidebar_width(width: u16, diff_open: bool, configured: Option<u16>) -> u16 {
     match configured {
         Some(value) => value.clamp(16, width.saturating_sub(24).max(16)),
-        None => default_sidebar_width(width),
+        None => default_sidebar_width(width, diff_open),
     }
 }
 
@@ -1429,7 +1432,7 @@ fn footer_line(app: &App) -> Line<'static> {
     if matches!(app.place, Place::History | Place::Graph) {
         let in_inspector = app.focus == Focus::Inspector;
         let keys = if in_inspector {
-            "tab files  z zoom  q close  j/k line  n/p hunk  w vs worktree  | layout  / find"
+            "tab files  z zoom  q close  j/k line  n/p hunk  f fold  w vs worktree  | layout  / find"
         } else if app.history.inspector.is_some() {
             "esc back  tab patch  j/k file  enter open  a author  / message  p path  y sha"
         } else if app.place == Place::Graph {
@@ -1518,14 +1521,14 @@ fn footer_line(app: &App) -> Line<'static> {
 
     let keys = match app.focus {
         Focus::Diff => {
-            "q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  | layout  / find"
+            "q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  | layout  / find"
         }
         Focus::Worktree if app.rows.is_empty() => "q quit  r refresh  c commit (nothing staged)",
         Focus::Worktree => {
             "q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help"
         }
         Focus::Inspector => {
-            "tab files  z zoom  esc close  j/k line  n/p hunk  w vs worktree  | layout  / find"
+            "tab files  z zoom  esc close  j/k line  n/p hunk  f fold  w vs worktree  | layout  / find"
         }
     };
 
