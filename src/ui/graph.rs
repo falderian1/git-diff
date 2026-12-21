@@ -23,6 +23,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
     let theme = app.theme;
+    let has_legend = show_legend(app);
+    let top = if has_legend { 2 } else { 1 };
     let header = Rect { height: 1, ..area };
     let legend = Rect {
         y: area.y + 1,
@@ -30,13 +32,15 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         ..area
     };
     let body = Rect {
-        y: area.y + 2,
-        height: area.height.saturating_sub(2),
+        y: area.y + top,
+        height: area.height.saturating_sub(top),
         ..area
     };
-    let list = list_area(area);
+    let list = list_area(app, area);
     draw_header(frame, app, theme, header);
-    draw_legend(frame, app, theme, legend);
+    if has_legend {
+        draw_legend(frame, app, theme, legend);
+    }
 
     if body.width >= MIN_DETAIL_WIDTH {
         let columns = Layout::horizontal([
@@ -54,10 +58,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// The left list rect, shared with the layout's click-row hit map.
-pub fn list_area(work: Rect) -> Rect {
+pub fn list_area(app: &App, work: Rect) -> Rect {
+    let top = if show_legend(app) { 2 } else { 1 };
     let body = Rect {
-        y: work.y + 2,
-        height: work.height.saturating_sub(2),
+        y: work.y + top,
+        height: work.height.saturating_sub(top),
         ..work
     };
     if body.width >= MIN_DETAIL_WIDTH {
@@ -131,9 +136,14 @@ fn lane_labels(app: &App) -> Vec<(usize, String)> {
         .collect()
 }
 
+/// The legend is only useful when there is more than one lane to name.
+fn show_legend(app: &App) -> bool {
+    lane_labels(app).len() > 1
+}
+
 fn draw_legend(frame: &mut Frame, app: &App, theme: Theme, area: Rect) {
     let entries = lane_labels(app);
-    if entries.is_empty() {
+    if entries.len() < 2 {
         return;
     }
     let selected_lane = app

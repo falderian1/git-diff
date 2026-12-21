@@ -301,7 +301,8 @@ pub(crate) struct RefLabel {
 
 /// Ref pills for one row, with the remote duplicate of a local branch folded
 /// away (`origin/release/3.37.x` beside `release/3.37.x` says the same thing
-/// twice).
+/// twice). The remote's symbolic `HEAD` alias is folded too: once the branch it
+/// points at is folded, `origin/HEAD` is the only half of the pair left.
 pub(crate) fn ref_labels(app: &App, refs: &[String]) -> Vec<RefLabel> {
     let theme = &app.theme;
     let mut locals: Vec<&str> = Vec::new();
@@ -332,6 +333,8 @@ pub(crate) fn ref_labels(app: &App, refs: &[String]) -> Vec<RefLabel> {
                 text: "HEAD".to_owned(),
                 style: theme.selected,
             });
+        } else if reference == "origin/HEAD" {
+            continue;
         } else if let Some(remote_branch) = reference.strip_prefix("origin/") {
             if locals.contains(&remote_branch) {
                 continue;

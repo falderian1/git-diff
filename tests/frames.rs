@@ -2359,6 +2359,14 @@ fn history_graph_spaces_lanes_and_keeps_the_subject_visible() {
     );
     // A remote-tracking ref for the same branch: the row should not repeat it.
     git(&root, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(
+        &root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    );
 
     let frame = render(&root, Some("6"));
     assert!(
@@ -2376,6 +2384,10 @@ fn history_graph_spaces_lanes_and_keeps_the_subject_visible() {
     assert!(
         frame.contains("HEAD→main") && !frame.contains("origin/main"),
         "remote duplicate of the local branch should be folded away:\n{frame}"
+    );
+    assert!(
+        !frame.contains("origin/HEAD"),
+        "the remote HEAD alias should not outlive the folded branch:\n{frame}"
     );
     assert!(
         frame.contains("commit details"),
@@ -2420,6 +2432,12 @@ fn graph_place_shows_commit_details_and_opens_the_inspector() {
     assert!(
         frame.contains("fix off-by-one"),
         "subject missing:\n{frame}"
+    );
+    assert!(
+        !frame
+            .lines()
+            .any(|line| line.trim_start().starts_with("○ HEAD→main")),
+        "a one-lane graph should not repeat the legend above the list:\n{frame}"
     );
     assert_snapshot("graph.txt", &frame);
 

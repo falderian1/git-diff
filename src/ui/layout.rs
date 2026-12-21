@@ -1078,7 +1078,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Place::Graph => {
             graph::draw(frame, app, work);
             if app.history.inspector.is_none() {
-                let area = graph::list_area(work);
+                let area = graph::list_area(app, work);
                 let mut y = 0usize;
                 let budget = area.height as usize;
                 for index in app.history.offset..app.history.commits.len() {
