@@ -463,6 +463,22 @@ fn resize_keeps_selection_and_renders_at_narrow_and_tiny_sizes() {
 }
 
 #[test]
+fn eighty_by_twenty_four_renders_changes_and_opens_the_diff() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 80, 24);
+    h.expect_text("SOURCE CONTROL");
+    h.expect_text("CHANGES");
+    h.key(KeyCode::Char('l'));
+    assert_eq!(
+        h.app.focus,
+        Focus::Diff,
+        "l should open and focus the patch"
+    );
+    h.expect_text("tab list");
+    h.expect_text("q quit");
+}
+
+#[test]
 fn ctrl_c_quits() {
     let fixture = Fixture::new();
     let mut h = Harness::new(fixture.app(), 100, 30);

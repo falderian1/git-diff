@@ -364,6 +364,10 @@ pub enum Overlay {
         query: String,
         selected: usize,
     },
+    /// `Ctrl+O`: recently opened repositories.
+    Repos {
+        selected: usize,
+    },
     /// The Commit split-button's dropdown: Commit / Amend / Commit and Push.
     CommitMenu {
         selected: usize,
@@ -787,6 +791,10 @@ pub struct DiffState {
     /// When true, unchanged regions outside a few context lines are folded
     /// into note rows (GitLab-style compact diff).
     pub context_folded: bool,
+    /// True when the patch was read with `git diff -w` (view-only).
+    pub ignore_whitespace: bool,
+    /// Wrap long lines inside each pane instead of panning sideways.
+    pub wrap_lines: bool,
 }
 
 impl DiffState {
@@ -902,6 +910,8 @@ impl DiffState {
             added,
             deleted,
             context_folded: true,
+            ignore_whitespace: false,
+            wrap_lines: false,
         }
     }
 
@@ -1269,6 +1279,10 @@ pub struct App {
     /// Set by the watcher when files changed on disk; cleared by `r`, which
     /// refreshes instead of silently redrawing.
     pub external_notice: Option<String>,
+    /// Diff view options kept across opened files.
+    pub ignore_whitespace: bool,
+    /// Recently opened repository paths, most recent first.
+    pub recent_repos: Vec<std::path::PathBuf>,
     /// Clickable values in the Graph detail pane: `(area, text, what)`.
     pub hit_copy: Vec<(ratatui::layout::Rect, String, &'static str)>,
     /// Double-click memory and divider-drag state for the mouse.
@@ -1363,13 +1377,15 @@ impl App {
             };
         let jobs = Jobs::new(repo.clone());
         let repo_key = repo.workdir().to_string_lossy().into_owned();
+        let mut theme = Theme::with_theme(depth, config.theme, config.mode);
+        theme.colorblind = config.colorblind;
         let mut app = Self {
             repo_name: repo.name(),
             operation: repo.operation(),
             repo,
             snapshot,
             depth,
-            theme: Theme::with_theme(depth, config.theme, config.mode),
+            theme,
             hidden: None,
             blame: None,
             blame_path: String::new(),
@@ -1442,6 +1458,8 @@ impl App {
             force_quit_armed: false,
             notice: None,
             external_notice: None,
+            ignore_whitespace: false,
+            recent_repos: Vec::new(),
             hit_copy: Vec::new(),
             last_click: None,
             sidebar_dragging: false,
@@ -1482,6 +1500,16 @@ impl App {
             // First start: the cursor rests on the first row, so show its diff
             // after the same short debounce a move uses.
             app.queue_preview();
+        }
+        let root = std::fs::canonicalize(app.repo.workdir())
+            .unwrap_or_else(|_| app.repo.workdir().to_path_buf());
+        if app.can_save {
+            let mut recent = crate::session::load_recent(cli.config.as_deref());
+            crate::session::remember_recent(&mut recent, root);
+            let _ = crate::session::save_recent(cli.config.as_deref(), &recent);
+            app.recent_repos = recent;
+        } else {
+            app.recent_repos = vec![root];
         }
         if let Some(warning) = config_warning {
             app.notice = Some(warning);
@@ -2061,6 +2089,7 @@ impl App {
         let depth = theme::detect(self.config.color);
         self.depth = depth;
         self.theme = Theme::with_theme(depth, self.config.theme, self.config.mode);
+        self.theme.colorblind = self.config.colorblind;
         match (self.config.watch, &self.watch) {
             (true, None) => match Watcher::new(self.repo.workdir()) {
                 Ok(watch) => self.watch = Some(watch),
@@ -2608,10 +2637,11 @@ impl App {
     /// Read a diff into the pane. `take_focus` is false for the automatic
     /// preview: the list keeps the keys, so `j` keeps walking the files.
     fn open_diff(&mut self, path: String, staged: bool, take_focus: bool) {
-        match self.read_patch(&path, staged) {
+        match self.read_patch(&path, staged, self.ignore_whitespace) {
             Ok((patch, source, truncated)) => {
                 let mut state =
                     DiffState::with_source(path, staged, patch, source, self.diff_layout);
+                state.ignore_whitespace = self.ignore_whitespace;
                 if self.no_syntax {
                     state.styles = syntax::PatchStyles::default();
                 }
@@ -2638,6 +2668,7 @@ impl App {
         &self,
         path: &str,
         staged: bool,
+        ignore_whitespace: bool,
     ) -> Result<(FilePatch, syntax::SyntaxSource, bool), RepoError> {
         let untracked = self
             .snapshot
@@ -2647,7 +2678,8 @@ impl App {
         let patch = if untracked && !staged {
             self.repo.diff_untracked(path)?
         } else {
-            self.repo.diff(path, staged, FULL_CONTEXT)?
+            self.repo
+                .diff_with_whitespace(path, staged, FULL_CONTEXT, ignore_whitespace)?
         };
         let truncated = patch.truncated;
         let source = syntax::SyntaxSource::from_patch(&patch);
@@ -2666,7 +2698,7 @@ impl App {
 
     /// Re-read the open diff with the current layout, keeping the cursor row.
     fn reload_diff(&mut self) {
-        let Some((path, staged, row, offset, pan, query, searching, visual, folded)) =
+        let Some((path, staged, row, offset, pan, query, searching, visual, folded, wrap)) =
             self.diff.as_ref().map(|diff| {
                 (
                     diff.path.clone(),
@@ -2678,13 +2710,18 @@ impl App {
                     diff.searching,
                     diff.visual,
                     diff.context_folded,
+                    diff.wrap_lines,
                 )
             })
         else {
             return;
         };
-        if let Ok((patch, source, _truncated)) = self.read_patch(&path, staged) {
+        if let Ok((patch, source, _truncated)) =
+            self.read_patch(&path, staged, self.ignore_whitespace)
+        {
             let mut state = DiffState::with_source(path, staged, patch, source, self.diff_layout);
+            state.ignore_whitespace = self.ignore_whitespace;
+            state.wrap_lines = wrap;
             if !folded {
                 state.context_folded = false;
                 state.model = DiffState::build_model(&state.patch, self.diff_layout, false);
@@ -2928,6 +2965,7 @@ impl App {
                     | Overlay::Prompt(_)
                     | Overlay::Palette { .. }
                     | Overlay::Jump { .. }
+                    | Overlay::Repos { .. }
                     | Overlay::Jobs
             )
         )
@@ -2960,7 +2998,7 @@ impl App {
                     KeyCode::Char('j' | 'k') | KeyCode::Down | KeyCode::Up
                 )
             }
-            Some(Overlay::CommitMenu { .. }) => {
+            Some(Overlay::CommitMenu { .. } | Overlay::Repos { .. }) => {
                 matches!(
                     key.code,
                     KeyCode::Char('j' | 'k') | KeyCode::Down | KeyCode::Up
@@ -3031,6 +3069,14 @@ impl App {
             self.open_jump();
             return true;
         }
+        if !self.overlay.is_some()
+            && !self.filtering
+            && ctrl
+            && matches!(key.code, KeyCode::Char('o'))
+        {
+            self.open_repos();
+            return true;
+        }
 
         if self.filtering {
             return self.handle_filter_key(key);
@@ -3056,6 +3102,7 @@ impl App {
                 Some(Overlay::Hidden { .. }) => self.handle_hidden_key(key),
                 Some(Overlay::Palette { .. }) => self.handle_palette_key(key, ctrl),
                 Some(Overlay::Jump { .. }) => self.handle_jump_key(key, ctrl),
+                Some(Overlay::Repos { .. }) => self.handle_repos_key(key, ctrl),
                 Some(Overlay::CommitMenu { .. }) => self.handle_commit_menu_key(key),
                 None => false,
             };
@@ -3321,7 +3368,9 @@ impl App {
             }
             KeyCode::Char('r') => {
                 if let Err(err) = self.refresh() {
-                    self.notice = Some(format!("refresh failed: {err}"));
+                    self.notice = Some(format!(
+                        "refresh failed: {err} — r retries; run the git command in a terminal if it persists"
+                    ));
                 }
             }
             KeyCode::Char('t') => {
@@ -3435,12 +3484,32 @@ impl App {
         }
     }
 
+    fn toggle_diff_wrap(&mut self) {
+        if let Some(diff) = self.active_diff_mut() {
+            diff.wrap_lines = !diff.wrap_lines;
+            diff.pan = 0;
+        }
+    }
+
     fn handle_diff_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
         if self.diff.is_none() {
             self.focus = Focus::Worktree;
             return true;
         }
+        if self
+            .diff
+            .as_ref()
+            .is_some_and(|diff| diff.ignore_whitespace)
+            && matches!(key.code, KeyCode::Char(' ' | 'v' | 'd'))
+        {
+            self.notice = Some("ignore-whitespace view is read-only — W turns it off".to_owned());
+            return true;
+        }
         match key.code {
+            KeyCode::Char('W') => {
+                self.ignore_whitespace = !self.ignore_whitespace;
+                self.reload_diff();
+            }
             // `Ctrl+hjkl` moves by change block, the way the arrows would move by
             // line. Terminals without the kitty keyboard protocol send `Ctrl+j`
             // as Enter and `Ctrl+h` as Backspace, so both spellings are accepted.
@@ -3490,6 +3559,7 @@ impl App {
             KeyCode::Char('f') if ctrl => self.diff_page(1),
             KeyCode::Char('b') if ctrl => self.diff_page(-1),
             KeyCode::Char('f') => self.toggle_diff_fold(),
+            KeyCode::Char('T') => self.toggle_diff_wrap(),
             KeyCode::Char('n') => self.diff_next(),
             KeyCode::Char('p') => self.diff_previous_hunk(),
             KeyCode::Char('H') => self.diff_scroll(-(self.page_width() as isize / 2)),
@@ -5026,7 +5096,9 @@ impl App {
                 self.history.close_inspector();
                 self.stash.close_peek();
                 if let Err(err) = self.refresh_quiet() {
-                    self.notice = Some(format!("refresh failed: {err}"));
+                    self.notice = Some(format!(
+                        "refresh failed: {err} — r retries; run the git command in a terminal if it persists"
+                    ));
                 }
             }
         }
@@ -5058,7 +5130,9 @@ impl App {
     fn reload_places(&mut self) {
         self.external_notice = None;
         if let Err(err) = self.refresh_quiet() {
-            self.notice = Some(format!("refresh failed: {err}"));
+            self.notice = Some(format!(
+                "refresh failed: {err} — r retries; run the git command in a terminal if it persists"
+            ));
         }
         // Only the visible place is reloaded after a write: the other places
         // reload on `enter_place`, so paying for history/branches/stash git
@@ -5436,6 +5510,7 @@ impl App {
                 self.stash.open_selected_file(self.diff_layout);
             }
             KeyCode::Char('f') => self.toggle_diff_fold(),
+            KeyCode::Char('T') => self.toggle_diff_wrap(),
             KeyCode::Char('g') | KeyCode::Home => {
                 self.stash.peek_edge(false, height, self.diff_layout);
             }
@@ -6121,6 +6196,7 @@ impl App {
             KeyCode::Char('f') if ctrl => self.diff_page(1),
             KeyCode::Char('b') if ctrl => self.diff_page(-1),
             KeyCode::Char('f') => self.toggle_diff_fold(),
+            KeyCode::Char('T') => self.toggle_diff_wrap(),
             KeyCode::Char('n') => self.diff_next(),
             KeyCode::Char('p') => self.diff_previous_hunk(),
             KeyCode::Char('w') => self.toggle_inspector_side(),
@@ -6587,7 +6663,9 @@ impl App {
             && inside(area)
         {
             if let Err(err) = self.refresh() {
-                self.notice = Some(format!("refresh failed: {err}"));
+                self.notice = Some(format!(
+                    "refresh failed: {err} — r retries; run the git command in a terminal if it persists"
+                ));
             }
             return true;
         }
@@ -6720,6 +6798,85 @@ impl App {
             return true;
         }
         false
+    }
+
+    fn open_repos(&mut self) {
+        let current = std::fs::canonicalize(self.repo.workdir())
+            .unwrap_or_else(|_| self.repo.workdir().to_path_buf());
+        let selected = self
+            .recent_repos
+            .iter()
+            .position(|path| {
+                std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()) == current
+            })
+            .unwrap_or(0);
+        self.set_overlay(Overlay::Repos { selected });
+    }
+
+    fn handle_repos_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        if ctrl && matches!(key.code, KeyCode::Char('c')) {
+            return self.ctrl_c();
+        }
+        let Some(Overlay::Repos { mut selected }) = self.overlay.take() else {
+            return false;
+        };
+        let last = self.recent_repos.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.overlay = None;
+                return true;
+            }
+            KeyCode::Char('j') | KeyCode::Down => {
+                selected = (selected + 1).min(last);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                selected = selected.saturating_sub(1);
+            }
+            KeyCode::Char('g') | KeyCode::Home => selected = 0,
+            KeyCode::Char('G') | KeyCode::End => selected = last,
+            KeyCode::Enter => {
+                if let Some(path) = self.recent_repos.get(selected).cloned() {
+                    if let Err(err) = self.switch_repo(&path) {
+                        self.notice = Some(format!("could not open {}: {err}", path.display()));
+                        self.overlay = Some(Overlay::Repos { selected });
+                    }
+                    return true;
+                }
+                self.overlay = None;
+                return true;
+            }
+            _ => {}
+        }
+        self.overlay = Some(Overlay::Repos { selected });
+        true
+    }
+
+    /// Switch the whole app to another repository, saving the current one's
+    /// session and restoring the target's.
+    pub fn switch_repo(&mut self, path: &std::path::Path) -> Result<(), RepoError> {
+        let current = std::fs::canonicalize(self.repo.workdir())
+            .unwrap_or_else(|_| self.repo.workdir().to_path_buf());
+        let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        if current == target {
+            self.overlay = None;
+            return Ok(());
+        }
+        self.save_session();
+        let cli = Cli {
+            path: target.clone(),
+            frame: self.synchronous,
+            keys: None,
+            layout: self.flags.layout,
+            color: self.flags.color,
+            no_syntax: self.flags.no_syntax,
+            config: self.cli_config.clone(),
+            no_config: !self.can_save,
+        };
+        let repo = Repo::discover(&target)?;
+        let mut fresh = App::new(repo, &cli)?;
+        fresh.notice = Some(format!("opened {}", fresh.repo_name));
+        *self = fresh;
+        Ok(())
     }
 
     fn open_jump(&mut self) {

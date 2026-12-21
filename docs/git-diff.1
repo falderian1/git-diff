@@ -55,7 +55,7 @@ It shells out to
 .BR git (1)
 for everything, so rename detection, path quoting, CRLF handling and merge
 behaviour are git's own. It needs a terminal; there is no server and no daemon,
-and the only thing it keeps between runs is the eight settings in SETTINGS below.
+and the only thing it keeps between runs is the settings in SETTINGS below.
 .SH OPTIONS
 .TP
 .I PATH
@@ -166,46 +166,40 @@ opens the settings as a small opaque popup, where
 (or
 .BR left / right )
 changes the value under the cursor, and the list and patch around the popup
-update at once: file list (flat or tree), file layout (classic,
-section-rail, horizontal-band or stacked-workbench), chrome (ledger,
-crumb or keys), frame gaps (tight, line, air or heavy), diff pane (split
-or inline), colour policy, palette, syntax colouring and file watching. A change applies
-at once and is written at once to
+update at once:
+file list (flat or tree),
+diff pane (split or inline),
+colour policy (auto/always/never),
+theme (terminal by default, or vscode, kanagawa, kaolin, gruvbox,
+everforest, flexoki),
+mode (auto/dark/light; auto follows
+.BR COLORFGBG ),
+syntax colouring,
+file watching,
+the overview minimap (off by default),
+.B colorblind-safe diff mode (symbols and underlines instead of washes)
+and active pane (border, dim or wash).
+A change applies at once and is written at once to
 .IR $XDG_CONFIG_HOME/git-diff/config.toml
 (or
 .IR ~/.config/git-diff/config.toml ),
-so it survives a restart. The header carries identity and status only; the
-chosen chrome draws place navigation on its own footer line. Each pane opens
-with a one-line strip, and the strip
-of the pane that owns the keys carries a blue block and a bright title while the
-others stay dim. The chosen frame style separates the header, body and footer;
-the default adds a blank row and a dim rule. Panes inside the body are held
-apart by a three-cell gutter of air, rule and air; the rule is heavy while the
-list has the keys. The
-file is TOML with nine keys:
+so it survives a restart. The file is TOML with
 .BR layout ,
-.BR structure ,
-.BR chrome ,
-.BR frame_style ,
 .BR diff_layout ,
 .BR color ,
 .BR theme ,
-.B mode ,
-.B syntax
-and
-.BR watch .
-An older file without
-.B structure
-loads as
-.BR classic ,
-and one without
-.B chrome
-loads as
-.BR ledger ,
-and one without
-.B frame_style
-loads as
-.BR air .
+.BR mode ,
+.BR syntax ,
+.BR watch ,
+.BR focus ,
+.B minimap ,
+.B colorblind
+and an optional
+.B sidebar_width
+set with
+.B {
+/
+.BR } .
 A broken file is a warning in the footer and the defaults, never a refusal to
 start.
 .TP
@@ -255,6 +249,14 @@ quits now.
 to
 .B 6
 switch place: changes, history, branches, stash, merge, graph.
+.B Ctrl+P
+opens the fuzzy jump for files, commits, refs and commands;
+.B Ctrl+O
+switches between recently opened repositories;
+.B {
+and
+.B }
+resize the sidebar (saved in the config).
 .B F1
 opens the settings,
 .B ?
@@ -263,6 +265,11 @@ opens the settings,
 shows the keys that work where you are, and
 .B F3
 shows the job log.
+In the help overlay,
+.B /
+searches the keys and
+.B y
+copies the filtered reference.
 .PP
 In the file list:
 .B j
@@ -333,10 +340,19 @@ jump between change blocks,
 switches split and inline,
 .B /
 searches,
+.B f
+folds or unfolds unchanged context,
+.B W
+toggles ignore-whitespace (view-only: staging is refused while active),
+.B T
+wraps long lines,
 .B space
 stages the block,
 .B v
 starts a line selection.
+The diff opens at the first changed block with three lines of context; set
+.B wrap
+and ignore-whitespace toggles are shown in its header.
 .PP
 The resolver takes
 .B o
@@ -396,6 +412,11 @@ for helix,
 before the path for the vi family and nano,
 .B --goto file:line
 for VS Code. A launcher in front of the editor is kept, so
+.B COLORFGBG
+selects light or dark when
+.B mode = "auto"
+(ANSI background 7 or 9-15 is light; otherwise dark).
+.TP
 .B GIT_DIFF_EDITOR="alacritty -e hx"
 opens the file in its own window and leaves this program running; the list
 reloads when the file is saved. Set

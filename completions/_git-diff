@@ -1,0 +1,13 @@
+#compdef git-diff
+
+_arguments -s \
+  '(-h --help)'{-h,--help}'[show help]' \
+  '(-V --version)'{-V,--version}'[show version]' \
+  '--frame[render one frame headlessly and exit]' \
+  '--keys=[keys to replay with --frame]:keys:' \
+  '--layout=[initial layout]:layout:(flat tree)' \
+  '--color=[colour policy]:when:(auto always never)' \
+  '--no-syntax[never run the syntax pass]' \
+  '--config=[settings file]:file:_files' \
+  '--no-config[ignore the settings file]' \
+  '*:repository path:_directories'

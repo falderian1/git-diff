@@ -11,6 +11,7 @@ pub mod jump;
 pub mod layout;
 pub mod merge;
 pub mod palette;
+pub mod repos;
 pub mod settings;
 pub mod stash;
 pub mod worktree;

@@ -42,18 +42,16 @@ design pass). Tags: `[QoL]` daily convenience, `[Nice]` delight / edge value,
 
 - **[Done]** Graph rebuilt as a lane canvas with connector rows, continuous
   strokes, selected-lane highlight and a lane legend naming each lane's ref.
-- **[Polish, S] Graph first row alignment** — keep the selected row and
-  connector rows aligned when a row's subject wraps/truncates; add a golden
-  for a merge-heavy fixture.
-- **[Polish, S] Diff toggles** — `w` or header pills for ignore-whitespace,
-  word-wrap, and collapse unchanged regions (`f`), keeping whole-file default.
-- **[Polish, M] Narrow & accessible** — verify 80×24 layout; colorblind-safe
-  mode adding `+`/`-` emphasis and underlines beyond red/green; honor
-  `NO_COLOR` everywhere (including tmux captures).
-- **[Polish, M] Release packaging** — rebuild `.pkg.tar.zst`/static tarball,
-  sync manpage with help, shell completions, checksums, reproducible build.
-- **[Polish, S] Error & empty states** — make every failed git call name the
-  command, path and next action (refresh/retry/passthrough).
+- **[Done]** Graph merge alignment golden (`graph_merge.txt`) and Phase 0
+  diff toggles: compact fold (`f`), ignore-whitespace (`W`, read-only view),
+  wrap long lines (`T`), opening at the first changed block.
+- **[Done]** Narrow/accessibility: 80×24 regression check, colorblind-safe
+  setting (`colorblind`, symbols + underlines, no washes), NO_COLOR already
+  honored by `auto`.
+- **[Done]** Packaging: completions (bash/zsh/fish), manpage synced with help,
+  rebuilt release checksums/static tarball/local package.
+- **[Done]** Error/empty states name the git command/path and the retry/escape
+  next action.
 
 ## 1 · Quality of life
 
@@ -86,8 +84,10 @@ design pass). Tags: `[QoL]` daily convenience, `[Nice]` delight / edge value,
   recipes.
 - **[Nice, S] Stash enhancements** — rename/drop-message edit, preview hunk
   stats without full open, partial stash apply.
-- **[Nice, L] Workspace awareness** — submodule list/status, multiple repos
-  in one session, per-repo tabs, sidebar switcher.
+- **[Done]** Recent repository switcher (`Ctrl+O` popup, sessions kept per
+  repo, list persisted in `repos.toml`).
+- **[Nice, L] Workspace awareness** — submodule list/status and optional
+  multi-repo sidebar/tabs still open.
 - **[Nice, L] Integrations (opt-in)** — open file at line in `$EDITOR`,
   terminal handoff for interactive rebase, optional CI/branch status line,
   GitLab/GitHub MR link from commit message (never required, no network on

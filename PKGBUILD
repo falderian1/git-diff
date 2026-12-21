@@ -12,7 +12,7 @@
 
 pkgname=git-diff
 pkgver=0.1.0
-pkgrel=2
+pkgrel=4
 pkgdesc='VS Code style Git SCM in the terminal: diffs, staging, graph, conflict resolver'
 arch=('x86_64' 'aarch64')
 url='https://github.com/ranxianglei/git-diff'
@@ -70,4 +70,7 @@ package() {
   # so ours installs as git-diff-tui.1.
   install -Dm644 docs/git-diff.1 "$pkgdir/usr/share/man/man1/git-diff-tui.1"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 completions/git-diff.bash "$pkgdir/usr/share/bash-completion/completions/git-diff"
+  install -Dm644 completions/_git-diff "$pkgdir/usr/share/zsh/site-functions/_git-diff"
+  install -Dm644 completions/git-diff.fish "$pkgdir/usr/share/fish/vendor_completions.d/git-diff.fish"
 }

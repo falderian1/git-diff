@@ -116,6 +116,63 @@ pub fn save_for(explicit: Option<&Path>, repo: &str, session: &Session) -> Resul
     Ok(path)
 }
 
+/// Repositories opened across sessions, most recent first.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentRepos {
+    pub repos: Vec<String>,
+}
+
+fn recent_path(explicit: Option<&Path>) -> Option<PathBuf> {
+    crate::config::path(explicit).map(|config| config.with_file_name("repos.toml"))
+}
+
+pub fn load_recent(explicit: Option<&Path>) -> Vec<PathBuf> {
+    let Some(path) = recent_path(explicit) else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<RecentRepos>(&text).ok())
+        .map(|recent| recent.repos.into_iter().map(PathBuf::from).collect())
+        .unwrap_or_default()
+}
+
+pub fn save_recent(explicit: Option<&Path>, repos: &[PathBuf]) -> Result<(), String> {
+    let Some(path) = recent_path(explicit) else {
+        return Ok(());
+    };
+    let recent = RecentRepos {
+        repos: repos
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+    };
+    let text = toml::to_string_pretty(&recent)
+        .map_err(|err| format!("cannot render recent repositories ({err})"))?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {} ({err})", parent.display()))?;
+    }
+    std::fs::write(&path, text)
+        .map_err(|err| format!("cannot write {} ({err})", path.display()))?;
+    Ok(())
+}
+
+/// Move `path` to the front of the recent list (keeping at most 12 entries).
+pub fn remember_recent(repos: &mut Vec<PathBuf>, path: PathBuf) {
+    let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+    repos.retain(|existing| {
+        let existing_canonical =
+            std::fs::canonicalize(existing).unwrap_or_else(|_| existing.clone());
+        existing_canonical != canonical
+    });
+    repos.insert(0, canonical);
+    repos.truncate(12);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +191,19 @@ mod tests {
         };
         let text = toml::to_string_pretty(&session).expect("session serialises");
         assert_eq!(toml::from_str::<Session>(&text).expect("parses"), session);
+    }
+
+    #[test]
+    fn recent_repositories_round_trip_and_deduplicate() {
+        let dir = std::env::temp_dir().join(format!("git-diff-recent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let config = dir.join("config.toml");
+        let mut repos = vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")];
+        remember_recent(&mut repos, PathBuf::from("/tmp/a"));
+        assert_eq!(repos[0], PathBuf::from("/tmp/a"));
+        assert_eq!(repos.len(), 2);
+        save_recent(Some(&config), &repos).expect("save");
+        assert_eq!(load_recent(Some(&config)), repos);
     }
 }

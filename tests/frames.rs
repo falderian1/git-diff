@@ -461,6 +461,7 @@ fn a_click_selects_the_row_in_the_pane_under_the_pointer() {
     assert_eq!(app.selected, target);
 }
 
+#[cfg(feature = "syntax")]
 #[test]
 fn the_commit_inspector_paints_syntax_colours() {
     let temp = tempfile::tempdir().expect("temp");
@@ -3252,4 +3253,197 @@ fn brace_keys_resize_the_sidebar() {
     let narrower = render(&fixture.root, Some("{"));
     assert_ne!(normal, wider, "`}}` should widen the sidebar");
     assert_ne!(normal, narrower, "`{{` should narrow the sidebar");
+}
+
+// ---- phase 0: graph alignment, diff toggles, accessibility -----------
+
+fn merge_graph_repo() -> Fixture {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(&root, "README.md", "base\n");
+    git(&root, &["add", "-A"]);
+    git_dated(&root, "2021-01-01T00:00:00+0000", &["commit", "-m", "base"]);
+    git(&root, &["switch", "-c", "feature"]);
+    write(&root, "feature.txt", "feature\n");
+    git(&root, &["add", "-A"]);
+    git_dated(
+        &root,
+        "2021-02-01T00:00:00+0000",
+        &["commit", "-m", "feature work"],
+    );
+    git(&root, &["switch", "main"]);
+    write(&root, "main.txt", "main\n");
+    git(&root, &["add", "-A"]);
+    git_dated(
+        &root,
+        "2021-03-01T00:00:00+0000",
+        &["commit", "-m", "main work"],
+    );
+    git_dated(
+        &root,
+        "2021-04-01T00:00:00+0000",
+        &[
+            "merge",
+            "--no-ff",
+            "feature",
+            "-m",
+            "Merge branch 'feature'",
+        ],
+    );
+    Fixture { _temp: temp, root }
+}
+
+#[test]
+fn graph_merge_connector_rows_align_under_the_node_column() {
+    let fixture = merge_graph_repo();
+    let frame = render(&fixture.root, Some("6"));
+    let merge_line = frame
+        .lines()
+        .find(|line| line.contains("Merge branch 'feature'"))
+        .unwrap_or_else(|| panic!("missing merge row:\n{frame}"));
+    assert!(
+        merge_line.contains("○──╮"),
+        "merge row should route its second parent:\n{frame}"
+    );
+    let branch_line = frame
+        .lines()
+        .find(|line| line.contains("feature work"))
+        .unwrap_or_else(|| panic!("missing feature row:\n{frame}"));
+    let corner_column = merge_line
+        .chars()
+        .position(|ch| ch == '╮')
+        .expect("corner glyph");
+    let branch_node = branch_line
+        .chars()
+        .position(|ch| ch == '○')
+        .expect("branch node glyph");
+    assert_eq!(
+        corner_column, branch_node,
+        "the branch node must line up under the merge corner:\n{frame}"
+    );
+    assert_snapshot("graph_merge.txt", &frame);
+}
+
+#[test]
+fn ignore_whitespace_toggle_hides_whitespace_only_changes() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(&root, "space.txt", "one\ntwo\nthree\n");
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "base"]);
+    write(&root, "space.txt", "one\ntwo \nthree\n");
+
+    let plain = render(&root, Some("l"));
+    assert!(
+        plain.contains("two"),
+        "the whitespace change shows:\n{plain}"
+    );
+    let ignored = render(&root, Some("l,W"));
+    assert!(
+        ignored.contains("no-ws"),
+        "flag missing from header:\n{ignored}"
+    );
+    assert!(
+        ignored.contains("no textual changes"),
+        "git -w should hide the whitespace-only change:\n{ignored}"
+    );
+    let guarded = render(&root, Some("l,W,space"));
+    assert!(
+        guarded.contains("read-only"),
+        "staging from the filtered view must be refused:\n{guarded}"
+    );
+}
+
+#[test]
+fn wrap_toggle_wraps_long_lines_inside_the_pane() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    write(
+        &root,
+        "long.txt",
+        &format!("START {} ZZENDZZ\n", "a".repeat(180)),
+    );
+    git(&root, &["add", "-A"]);
+    git(&root, &["commit", "-m", "base"]);
+    write(
+        &root,
+        "long.txt",
+        &format!("START {} ZZENDZZ\n", "b".repeat(180)),
+    );
+
+    let plain = render(&root, Some("l"));
+    assert!(
+        !plain.contains("ZZENDZZ"),
+        "without wrap the tail is clipped:\n{plain}"
+    );
+    let wrapped = render(&root, Some("l,T"));
+    assert!(
+        wrapped.contains("wrap"),
+        "flag missing from header:\n{wrapped}"
+    );
+    assert!(
+        wrapped.contains("ZZENDZZ"),
+        "wrapping should bring the tail back inside the pane:\n{wrapped}"
+    );
+}
+
+#[test]
+fn recent_repositories_popup_switches_to_another_repo() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let alpha = temp.path().join("alpha");
+    let beta = temp.path().join("beta");
+    for root in [&alpha, &beta] {
+        fs::create_dir_all(root).expect("repo dir");
+        git(root, &["init", "-b", "main"]);
+        git(root, &["config", "user.name", "git-diff tests"]);
+        git(root, &["config", "user.email", "tests@localhost"]);
+        write(root, "README.md", "one\n");
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-m", "initial"]);
+    }
+    let mut app = app_without_overrides(&alpha);
+    app.recent_repos = vec![
+        fs::canonicalize(&alpha).unwrap(),
+        fs::canonicalize(&beta).unwrap(),
+    ];
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw popup");
+    let screen = screen_text(terminal.backend().buffer());
+    assert!(screen.contains("repositories"), "popup missing:\n{screen}");
+    assert!(screen.contains("alpha") && screen.contains("beta"));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.repo_name, "beta", "j + enter switches repo");
+    assert!(!app.should_quit);
+}
+
+fn screen_text(buffer: &ratatui::buffer::Buffer) -> String {
+    (0..40)
+        .map(|y| {
+            let line: String = (0..120)
+                .filter_map(|x| buffer.cell((x, y)).map(|cell| cell.symbol().to_owned()))
+                .collect();
+            line.trim_end().to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

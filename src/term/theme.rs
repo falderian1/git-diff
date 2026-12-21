@@ -175,6 +175,8 @@ impl ThemeMode {
 #[derive(Debug, Clone, Copy)]
 pub struct Theme {
     pub depth: ColorDepth,
+    /// Accessibility mode: never rely on colour alone for diff changes.
+    pub colorblind: bool,
     pub branch: Style,
     pub ahead: Style,
     pub behind: Style,
@@ -962,6 +964,7 @@ impl Theme {
 
         Self {
             depth,
+            colorblind: false,
             branch: Style::default().fg(branch).add_modifier(Modifier::BOLD),
             ahead: Style::default().fg(added),
             behind: Style::default().fg(deleted),

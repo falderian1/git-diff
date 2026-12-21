@@ -6,7 +6,7 @@
 
 pkgname=git-diff
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='VS Code style Git SCM in the terminal: diffs, staging, graph, conflict resolver'
 arch=('x86_64' 'aarch64')
 url='https://github.com/ranxianglei/git-diff'
@@ -50,4 +50,7 @@ package() {
   # refuses to overwrite a file another package owns. `man git-diff-tui`.
   install -Dm644 docs/git-diff.1 "$pkgdir/usr/share/man/man1/git-diff-tui.1"
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -Dm644 $pkgname-$pkgver/completions/git-diff.bash "$pkgdir/usr/share/bash-completion/completions/git-diff"
+  install -Dm644 $pkgname-$pkgver/completions/_git-diff "$pkgdir/usr/share/zsh/site-functions/_git-diff"
+  install -Dm644 $pkgname-$pkgver/completions/git-diff.fish "$pkgdir/usr/share/fish/vendor_completions.d/git-diff.fish"
 }

@@ -84,7 +84,10 @@ fn draw_body(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme, a
         let message = Paragraph::new(vec![
             Line::from(""),
             Line::from(Span::styled(format!("  {error}"), theme.deleted)),
-            Line::from(Span::styled("  press r to try again", theme.dim)),
+            Line::from(Span::styled(
+                "  r retries · esc goes back · run the git command in a terminal if it persists",
+                theme.dim,
+            )),
         ]);
         frame.render_widget(message, area);
         return;

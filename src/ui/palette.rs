@@ -57,6 +57,11 @@ pub const COMMANDS: &[Command] = &[
         keys: &["6"],
     },
     Command {
+        label: "switch repository",
+        shown: "ctrl+o",
+        keys: &["ctrl-o"],
+    },
+    Command {
         label: "commit",
         shown: "c",
         keys: &["1", "c"],

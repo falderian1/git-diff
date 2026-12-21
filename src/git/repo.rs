@@ -46,7 +46,11 @@ impl fmt::Display for RepoError {
             Self::Status(err) => write!(f, "could not parse `git status`: {err}"),
             Self::Patch(err) => write!(f, "could not parse `git diff`: {err}"),
             Self::NotARepository(path) => {
-                write!(f, "{} is not inside a git repository", path.display())
+                write!(
+                    f,
+                    "{} is not inside a git repository — cd into a checkout or pass a repo path",
+                    path.display()
+                )
             }
         }
     }
@@ -262,6 +266,18 @@ impl Repo {
     /// must show repository content, not whatever a stranger's `.gitattributes`
     /// names as a filter.
     pub fn diff(&self, path: &str, staged: bool, context: u32) -> Result<FilePatch, RepoError> {
+        self.diff_with_whitespace(path, staged, context, false)
+    }
+
+    /// Like [`Repo::diff`], optionally asking git to ignore whitespace-only
+    /// changes (`-w`) for the worktree view.
+    pub fn diff_with_whitespace(
+        &self,
+        path: &str,
+        staged: bool,
+        context: u32,
+        ignore_whitespace: bool,
+    ) -> Result<FilePatch, RepoError> {
         let context = format!("-U{context}");
         let mut args = vec![
             "-c",
@@ -277,6 +293,9 @@ impl Repo {
             "-M",
             context.as_str(),
         ];
+        if ignore_whitespace {
+            args.push("-w");
+        }
         if staged {
             args.push("--cached");
         }

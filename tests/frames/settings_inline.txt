@@ -20,6 +20,7 @@
                         │   syntax colours  on         highlight code, lazily parsed           │
                         │   watch files     on         refresh when files change               │
                         │   minimap         off        overview strip at the diff's right edge │
+                        │   colorblind      off        symbols and underlines instead of colo… │
                         │   active pane     dim        border, dim, or wash on the active pane │
                         │  theme ██ ██ ██ ██ ██ ██  branch · change · add · delete · rename ·  │
                         │  space or ←/→ change · j/k move · / search · esc closes · ? keys     │
@@ -35,6 +36,5 @@
 
 
 
-
  j/k move  space stage  c commi
-Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  | layout  / find
+Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  W ws  T wrap  | layout  /

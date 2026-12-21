@@ -13,7 +13,8 @@ use crate::git::jobs::JobState;
 use crate::git::status::Head;
 use crate::term::theme::Theme;
 use crate::ui::{
-    branches, commit, diff, graph, help, history, jump, merge, palette, settings, stash, worktree,
+    branches, commit, diff, graph, help, history, jump, merge, palette, repos, settings, stash,
+    worktree,
 };
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
@@ -993,6 +994,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             jump::draw(frame, app, query, *selected, area);
             return;
         }
+        Some(Overlay::Repos { selected }) => {
+            repos::draw(frame, app, *selected, area);
+            return;
+        }
         Some(Overlay::Prompt(_)) => {
             draw_prompt(frame, app, area);
             return;
@@ -1521,7 +1526,7 @@ fn footer_line(app: &App) -> Line<'static> {
 
     let keys = match app.focus {
         Focus::Diff => {
-            "q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  | layout  / find"
+            "q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  W ws  T wrap  | layout  / find"
         }
         Focus::Worktree if app.rows.is_empty() => "q quit  r refresh  c commit (nothing staged)",
         Focus::Worktree => {

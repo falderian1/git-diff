@@ -361,6 +361,12 @@ fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, f
     if diff.deleted > 0 {
         right.push_str(&format!("-{} ", diff.deleted));
     }
+    if diff.ignore_whitespace {
+        right.push_str("no-ws ");
+    }
+    if diff.wrap_lines {
+        right.push_str("wrap ");
+    }
     right.push_str(diff.model.layout.label());
 
     // Breadcrumb: directories dim, the file bright; the focused pane tints
@@ -496,6 +502,9 @@ fn render_rows(
     area: Rect,
     minimap: bool,
 ) -> Vec<Line<'static>> {
+    if diff.wrap_lines {
+        return render_wrapped_rows(diff, theme, area, minimap);
+    }
     let split = diff.model.layout.two_columns();
     // A one-column ruler on the right edge when the minimap is enabled.
     let ruler = if minimap { 1u16.min(area.width) } else { 0 };
@@ -632,6 +641,256 @@ fn render_rows(
         }
     }
     lines
+}
+
+/// Wrapped rendering: every row splits into as many visual lines as its
+/// longest side needs, with blank gutters on continuation lines and both sides
+/// of a split view advancing together.
+fn render_wrapped_rows(
+    diff: &mut DiffState,
+    theme: &Theme,
+    area: Rect,
+    minimap: bool,
+) -> Vec<Line<'static>> {
+    let split = diff.model.layout.two_columns();
+    let ruler = if minimap { 1u16.min(area.width) } else { 0 };
+    let panes_width = area.width.saturating_sub(ruler);
+    let single = diff.model.single;
+    let (left_width, right_width) = if single.is_some() {
+        (panes_width, panes_width)
+    } else if split {
+        let half = panes_width.saturating_sub(1) / 2;
+        (half, panes_width.saturating_sub(half + 1))
+    } else {
+        (panes_width, panes_width)
+    };
+    let numbers = diff.gutter_width();
+    let left_room = left_width
+        .saturating_sub(gutter_used(numbers, true) as u16)
+        .max(1) as usize;
+    let right_room = right_width
+        .saturating_sub(gutter_used(numbers, true) as u16)
+        .max(1) as usize;
+    let full_room = panes_width
+        .saturating_sub(gutter_used(numbers, true) as u16)
+        .max(1) as usize;
+    let text_columns = if split && single.is_none() {
+        right_room
+    } else {
+        full_room
+    };
+    diff.text_room = text_columns;
+    diff.clamp_pan();
+
+    let markers = diff.visual.map(|anchor| {
+        let cursor = diff.row;
+        move |index: usize| -> Option<char> {
+            if index == cursor {
+                Some('▸')
+            } else if index >= anchor.min(cursor) && index <= anchor.max(cursor) {
+                Some('▪')
+            } else {
+                None
+            }
+        }
+    });
+    let mark_of = |index: usize| markers.as_ref().and_then(|mark| mark(index));
+    let tick_of = |row: &Row| match row.kind() {
+        Some(LineKind::Add) => Some(('▌', theme.bar_add)),
+        Some(LineKind::Del) => Some(('▌', theme.bar_del)),
+        _ => None,
+    };
+
+    let mut lines = Vec::with_capacity(area.height as usize);
+    for index in diff.visible_rows(area.height as usize) {
+        let Some(row) = diff.model.rows.get(index) else {
+            continue;
+        };
+        let selected = index == diff.row;
+        match row {
+            Row::Note(text) => lines.push(Line::from(Span::styled(
+                format!(
+                    "  {text:<width$}",
+                    width = area.width.saturating_sub(3) as usize
+                ),
+                theme.dim,
+            ))),
+            Row::Line { left, right } => {
+                let mark = mark_of(index);
+                let left_mark = if left.is_some() { mark } else { None };
+                let right_mark = if left.is_some() { None } else { mark };
+                let tick = tick_of(row);
+                let single_column = match single {
+                    Some(crate::diff::view::Pane::Right) => Some((right.as_ref(), false)),
+                    Some(crate::diff::view::Pane::Left) => Some((left.as_ref(), true)),
+                    None if !split => Some((left.as_ref(), true)),
+                    None => None,
+                };
+                if let Some((side, old_side)) = single_column {
+                    let chunks = wrap_chunk_count(side, full_room);
+                    for chunk in 0..chunks {
+                        let mut spans = pane_chunk(
+                            diff,
+                            side,
+                            old_side,
+                            panes_width,
+                            numbers,
+                            theme,
+                            selected,
+                            if old_side {
+                                left_mark.or(right_mark)
+                            } else {
+                                right_mark.or(left_mark)
+                            },
+                            chunk,
+                            full_room,
+                        );
+                        if chunk == 0 && ruler > 0 {
+                            let (glyph, style) = tick.unwrap_or((' ', Style::default()));
+                            spans.push(Span::styled(glyph.to_string(), style));
+                        }
+                        lines.push(Line::from(spans));
+                    }
+                } else {
+                    let left_chunks = wrap_chunk_count(left.as_ref(), left_room);
+                    let right_chunks = wrap_chunk_count(right.as_ref(), right_room);
+                    let chunks = left_chunks.max(right_chunks).max(1);
+                    for chunk in 0..chunks {
+                        let mut spans = pane_chunk(
+                            diff,
+                            left.as_ref(),
+                            true,
+                            left_width,
+                            numbers,
+                            theme,
+                            selected,
+                            left_mark,
+                            chunk,
+                            left_room,
+                        );
+                        spans.push(Span::styled("│", theme.dim));
+                        spans.extend(pane_chunk(
+                            diff,
+                            right.as_ref(),
+                            false,
+                            right_width,
+                            numbers,
+                            theme,
+                            selected,
+                            right_mark,
+                            chunk,
+                            right_room,
+                        ));
+                        if chunk == 0 && ruler > 0 {
+                            let (glyph, style) = tick.unwrap_or((' ', Style::default()));
+                            spans.push(Span::styled(glyph.to_string(), style));
+                        }
+                        lines.push(Line::from(spans));
+                    }
+                }
+            }
+        }
+    }
+    lines
+}
+
+fn wrap_chunk_count(side: Option<&Side>, room: usize) -> usize {
+    let Some(side) = side else {
+        return 0;
+    };
+    let width = crate::diff::view::display_width(&side.text);
+    if width == 0 {
+        1
+    } else {
+        width.div_ceil(room.max(1))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pane_chunk(
+    diff: &DiffState,
+    side: Option<&Side>,
+    old_side: bool,
+    width: u16,
+    numbers: usize,
+    theme: &Theme,
+    selected: bool,
+    mark: Option<char>,
+    chunk: usize,
+    room: usize,
+) -> Vec<Span<'static>> {
+    let Some(side) = side else {
+        return vec![Span::raw(" ".repeat(width as usize))];
+    };
+    let first = chunk == 0;
+    let washed = !theme.colorblind;
+    let (base, sign) = match side.kind {
+        LineKind::Add if washed => (theme.add_bg, '+'),
+        LineKind::Add => (theme.path, '+'),
+        LineKind::Del if washed => (theme.del_bg, '-'),
+        LineKind::Del => (theme.path, '-'),
+        _ => (theme.path, ' '),
+    };
+    let base = if selected && first && matches!(side.kind, LineKind::Context) {
+        base.patch(theme.cursor_row)
+    } else {
+        base
+    };
+    let numbers_style = if selected && first {
+        theme.cursor
+    } else if theme.colorblind && matches!(side.kind, LineKind::Add | LineKind::Del) {
+        theme.path.add_modifier(Modifier::BOLD)
+    } else {
+        theme.gutter
+    };
+    let mut spans = Vec::new();
+    let marker = if first {
+        match (mark, selected) {
+            (Some(mark), _) => Span::styled(mark.to_string(), theme.selected),
+            (None, true) => Span::styled("▌", theme.cursor_bar),
+            (None, false) => Span::raw(" "),
+        }
+    } else {
+        Span::raw(" ")
+    };
+    spans.push(marker);
+    if first {
+        let number = match side.no {
+            Some(no) => format!("{no:>numbers$}"),
+            None => " ".repeat(numbers),
+        };
+        spans.push(Span::styled(format!("{number}{sign} "), numbers_style));
+    } else {
+        spans.push(Span::raw(" ".repeat(numbers + 2)));
+    }
+    let source = match side.kind {
+        LineKind::Add => Source::New,
+        LineKind::Del => Source::Old,
+        _ if old_side => Source::Old,
+        _ => Source::New,
+    };
+    let segments = diff.styles.line(source, side.source.0, side.source.1);
+    let text = text_spans(
+        &side.text,
+        &segments,
+        &side.emphasis,
+        base,
+        theme,
+        chunk * room,
+        room,
+    );
+    let text_width: usize = text
+        .iter()
+        .flat_map(|span| span.content.chars())
+        .map(|ch| ch.width().unwrap_or(0))
+        .sum();
+    spans.extend(text);
+    let used = gutter_used(numbers, true) + text_width;
+    let padding = (width as usize).saturating_sub(used);
+    if padding > 0 {
+        spans.push(Span::styled(" ".repeat(padding), base));
+    }
+    spans
 }
 
 /// One side of a row, padded to `width` so the wash reaches the pane edge like
@@ -773,11 +1032,15 @@ fn text_spans(
             }
         }
         if emphasis.iter().any(|range| range.contains(&offset)) {
-            next = next.patch(if base.bg == theme.add_bg.bg {
-                theme.add_word
+            next = if theme.colorblind {
+                next.add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
             } else {
-                theme.del_word
-            });
+                next.patch(if base.bg == theme.add_bg.bg {
+                    theme.add_word
+                } else {
+                    theme.del_word
+                })
+            };
         }
 
         if next != style && !buffer.is_empty() {
@@ -825,6 +1088,25 @@ mod tests {
         assert_eq!(
             spans.first().and_then(|span| span.style.fg),
             Some(ratatui::style::Color::Rgb(1, 2, 3))
+        );
+    }
+
+    #[test]
+    fn colorblind_emphasis_uses_underline_without_colour_washes() {
+        let mut theme = Theme::new(ColorDepth::TrueColor);
+        theme.colorblind = true;
+        let range = 0usize..2;
+        let emphasis = std::slice::from_ref(&range);
+        let spans = text_spans("ab", &colored(), emphasis, Style::default(), &theme, 0, 10);
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.style.add_modifier.contains(Modifier::UNDERLINED)),
+            "emphasis must not rely on colour: {spans:?}"
+        );
+        assert!(
+            spans.iter().all(|span| span.style.bg.is_none()),
+            "colorblind mode keeps washes off: {spans:?}"
         );
     }
 

@@ -47,7 +47,8 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
 
 `?` (or `F2`) shows the keys for wherever you are (`/` searches them, `y` copies
 the reference), `F1` the settings (`/` searches them; a live colour swatch shows
-the active theme). `Ctrl+P` fuzzy-jumps to a file, commit, ref or command;
+the active theme). `Ctrl+P` fuzzy-jumps to a file, commit, ref or command, `Ctrl+O` switches
+between recently opened repositories;
 `{`/`}` resize the sidebar (saved in config; drag the divider with the mouse).
 The repository is watched and names files that changed on disk — press `r` to
 refresh and keep your place; `--frame` renders one screen headlessly, which is
@@ -172,7 +173,8 @@ cursor, and every change is
 applied and written immediately — file list
 (flat/tree), diff pane
 (split/inline), colour (auto/always/never), theme (terminal by default, or vscode, kanagawa, kaolin, gruvbox, everforest, flexoki), mode (auto/dark/light), syntax colours,
-file watching, the diff minimap (off by default) and active pane (border/dim/wash). The last one marks the pane
+file watching, the diff minimap (off by default), colorblind-safe diff mode
+(symbols/underlines instead of washes) and active pane (border/dim/wash). The last one marks the pane
 that owns the keys: a full rule, a dimmed idle pane, or a background wash. `theme` and `mode` switch the colour scheme; the diff
 washes to the Light+ hues for a light terminal. Nothing needs a config file edited by hand; the file
 exists so the choice survives a restart:
@@ -191,6 +193,7 @@ theme = "terminal"
 mode = "auto"
 focus = "dim"
 # minimap = true
+# colorblind = true
 ```
 
 `--config PATH` uses another file, `--no-config` ignores the file and writes
@@ -291,7 +294,8 @@ page · `gg`/`ge` start/end (`G` too)
 · `Tab` moves the keys back to the list · `z` zoom the patch ·
 `n` next match or next hunk · `p` previous hunk · `|` cycle
 split ⇄ inline · `>`/`<` eight columns sideways, `Shift+H`/`Shift+L` half a screen, `0` back to
-the first column · `/` search · `f` fold/unfold unchanged context · `r` reload ·
+the first column · `/` search · `f` fold/unfold unchanged context · `W` ignore whitespace
+(view-only) · `T` wrap long lines · `r` reload ·
 `Space` stage or unstage the hunk under the cursor · `v` start a line selection
 (`Space` stages it, `d` discards it) · `Esc`/`h` back to the list.
 

@@ -33,6 +33,7 @@ const GLOBAL: &[Binding] = &[
     row("?, F2", "this help"),
     row(":", "command palette (type a name, Enter to run)"),
     row("Ctrl+P", "fuzzy jump: files · commits · refs · commands"),
+    row("Ctrl+O", "switch between recently opened repositories"),
     row("{ / }", "sidebar narrower / wider (saved)"),
     row("F1", "settings (saved as you change them)"),
     row("F3", "job log"),
@@ -91,6 +92,7 @@ const DIFF: &[Binding] = &[
     row("n / p", "next / previous change block"),
     row("|", "split ⇄ inline"),
     row("f", "fold / unfold unchanged context"),
+    row("W / T", "ignore whitespace · wrap long lines"),
     row("> / <", "scroll sideways  (l / → / + / − too)"),
     row("H / L", "half a screen sideways"),
     row("0", "back to the first column"),
@@ -175,7 +177,7 @@ const STASH: &[Binding] = &[
     row("d", "drop (typed)"),
     row("u", "undo the last drop"),
     row("> / <", "scroll the patch sideways in the peek"),
-    row("f", "fold / unfold unchanged context"),
+    row("f / T", "fold context · wrap long lines"),
 ];
 
 const MERGE: &[Binding] = &[

@@ -5,7 +5,7 @@
 
 pkgname=git-diff-bin
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='VS Code style Git SCM in the terminal (prebuilt static binary)'
 arch=('x86_64')
 url='https://github.com/ranxianglei/git-diff'

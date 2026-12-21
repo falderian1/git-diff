@@ -59,6 +59,8 @@ pub struct Config {
     pub focus: FocusStyle,
     /// Draw the overview minimap strip on the right edge of the diff.
     pub minimap: bool,
+    /// Colorblind-safe diff rendering (symbols/underlines, no colour washes).
+    pub colorblind: bool,
     /// Explicit sidebar width in columns; `None` uses the responsive default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<u16>,
@@ -77,6 +79,7 @@ impl Default for Config {
             watch: true,
             focus: FocusStyle::Dim,
             minimap: false,
+            colorblind: false,
             sidebar_width: None,
         }
     }
@@ -127,11 +130,12 @@ pub enum Setting {
     Syntax,
     Watch,
     Minimap,
+    Colorblind,
     Focus,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 9] = [
+    pub const ALL: [Setting; 10] = [
         Setting::Layout,
         Setting::DiffLayout,
         Setting::Color,
@@ -140,6 +144,7 @@ impl Setting {
         Setting::Syntax,
         Setting::Watch,
         Setting::Minimap,
+        Setting::Colorblind,
         Setting::Focus,
     ];
 
@@ -153,6 +158,7 @@ impl Setting {
             Setting::Syntax => "syntax colours",
             Setting::Watch => "watch files",
             Setting::Minimap => "minimap",
+            Setting::Colorblind => "colorblind",
             Setting::Focus => "active pane",
         }
     }
@@ -168,6 +174,7 @@ impl Setting {
             Setting::Syntax => "syntax",
             Setting::Watch => "watch",
             Setting::Minimap => "minimap",
+            Setting::Colorblind => "a11y",
             Setting::Focus => "focus",
         }
     }
@@ -182,6 +189,7 @@ impl Setting {
             Setting::Syntax => "highlight code, lazily parsed",
             Setting::Watch => "refresh when files change",
             Setting::Minimap => "overview strip at the diff's right edge",
+            Setting::Colorblind => "symbols and underlines instead of colour washes",
             Setting::Focus => "border, dim, or wash on the active pane",
         }
     }
@@ -208,11 +216,12 @@ impl Setting {
                 FocusStyle::Dim => "dim",
                 FocusStyle::Wash => "wash",
             },
-            Setting::Syntax | Setting::Watch | Setting::Minimap => {
+            Setting::Syntax | Setting::Watch | Setting::Minimap | Setting::Colorblind => {
                 let on = match self {
                     Setting::Syntax => config.syntax,
                     Setting::Watch => config.watch,
-                    _ => config.minimap,
+                    Setting::Minimap => config.minimap,
+                    _ => config.colorblind,
                 };
                 if on { "on" } else { "off" }
             }
@@ -241,6 +250,7 @@ impl Setting {
             Setting::Syntax => config.syntax = !config.syntax,
             Setting::Watch => config.watch = !config.watch,
             Setting::Minimap => config.minimap = !config.minimap,
+            Setting::Colorblind => config.colorblind = !config.colorblind,
             Setting::Focus => {
                 config.focus = match config.focus {
                     FocusStyle::Border => FocusStyle::Dim,
@@ -443,6 +453,11 @@ mod tests {
         assert_eq!(Setting::Syntax.value(&config), "off");
         Setting::Watch.next(&mut config);
         assert_eq!(Setting::Watch.value(&config), "off");
+        assert_eq!(Setting::Colorblind.value(&config), "off");
+        Setting::Colorblind.next(&mut config);
+        assert_eq!(Setting::Colorblind.value(&config), "on");
+        Setting::Colorblind.previous(&mut config);
+        assert_eq!(Setting::Colorblind.value(&config), "off");
 
         assert_eq!(Setting::Theme.value(&config), "terminal");
         Setting::Theme.next(&mut config);
