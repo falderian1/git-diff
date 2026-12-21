@@ -157,6 +157,20 @@ impl Branches {
         self.visible.iter().position(|index| *index == raw)
     }
 
+    /// Jump to a named ref in a chosen section, clearing any old filter.
+    pub fn jump_to(&mut self, section: Section, name: &str, height: usize) -> bool {
+        self.section = section;
+        self.filter.clear();
+        self.refilter();
+        if let Some(index) = self.index_of(name) {
+            self.selected = index;
+            self.ensure_visible(height);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Number of rows in the current section.
     pub fn len(&self) -> usize {
         self.visible.len()

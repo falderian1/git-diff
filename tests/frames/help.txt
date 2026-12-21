@@ -34,6 +34,6 @@
                       │   1 – 6     changes · history · branches · stash · merge · graph         │
                       │   ?, F2     this help                                                    │
                       │   :         command palette (type a name, Enter to run)                  │
-                      │   F1        settings (saved as you change them)                          │
-                      │   j/k scroll  ·  1/6  ·  ? or esc closes                                 │
+                      │   Ctrl+P    fuzzy jump: files · commits · refs · commands                │
+                      │   j/k scroll  ·  1/8  ·  / search  ·  y copy  ·  ? or esc closes         │
                       └──────────────────────────────────────────────────────────────────────────┘

@@ -16,31 +16,22 @@
 //! prefixes are the churn that git itself, the build and package managers
 //! produce; real user edits never live there.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 
 use notify::{RecursiveMode, Watcher as _};
 
-/// Git-internal path fragments whose events never require a refresh.
-///
-/// Compared as a substring of the event path, including the surrounding
-/// separators so a directory named `objects` in the worktree is not mistaken
-/// for `.git/objects`. Build churn (`target/`, `node_modules/`) is matched by
-/// component against the watched root instead, so a tracked `src/target/`
-/// file stays visible.
-const NOISE: [&str; 4] = [
-    "/.git/objects/",
-    "/.git/logs/",
-    "/.git/index.lock",
-    "/.git/worktrees/",
-];
+/// Git-internal paths whose events never require a refresh: our own git
+/// commands rewrite the index, logs and objects constantly, and an external
+/// checkout still touches worktree files, which we do watch.
+const NOISE: [&str; 1] = ["/.git/"];
 
 /// A running recursive watch on the worktree.
 pub struct Watcher {
     // Held only to keep the watch registered: dropping the notify watcher
     // removes the watches, so this field must outlive the receiver.
     _watcher: notify::RecommendedWatcher,
-    rx: Receiver<()>,
+    rx: Receiver<PathBuf>,
 }
 
 impl Watcher {
@@ -62,12 +53,14 @@ impl Watcher {
                 if matches!(event.kind, notify::EventKind::Access(_)) {
                     return;
                 }
-                if event.paths.iter().any(|path| is_noise(path, &watch_root)) {
-                    return;
-                }
                 // The receiver is dropped when the app quits; a failed send is
                 // the normal way a watcher thread learns it should stay quiet.
-                let _ = tx.send(());
+                for path in event.paths {
+                    if is_noise(&path, &watch_root) {
+                        continue;
+                    }
+                    let _ = tx.send(path);
+                }
             })?;
 
         watcher.watch(root, RecursiveMode::Recursive)?;
@@ -78,11 +71,18 @@ impl Watcher {
         })
     }
 
-    /// True if anything changed since the last call.
+    /// Paths that changed since the last call, deduplicated. Drains the queue:
+    /// one notice/refresh covers any number of queued events.
+    pub fn take_changes(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self.rx.try_iter().collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    /// True if anything changed since the last call (drains the queue).
     pub fn changed(&self) -> bool {
-        // Drain everything: one refresh covers any number of queued events, and
-        // leaving them in the channel would report the same change twice.
-        self.rx.try_iter().count() > 0
+        !self.take_changes().is_empty()
     }
 }
 

@@ -19,9 +19,35 @@ use crate::term::theme::Theme;
 /// screen readable around it.
 const WIDTH: u16 = 72;
 
+/// Settings matched by the F1 search query, in display order.
+pub fn visible_indices(query: &str, config: &config::Config) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return (0..Setting::ALL.len()).collect();
+    }
+    Setting::ALL
+        .iter()
+        .enumerate()
+        .filter(|(_, setting)| {
+            let haystack = format!(
+                "{} {} {}",
+                setting.label(),
+                setting.value(config),
+                setting.hint()
+            )
+            .to_lowercase();
+            haystack.contains(&needle) || {
+                let mut chars = haystack.chars();
+                needle.chars().all(|want| chars.any(|have| have == want))
+            }
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
 pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: usize) {
     // A border above and below, one row per setting, and one for the hint.
-    let height = (Setting::ALL.len() as u16 + 3).min(area.height).max(5);
+    let height = (Setting::ALL.len() as u16 + 4).min(area.height).max(6);
     let width = WIDTH.min(area.width);
     let popup = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
@@ -68,10 +94,25 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: u
         .width
         .saturating_sub(label_width as u16 + value_width as u16 + 2) as usize;
 
-    let rows = inner.height.saturating_sub(1) as usize;
-    let first = selected.saturating_sub(rows.saturating_sub(1));
+    let rows = inner.height.saturating_sub(2) as usize;
+    let visible = visible_indices(&app.settings_query, &app.config);
+    let position = visible
+        .iter()
+        .position(|index| *index == selected)
+        .unwrap_or(0);
+    let first = position.saturating_sub(rows.saturating_sub(1));
     let mut lines: Vec<Line<'static>> = Vec::with_capacity(rows);
-    for (index, setting) in Setting::ALL.iter().enumerate().skip(first).take(rows) {
+    if visible.is_empty() {
+        lines.push(
+            Line::from(Span::styled(
+                format!(" no settings match /{}", app.settings_query.trim()),
+                theme.dim,
+            ))
+            .style(theme.panel),
+        );
+    }
+    for index in visible.into_iter().skip(first).take(rows) {
+        let setting = &Setting::ALL[index];
         let is_selected = index == selected;
         let line = Line::from(vec![
             Span::styled(
@@ -100,12 +141,38 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: u
     }
 
     lines.push(
-        Line::from(Span::styled(
-            " space or ←/→ change · j/k move · esc closes · ? keys",
-            theme.dim,
-        ))
+        Line::from(vec![
+            Span::styled(" theme ", theme.dim),
+            Span::styled("██", theme.branch),
+            Span::raw(" "),
+            Span::styled("██", theme.modified),
+            Span::raw(" "),
+            Span::styled("██", theme.added),
+            Span::raw(" "),
+            Span::styled("██", theme.deleted),
+            Span::raw(" "),
+            Span::styled("██", theme.renamed),
+            Span::raw(" "),
+            Span::styled("██", theme.conflict),
+            Span::styled(
+                "  branch · change · add · delete · rename · conflict",
+                theme.dim,
+            ),
+        ])
         .style(theme.panel),
     );
+
+    let footer = if app.settings_searching {
+        format!(" /{}_   enter keep · esc clear", app.settings_query)
+    } else if !app.settings_query.is_empty() {
+        format!(
+            " /{}  ·  space/←/→ change · j/k move · esc clears · ? keys",
+            app.settings_query.trim()
+        )
+    } else {
+        " space or ←/→ change · j/k move · / search · esc closes · ? keys".to_owned()
+    };
+    lines.push(Line::from(Span::styled(footer, theme.dim)).style(theme.panel));
 
     Paragraph::new(lines)
         .style(theme.panel)

@@ -3106,3 +3106,128 @@ fn discarding_a_selected_deletion_brings_the_line_back() {
         "only the selected deletion may be undone\n{frame}"
     );
 }
+
+// ---- small QoL features ------------------------------------------------
+
+#[test]
+fn ctrl_p_fuzzy_jumps_to_a_file_and_opens_it() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("ctrl-p,r,e,a,d,m,e,enter"));
+    assert!(
+        frame.contains("README.md (Index)"),
+        "the fuzzy jump should open README.md's staged diff:\n{frame}"
+    );
+}
+
+#[test]
+fn wheel_over_the_tab_strip_switches_places() {
+    let fixture = busy_repo();
+    let mut app = app_without_overrides(&fixture.root);
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    let area = app.hit_places[0].0;
+    app.handle_mouse(MouseEvent {
+        column: area.x + 1,
+        row: area.y,
+        kind: MouseEventKind::ScrollDown,
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.place, Place::History);
+}
+
+#[test]
+fn double_clicking_a_history_row_opens_the_inspector() {
+    let fixture = history_repo();
+    let mut app = app_without_overrides(&fixture.root);
+    app.handle_key(key(KeyCode::Char('2')));
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    let (area, _, _) = app
+        .hit_rows
+        .iter()
+        .find(|(_, place, _)| *place == Place::History)
+        .cloned()
+        .expect("a history row");
+    for _ in 0..2 {
+        app.handle_mouse(MouseEvent {
+            column: area.x + 2,
+            row: area.y,
+            kind: MouseEventKind::Down(MouseButton::Left),
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+    assert!(
+        app.history.inspector.is_some(),
+        "double click should open the commit inspector"
+    );
+}
+
+#[test]
+fn clicking_the_graph_sha_copies_it() {
+    let fixture = history_repo();
+    let mut app = app_without_overrides(&fixture.root);
+    app.handle_key(key(KeyCode::Char('6')));
+    let backend = ratatui::backend::TestBackend::new(120, 40);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| git_diff::ui::layout::draw(frame, &mut app))
+        .expect("draw");
+    let (area, text, _) = app
+        .hit_copy
+        .iter()
+        .find(|(_, _, what)| *what == "the commit id")
+        .cloned()
+        .expect("the sha detail line should be clickable");
+    app.handle_mouse(MouseEvent {
+        column: area.x + 2,
+        row: area.y,
+        kind: MouseEventKind::Down(MouseButton::Left),
+        modifiers: KeyModifiers::NONE,
+    });
+    assert_eq!(app.notice, Some(format!("copied {text}")));
+}
+
+#[test]
+fn settings_search_filters_the_list_and_shows_the_swatch() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("f1,slash,m,o,d,e"));
+    assert!(frame.contains("/mode"), "search query missing:\n{frame}");
+    assert!(frame.contains("dark"), "mode value missing:\n{frame}");
+    assert!(
+        !frame.contains("file list"),
+        "unrelated settings should be filtered out:\n{frame}"
+    );
+    let plain = render(&fixture.root, Some("f1"));
+    assert!(plain.contains("theme"), "theme swatch missing:\n{plain}");
+}
+
+#[test]
+fn help_search_filters_bindings() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("?,slash,a,u,t,h,o,r"));
+    assert!(frame.contains("/author_"), "search box missing:\n{frame}");
+    assert!(
+        frame.contains("author"),
+        "matching binding missing:\n{frame}"
+    );
+    assert!(
+        !frame.contains("conflict resolver"),
+        "non-matching sections should be hidden:\n{frame}"
+    );
+}
+
+#[test]
+fn brace_keys_resize_the_sidebar() {
+    let fixture = busy_repo();
+    let normal = render(&fixture.root, None);
+    let wider = render(&fixture.root, Some("}"));
+    let narrower = render(&fixture.root, Some("{"));
+    assert_ne!(normal, wider, "`}}` should widen the sidebar");
+    assert_ne!(normal, narrower, "`{{` should narrow the sidebar");
+}

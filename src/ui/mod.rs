@@ -7,6 +7,7 @@ pub mod diff;
 pub mod graph;
 pub mod help;
 pub mod history;
+pub mod jump;
 pub mod layout;
 pub mod merge;
 pub mod palette;

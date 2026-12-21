@@ -57,6 +57,9 @@ pub struct Config {
     pub watch: bool,
     /// How the pane holding the keys is marked.
     pub focus: FocusStyle,
+    /// Explicit sidebar width in columns; `None` uses the responsive default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u16>,
 }
 
 impl Default for Config {
@@ -71,6 +74,7 @@ impl Default for Config {
             syntax: true,
             watch: true,
             focus: FocusStyle::Dim,
+            sidebar_width: None,
         }
     }
 }

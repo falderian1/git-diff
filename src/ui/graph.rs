@@ -230,10 +230,10 @@ fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'sta
     line
 }
 
-fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
+fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
-    let history = &app.history;
     let mut lines: Vec<Line<'static>> = Vec::new();
+    let mut copies: Vec<(Rect, String, &'static str)> = Vec::new();
     let width = (area.width as usize).saturating_sub(2).max(10);
 
     lines.push(Line::from(Span::styled(
@@ -242,21 +242,36 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
     )));
     lines.push(Line::default());
 
-    let Some(commit) = history.selected_commit() else {
+    let Some(commit) = app.history.selected_commit() else {
         lines.push(Line::from(Span::styled("  no commit selected", theme.dim)));
         frame.render_widget(Paragraph::new(lines), area);
+        app.hit_copy.extend(copies);
         return;
     };
-    let (added, deleted) = history
+    let (added, deleted) = app
+        .history
         .stats
-        .get(history.selected)
+        .get(app.history.selected)
         .copied()
         .unwrap_or((0, 0));
 
+    let sha_line = lines.len();
     lines.push(Line::from(vec![
         Span::styled(" ", theme.dim),
         Span::styled(commit.oid.clone(), theme.path.add_modifier(Modifier::BOLD)),
     ]));
+    let sha_y = area.y + sha_line as u16;
+    if sha_y < area.y + area.height {
+        copies.push((
+            Rect {
+                y: sha_y,
+                height: 1,
+                ..area
+            },
+            commit.oid.clone(),
+            "the commit id",
+        ));
+    }
     lines.push(Line::default());
 
     push_field(
@@ -300,14 +315,23 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
         .map(|label| label.text)
         .collect();
     if !refs.is_empty() {
-        push_field(
-            &mut lines,
-            "refs",
-            &refs.join("  "),
-            width,
-            &theme,
-            Style::default(),
-        );
+        let start = lines.len();
+        let joined = refs.join("  ");
+        push_field(&mut lines, "refs", &joined, width, &theme, Style::default());
+        let end = lines.len();
+        let y = area.y + start as u16;
+        let height = (end - start).min((area.y + area.height).saturating_sub(y) as usize);
+        if height > 0 {
+            copies.push((
+                Rect {
+                    y,
+                    height: height as u16,
+                    ..area
+                },
+                joined,
+                "the refs",
+            ));
+        }
     }
     if added > 0 || deleted > 0 {
         let mut parts = Vec::new();
@@ -350,6 +374,7 @@ fn draw_detail(frame: &mut Frame, app: &App, area: Rect) {
         theme.faint,
     )));
     frame.render_widget(Paragraph::new(lines), area);
+    app.hit_copy.extend(copies);
 }
 
 fn push_field(

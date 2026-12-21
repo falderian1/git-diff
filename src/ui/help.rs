@@ -32,6 +32,8 @@ const GLOBAL: &[Binding] = &[
     ),
     row("?, F2", "this help"),
     row(":", "command palette (type a name, Enter to run)"),
+    row("Ctrl+P", "fuzzy jump: files · commits · refs · commands"),
+    row("{ / }", "sidebar narrower / wider (saved)"),
     row("F1", "settings (saved as you change them)"),
     row("F3", "job log"),
     row("q", "quit (waits for a running write)"),
@@ -216,10 +218,49 @@ fn sections(app: &App) -> Vec<(&'static str, &'static [Binding])> {
     out
 }
 
+fn fuzzy(query: &str, haystack: &str) -> bool {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return true;
+    }
+    let haystack = haystack.to_lowercase();
+    if haystack.contains(&needle) {
+        return true;
+    }
+    let mut chars = haystack.chars();
+    needle.chars().all(|want| chars.any(|have| have == want))
+}
+
+/// Sections surviving the help search, in display order.
+fn filtered_sections(app: &App) -> Vec<(&'static str, Vec<&'static Binding>)> {
+    let query = app.help_query.trim();
+    sections(app)
+        .into_iter()
+        .filter_map(|(title, bindings)| {
+            if query.is_empty() || fuzzy(query, title) {
+                return Some((title, bindings.iter().collect()));
+            }
+            let matched: Vec<&Binding> = bindings
+                .iter()
+                .filter(|binding| fuzzy(query, &format!("{} {}", binding.key, binding.what)))
+                .collect();
+            (!matched.is_empty()).then_some((title, matched))
+        })
+        .collect()
+}
+
 /// Build the lines once, so scrolling and drawing agree on what a row is.
 fn lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
     let mut out: Vec<Line<'static>> = Vec::new();
-    for (index, (title, bindings)) in sections(app).into_iter().enumerate() {
+    let sections = filtered_sections(app);
+    if sections.is_empty() {
+        out.push(Line::from(Span::styled(
+            format!("  no keys match /{}", app.help_query.trim()),
+            theme.dim,
+        )));
+        return out;
+    }
+    for (index, (title, bindings)) in sections.into_iter().enumerate() {
         if index > 0 {
             out.push(Line::default());
         }
@@ -238,6 +279,24 @@ fn lines(app: &App, theme: &Theme) -> Vec<Line<'static>> {
         }
     }
     out
+}
+
+/// Plain-text copy of the key reference (the filtered slice if a search is
+/// active), for `y` in the help overlay.
+pub fn plain_text(app: &App) -> String {
+    let mut out = String::new();
+    let sections = filtered_sections(app);
+    for (index, (title, bindings)) in sections.into_iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        out.push_str(&title.to_uppercase());
+        out.push('\n');
+        for binding in bindings {
+            out.push_str(&format!("  {:<10} {}\n", binding.key, binding.what));
+        }
+    }
+    out.trim_end().to_owned()
 }
 
 pub fn draw(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
@@ -270,11 +329,20 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
 
     // Say which slice is on screen: a silently clipped key list reads as a
     // complete one, and the reader never learns there is more.
-    let scroll = if max_offset == 0 {
-        "  ?  or  esc  closes".to_owned()
+    let scroll = if app.help_searching {
+        format!("  /{}_   enter keep  ·  esc clear", app.help_query)
+    } else if !app.help_query.is_empty() {
+        format!(
+            "  /{}  ·  {}/{}  ·  y copy  ·  esc clears  ·  ? closes",
+            app.help_query.trim(),
+            offset + 1,
+            max_offset + 1
+        )
+    } else if max_offset == 0 {
+        "  / search  ·  y copy  ·  ? or esc closes".to_owned()
     } else {
         format!(
-            "  j/k scroll  ·  {}/{}  ·  ? or esc closes",
+            "  j/k scroll  ·  {}/{}  ·  / search  ·  y copy  ·  ? or esc closes",
             offset + 1,
             max_offset + 1
         )
@@ -316,7 +384,10 @@ fn visible_rows(screen: u16) -> usize {
 
 /// How many rows the reference needs, without building a themed copy of it.
 pub fn body_height(app: &App) -> usize {
-    let sections = sections(app);
+    let sections = filtered_sections(app);
+    if sections.is_empty() {
+        return 1;
+    }
     let rows: usize = sections
         .iter()
         .map(|(_, bindings)| bindings.len() + 1)

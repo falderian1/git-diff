@@ -21,9 +21,9 @@
                         │   syntax colours  on         highlight code, lazily parsed           │
                         │   watch files     on         refresh when files change               │
                         │   active pane     dim        border, dim, or wash on the active pane │
-                        │  space or ←/→ change · j/k move · esc closes · ? keys                │
+                        │  theme ██ ██ ██ ██ ██ ██  branch · change · add · delete · rename ·  │
+                        │  space or ←/→ change · j/k move · / search · esc closes · ? keys     │
                         └──────────────────────────────────────────────────────────────────────┘
-
 
 
 

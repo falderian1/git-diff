@@ -359,6 +359,11 @@ pub enum Overlay {
         query: String,
         selected: usize,
     },
+    /// `Ctrl+P` fuzzy jump: files, commits, refs and commands.
+    Jump {
+        query: String,
+        selected: usize,
+    },
     /// The Commit split-button's dropdown: Commit / Amend / Commit and Push.
     CommitMenu {
         selected: usize,
@@ -1145,6 +1150,7 @@ pub struct App {
     /// Height of the whole frame, so a full-screen overlay can clamp its own
     /// scrolling without asking the renderer for a number twice.
     pub screen_height: usize,
+    pub screen_width: usize,
     pub branches: Branches,
     pub stash: Stash,
     /// The file being resolved, when the merge place has one open.
@@ -1217,6 +1223,20 @@ pub struct App {
     /// one is required before the process may leave the child behind.
     pub force_quit_armed: bool,
     pub notice: Option<String>,
+    /// Set by the watcher when files changed on disk; cleared by `r`, which
+    /// refreshes instead of silently redrawing.
+    pub external_notice: Option<String>,
+    /// Clickable values in the Graph detail pane: `(area, text, what)`.
+    pub hit_copy: Vec<(ratatui::layout::Rect, String, &'static str)>,
+    /// Double-click memory and divider-drag state for the mouse.
+    pub last_click: Option<(u16, u16, std::time::Instant)>,
+    pub sidebar_dragging: bool,
+    /// Help overlay search box and its query.
+    pub help_query: String,
+    pub help_searching: bool,
+    /// Settings overlay search query and input state.
+    pub settings_query: String,
+    pub settings_searching: bool,
     /// When the cursor last moved in the file list, while the preview that move
     /// implies has not been read yet. `None` means the pane already matches the
     /// cursor (or nothing is selected).
@@ -1345,6 +1365,7 @@ impl App {
             // frame size so `--frame` output is stable and tall enough to show
             // the whole overlay. Interactive frames are overwritten by `draw`.
             screen_height: if cli.frame { 40 } else { 24 },
+            screen_width: if cli.frame { 120 } else { 80 },
             branches: Branches::new(),
             stash: Stash::new(),
             branches_height: 1,
@@ -1377,6 +1398,14 @@ impl App {
             should_quit: false,
             force_quit_armed: false,
             notice: None,
+            external_notice: None,
+            hit_copy: Vec::new(),
+            last_click: None,
+            sidebar_dragging: false,
+            help_query: String::new(),
+            help_searching: false,
+            settings_query: String::new(),
+            settings_searching: false,
             preview_at: None,
             config,
             stored,
@@ -1742,8 +1771,51 @@ impl App {
     /// Run the queue and the watcher once. Returns `true` when the screen
     /// changed and needs a redraw.
     fn handle_help_key(&mut self, key: KeyEvent, offset: usize, height: usize) -> bool {
+        if self.help_searching {
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            match key.code {
+                KeyCode::Esc => {
+                    self.help_searching = false;
+                    self.help_query.clear();
+                    self.set_overlay(Overlay::Help { offset: 0 });
+                }
+                KeyCode::Enter => {
+                    self.help_searching = false;
+                }
+                KeyCode::Backspace => {
+                    self.help_query.pop();
+                    self.set_overlay(Overlay::Help { offset: 0 });
+                }
+                KeyCode::Char('u') if ctrl => {
+                    self.help_query.clear();
+                    self.set_overlay(Overlay::Help { offset: 0 });
+                }
+                KeyCode::Char(ch) if !ctrl => {
+                    self.help_query.push(ch);
+                    self.set_overlay(Overlay::Help { offset: 0 });
+                }
+                _ => {}
+            }
+            return true;
+        }
         let max = crate::ui::help::max_offset(self, height as u16) as isize;
         let next = match key.code {
+            KeyCode::Char('/') => {
+                self.help_searching = true;
+                self.help_query.clear();
+                self.set_overlay(Overlay::Help { offset: 0 });
+                return true;
+            }
+            KeyCode::Char('y') => {
+                let text = crate::ui::help::plain_text(self);
+                self.copy_text(&text, "the key reference");
+                return true;
+            }
+            KeyCode::Esc if !self.help_query.is_empty() => {
+                self.help_query.clear();
+                self.set_overlay(Overlay::Help { offset: 0 });
+                return true;
+            }
             KeyCode::Char('j') | KeyCode::Down => Some(offset as isize + 1),
             KeyCode::Char('k') | KeyCode::Up => Some(offset as isize - 1),
             KeyCode::Char(' ') | KeyCode::PageDown => Some(offset as isize + 10),
@@ -1752,6 +1824,8 @@ impl App {
             KeyCode::Char('G') | KeyCode::End => Some(max),
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(2) => {
                 self.overlay = None;
+                self.help_searching = false;
+                self.help_query.clear();
                 return true;
             }
             _ => None,
@@ -1765,34 +1839,96 @@ impl App {
         false
     }
 
+    fn open_settings(&mut self) {
+        self.settings_query.clear();
+        self.settings_searching = false;
+        self.set_overlay(Overlay::Settings {
+            selected: self.settings_row.min(Setting::ALL.len() - 1),
+        });
+    }
+
+    fn select_first_setting(&mut self) {
+        let visible = crate::ui::settings::visible_indices(&self.settings_query, &self.config);
+        if let Some(first) = visible.first().copied() {
+            self.settings_row = first;
+        }
+    }
+
     fn handle_settings_key(&mut self, key: KeyEvent) -> bool {
         let Some(Overlay::Settings { selected }) = self.overlay else {
             return false;
         };
-        let last = Setting::ALL.len() - 1;
+        if self.settings_searching {
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+            match key.code {
+                KeyCode::Esc => {
+                    self.settings_searching = false;
+                    self.settings_query.clear();
+                }
+                KeyCode::Enter => {
+                    self.settings_searching = false;
+                }
+                KeyCode::Backspace => {
+                    self.settings_query.pop();
+                    self.select_first_setting();
+                }
+                KeyCode::Char('u') if ctrl => {
+                    self.settings_query.clear();
+                    self.select_first_setting();
+                }
+                KeyCode::Char(ch) if !ctrl => {
+                    self.settings_query.push(ch);
+                    self.select_first_setting();
+                }
+                _ => {}
+            }
+            let selected = self.settings_row.min(Setting::ALL.len().saturating_sub(1));
+            self.set_overlay(Overlay::Settings { selected });
+            return true;
+        }
+        let visible = crate::ui::settings::visible_indices(&self.settings_query, &self.config);
         let changed = match key.code {
+            KeyCode::Char('/') => {
+                self.settings_searching = true;
+                self.settings_query.clear();
+                self.select_first_setting();
+                return true;
+            }
             KeyCode::Char('j') | KeyCode::Down => {
-                self.settings_row = (selected + 1).min(last);
+                self.settings_row = visible
+                    .iter()
+                    .copied()
+                    .find(|index| *index > selected)
+                    .unwrap_or(selected);
                 self.set_overlay(Overlay::Settings {
                     selected: self.settings_row,
                 });
                 return true;
             }
             KeyCode::Char('k') | KeyCode::Up => {
-                self.settings_row = selected.saturating_sub(1);
+                self.settings_row = visible
+                    .iter()
+                    .copied()
+                    .rev()
+                    .find(|index| *index < selected)
+                    .unwrap_or(selected);
                 self.set_overlay(Overlay::Settings {
                     selected: self.settings_row,
                 });
                 return true;
             }
             KeyCode::Char('g') | KeyCode::Home => {
-                self.settings_row = 0;
-                self.set_overlay(Overlay::Settings { selected: 0 });
+                self.settings_row = visible.first().copied().unwrap_or(0);
+                self.set_overlay(Overlay::Settings {
+                    selected: self.settings_row,
+                });
                 return true;
             }
             KeyCode::Char('G') | KeyCode::End => {
-                self.settings_row = last;
-                self.set_overlay(Overlay::Settings { selected: last });
+                self.settings_row = visible.last().copied().unwrap_or(0);
+                self.set_overlay(Overlay::Settings {
+                    selected: self.settings_row,
+                });
                 return true;
             }
             KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
@@ -1801,9 +1937,13 @@ impl App {
             KeyCode::Left | KeyCode::Char('h') => self.cycle_setting(selected, false),
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char(',') | KeyCode::F(1) => {
                 self.overlay = None;
+                self.settings_query.clear();
+                self.settings_searching = false;
                 return true;
             }
             KeyCode::Char('?') | KeyCode::F(2) => {
+                self.help_query.clear();
+                self.help_searching = false;
                 self.set_overlay(Overlay::Help { offset: 0 });
                 return true;
             }
@@ -1908,8 +2048,37 @@ impl App {
         let finished = !outcomes.is_empty();
         self.after_jobs(outcomes);
         let busy = self.jobs.busy();
-        let watched = self.watch.as_ref().is_some_and(|watch| watch.changed())
-            && self.refresh_quiet().is_ok();
+        let changes = self
+            .watch
+            .as_ref()
+            .map(|watch| watch.take_changes())
+            .unwrap_or_default();
+        let watched = if changes.is_empty() {
+            false
+        } else {
+            let workdir = self.repo.workdir();
+            let mut names: Vec<String> = changes
+                .iter()
+                .filter_map(|path| path.strip_prefix(workdir).ok())
+                .map(|path| path.to_string_lossy().into_owned())
+                .filter(|path| !path.is_empty() && !path.starts_with(".git/"))
+                .collect();
+            names.sort();
+            names.dedup();
+            let total = names.len();
+            names.truncate(2);
+            let list = if names.is_empty() {
+                "repository".to_owned()
+            } else {
+                let mut text = names.join(", ");
+                if total > 2 {
+                    text.push_str(&format!(" +{}", total - 2));
+                }
+                text
+            };
+            self.external_notice = Some(format!(" {list} changed on disk — r refreshes"));
+            true
+        };
         let stash_stats = self.place == Place::Stash
             && self.stash.peek.is_none()
             && self.stash.load_visible_stats(&self.repo, self.stash_height);
@@ -2707,7 +2876,11 @@ impl App {
         matches!(
             self.overlay,
             Some(
-                Overlay::Confirm(_) | Overlay::Prompt(_) | Overlay::Palette { .. } | Overlay::Jobs
+                Overlay::Confirm(_)
+                    | Overlay::Prompt(_)
+                    | Overlay::Palette { .. }
+                    | Overlay::Jump { .. }
+                    | Overlay::Jobs
             )
         )
     }
@@ -2782,15 +2955,15 @@ impl App {
             && !self.modal_overlay()
             && !matches!(self.overlay, Some(Overlay::Settings { .. }))
         {
-            self.set_overlay(Overlay::Settings {
-                selected: self.settings_row.min(Setting::ALL.len() - 1),
-            });
+            self.open_settings();
             return true;
         }
         if key.code == KeyCode::F(2)
             && !self.modal_overlay()
             && !matches!(self.overlay, Some(Overlay::Help { .. }))
         {
+            self.help_query.clear();
+            self.help_searching = false;
             self.set_overlay(Overlay::Help { offset: 0 });
             return true;
         }
@@ -2799,6 +2972,15 @@ impl App {
             && !matches!(self.overlay, Some(Overlay::Jobs))
         {
             self.set_overlay(Overlay::Jobs);
+            return true;
+        }
+
+        if !self.overlay.is_some()
+            && !self.filtering
+            && ctrl
+            && matches!(key.code, KeyCode::Char('p'))
+        {
+            self.open_jump();
             return true;
         }
 
@@ -2825,6 +3007,7 @@ impl App {
                 }
                 Some(Overlay::Hidden { .. }) => self.handle_hidden_key(key),
                 Some(Overlay::Palette { .. }) => self.handle_palette_key(key, ctrl),
+                Some(Overlay::Jump { .. }) => self.handle_jump_key(key, ctrl),
                 Some(Overlay::CommitMenu { .. }) => self.handle_commit_menu_key(key),
                 None => false,
             };
@@ -2877,15 +3060,15 @@ impl App {
         // editor's muscle memory (Ctrl+,) and there is nothing else to bind it
         // to once the overlay is open.
         if matches!(key.code, KeyCode::Char(',')) {
-            self.set_overlay(Overlay::Settings {
-                selected: self.settings_row.min(Setting::ALL.len() - 1),
-            });
+            self.open_settings();
             return true;
         }
 
         // `?` asks for the key reference; F2 does the same even inside a text
         // field because a function key is never text.
         if matches!(key.code, KeyCode::Char('?')) && !self.modal_overlay() {
+            self.help_query.clear();
+            self.help_searching = false;
             self.set_overlay(Overlay::Help { offset: 0 });
             return true;
         }
@@ -2992,6 +3175,20 @@ impl App {
         }
         if key.code == KeyCode::Char('g') && !ctrl {
             self.pending_g = true;
+            return true;
+        }
+
+        if !ctrl && key.code == KeyCode::Char('r') && self.external_notice.is_some() {
+            self.reload_places();
+            return true;
+        }
+        if !ctrl && matches!(key.code, KeyCode::Char('{') | KeyCode::Char('}')) {
+            let delta = if key.code == KeyCode::Char('}') {
+                2
+            } else {
+                -2
+            };
+            self.adjust_sidebar(delta);
             return true;
         }
 
@@ -4780,9 +4977,31 @@ impl App {
         }
     }
 
+    /// Grow or shrink the sidebar by `delta` columns and persist it.
+    fn adjust_sidebar(&mut self, delta: i16) {
+        let screen = (self.screen_width.max(40)) as u16;
+        let fallback = crate::ui::layout::default_sidebar_width(screen);
+        let current = self.config.sidebar_width.unwrap_or(fallback) as i16;
+        let max = screen.saturating_sub(24).max(16) as i16;
+        let next = (current + delta).clamp(16, max) as u16;
+        self.stored.sidebar_width = Some(next);
+        self.config = self.flags.apply(self.stored);
+        self.save_settings();
+    }
+
+    /// Set the sidebar width directly (divider drag), saving on release.
+    fn set_sidebar_width(&mut self, column: u16) {
+        let screen = self.screen_width.max(40) as u16;
+        let max = screen.saturating_sub(24).max(16);
+        let next = column.clamp(16, max);
+        self.stored.sidebar_width = Some(next);
+        self.config = self.flags.apply(self.stored);
+    }
+
     /// Re-read whichever place is on screen after something changed the
     /// repository. Cheap: each place reads only what it shows.
     fn reload_places(&mut self) {
+        self.external_notice = None;
         if let Err(err) = self.refresh_quiet() {
             self.notice = Some(format!("refresh failed: {err}"));
         }
@@ -6134,6 +6353,29 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let down = mouse.kind == MouseEventKind::ScrollDown;
+                // Wheel over the place-tab strip switches places, like clicking
+                // a tab or pressing its digit.
+                if self
+                    .hit_places
+                    .first()
+                    .is_some_and(|(area, _)| mouse.row == area.y)
+                    && !self.hit_places.is_empty()
+                {
+                    let len = self.hit_places.len();
+                    let current = self
+                        .hit_places
+                        .iter()
+                        .position(|(_, place)| *place == self.place)
+                        .unwrap_or(0);
+                    let next = if down {
+                        (current + 1) % len
+                    } else {
+                        (current + len - 1) % len
+                    };
+                    let place = self.hit_places[next].1;
+                    self.enter_place(place);
+                    return true;
+                }
                 // Ctrl + wheel is the mouse spelling of Ctrl+J/K: jump between
                 // change blocks in a patch, or between sections in the list.
                 if mouse.modifiers.contains(KeyModifiers::CONTROL) {
@@ -6210,18 +6452,68 @@ impl App {
                     false
                 }
             }
-            MouseEventKind::Down(MouseButton::Left) => self.click(mouse.column, mouse.row),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let now = std::time::Instant::now();
+                let double = self.last_click.is_some_and(|(last_column, last_row, at)| {
+                    last_column == mouse.column
+                        && last_row == mouse.row
+                        && now.duration_since(at) <= std::time::Duration::from_millis(450)
+                });
+                self.last_click = Some((mouse.column, mouse.row, now));
+                if self.try_start_sidebar_drag(mouse.column) {
+                    return true;
+                }
+                self.click_inner(mouse.column, mouse.row, double)
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.sidebar_dragging => {
+                self.set_sidebar_width(mouse.column);
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.sidebar_dragging => {
+                self.sidebar_dragging = false;
+                self.save_settings();
+                true
+            }
             _ => false,
         }
     }
 
+    fn try_start_sidebar_drag(&mut self, column: u16) -> bool {
+        if self.place != Place::Changes || self.zoomed {
+            return false;
+        }
+        let width = crate::ui::layout::sidebar_width(
+            self.screen_width.max(40) as u16,
+            self.diff.is_some(),
+            self.config.sidebar_width,
+        );
+        if column + 1 >= width && column <= width {
+            self.sidebar_dragging = true;
+            return true;
+        }
+        false
+    }
+
     fn click(&mut self, column: u16, row: u16) -> bool {
+        self.click_inner(column, row, false)
+    }
+
+    fn click_inner(&mut self, column: u16, row: u16, double: bool) -> bool {
         let inside = |area: ratatui::layout::Rect| {
             column >= area.x
                 && column < area.x + area.width
                 && row >= area.y
                 && row < area.y + area.height
         };
+        if let Some((_, text, what)) = self
+            .hit_copy
+            .iter()
+            .find(|(area, _, _)| inside(*area))
+            .cloned()
+        {
+            self.copy_text(&text, what);
+            return true;
+        }
         for (area, place) in &self.hit_places {
             if inside(*area) {
                 self.enter_place(*place);
@@ -6231,9 +6523,7 @@ impl App {
         if let Some(area) = self.hit_settings
             && inside(area)
         {
-            self.set_overlay(Overlay::Settings {
-                selected: self.settings_row.min(Setting::ALL.len() - 1),
-            });
+            self.open_settings();
             return true;
         }
         if let Some(area) = self.hit_refresh
@@ -6329,6 +6619,14 @@ impl App {
                     Place::History | Place::Graph => {
                         self.history.selected = *row;
                         self.history.ensure_visible(self.history_height);
+                        if double {
+                            let layout = self.diff_layout;
+                            let history = &mut self.history;
+                            history.open_inspector(&self.repo, layout);
+                            if history.inspector.is_some() {
+                                self.focus = Focus::Inspector;
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -6365,6 +6663,144 @@ impl App {
             return true;
         }
         false
+    }
+
+    fn open_jump(&mut self) {
+        if self.branches.refs.branches.is_empty()
+            && self.branches.refs.remotes.is_empty()
+            && self.branches.refs.tags.is_empty()
+        {
+            self.branches.reload(&self.repo);
+        }
+        if self.history.commits.is_empty() {
+            self.history.reload(&self.repo);
+        }
+        self.set_overlay(Overlay::Jump {
+            query: String::new(),
+            selected: 0,
+        });
+    }
+
+    fn handle_jump_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {
+        if ctrl && matches!(key.code, KeyCode::Char('c')) {
+            return self.ctrl_c();
+        }
+        let Some(Overlay::Jump {
+            mut query,
+            selected,
+        }) = self.overlay.take()
+        else {
+            return false;
+        };
+        let count = crate::ui::jump::filtered(self, &query).len();
+        if ctrl && matches!(key.code, KeyCode::Char('u')) {
+            query.clear();
+            let count = crate::ui::jump::filtered(self, &query).len();
+            self.set_overlay(Overlay::Jump {
+                query,
+                selected: selected.min(count.saturating_sub(1)),
+            });
+            return true;
+        }
+        match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Enter => {
+                let found = crate::ui::jump::filtered(self, &query);
+                if let Some(entry) = found.get(selected).cloned() {
+                    self.overlay = None;
+                    self.run_jump(entry.target);
+                    return true;
+                }
+                self.overlay = Some(Overlay::Jump { query, selected });
+                return true;
+            }
+            KeyCode::Backspace => {
+                query.pop();
+                let count = crate::ui::jump::filtered(self, &query).len();
+                self.set_overlay(Overlay::Jump {
+                    query,
+                    selected: selected.min(count.saturating_sub(1)),
+                });
+                return true;
+            }
+            KeyCode::Up => {
+                self.set_overlay(Overlay::Jump {
+                    query,
+                    selected: selected.saturating_sub(1),
+                });
+                return true;
+            }
+            KeyCode::Down => {
+                let selected = (selected + 1).min(count.saturating_sub(1));
+                self.set_overlay(Overlay::Jump { query, selected });
+                return true;
+            }
+            KeyCode::Char(ch) if !ctrl => {
+                query.push(ch);
+                let count = crate::ui::jump::filtered(self, &query).len();
+                self.set_overlay(Overlay::Jump {
+                    query,
+                    selected: selected.min(count.saturating_sub(1)),
+                });
+                return true;
+            }
+            _ => {
+                self.overlay = Some(Overlay::Jump { query, selected });
+                return true;
+            }
+        }
+        self.overlay = None;
+        true
+    }
+
+    fn run_jump(&mut self, target: crate::ui::jump::Target) {
+        use crate::ui::jump::Target;
+        match target {
+            Target::File(path) => {
+                self.enter_place(Place::Changes);
+                self.filter.clear();
+                self.rebuild();
+                if let Some(position) = self.rows.iter().position(|row| match row {
+                    Row::Entry { index, .. } => self.snapshot.entries[*index].path == path,
+                    _ => false,
+                }) {
+                    self.selected = position;
+                    self.keep_cursor_visible();
+                    self.queue_preview();
+                    self.open_selected();
+                } else {
+                    self.notice = Some(format!("{path} is no longer changed"));
+                }
+            }
+            Target::Commit(oid) => {
+                if !matches!(self.place, Place::History | Place::Graph) {
+                    self.enter_place(Place::Graph);
+                }
+                if let Some(index) = self
+                    .history
+                    .commits
+                    .iter()
+                    .position(|commit| commit.oid == oid)
+                {
+                    self.history.selected = index;
+                    self.history.ensure_visible(self.history_height);
+                } else {
+                    self.notice = Some("that commit is not in the loaded history".to_owned());
+                }
+            }
+            Target::Branch(section, name) => {
+                self.enter_place(Place::Branches);
+                let height = self.branches_height;
+                if !self.branches.jump_to(section, &name, height) {
+                    self.notice = Some(format!("{name} is no longer there"));
+                }
+            }
+            Target::Action(index) => {
+                if let Some(command) = palette::COMMANDS.get(index) {
+                    self.run_command(command);
+                }
+            }
+        }
     }
 
     fn handle_palette_key(&mut self, key: KeyEvent, ctrl: bool) -> bool {

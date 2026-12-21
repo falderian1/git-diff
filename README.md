@@ -43,9 +43,13 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
   merges, save/save-and-stage, continue and a yes/no abort. Under a hundred
   columns the base folds away and the two sides take the screen.
 
-`?` (or `F2`) shows the keys for wherever you are, `F1` the settings. The repository is watched, so
-a save in your editor shows up here; `--frame` renders one screen headlessly,
-which is how the snapshot suite and any bug report work.
+`?` (or `F2`) shows the keys for wherever you are (`/` searches them, `y` copies
+the reference), `F1` the settings (`/` searches them; a live colour swatch shows
+the active theme). `Ctrl+P` fuzzy-jumps to a file, commit, ref or command;
+`{`/`}` resize the sidebar (saved in config; drag the divider with the mouse).
+The repository is watched and names files that changed on disk — press `r` to
+refresh and keep your place; `--frame` renders one screen headlessly, which is
+how the snapshot suite and any bug report work.
 
 Future polish and nice-to-have ideas live in [ROADMAP.md](ROADMAP.md).
 

@@ -13,19 +13,26 @@ use crate::git::jobs::JobState;
 use crate::git::status::Head;
 use crate::term::theme::Theme;
 use crate::ui::{
-    branches, commit, diff, graph, help, history, merge, palette, settings, stash, worktree,
+    branches, commit, diff, graph, help, history, jump, merge, palette, settings, stash, worktree,
 };
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
 /// eating the diff pane on a narrow terminal. VS Code's SCM panel does not
 /// shrink when the editor opens, so neither does this one.
-fn sidebar_width(width: u16, _diff_open: bool) -> u16 {
+pub(crate) fn default_sidebar_width(width: u16) -> u16 {
     if width >= 84 {
         (width * 33 / 100).clamp(30, 40)
     } else if width >= 56 {
         30
     } else {
         (width / 2).clamp(16, 30).min(width.saturating_sub(10))
+    }
+}
+
+pub(crate) fn sidebar_width(width: u16, _diff_open: bool, configured: Option<u16>) -> u16 {
+    match configured {
+        Some(value) => value.clamp(16, width.saturating_sub(24).max(16)),
+        None => default_sidebar_width(width),
     }
 }
 
@@ -205,7 +212,7 @@ fn record_action_hits(app: &mut App, list: Rect) {
 /// The classic SCM layout: the Source Control sidebar (head, branch, commit
 /// box, sections, hints) on the left, the tabbed diff editor on the right.
 fn draw_classic(frame: &mut Frame, body: Rect, app: &mut App) {
-    let width = sidebar_width(body.width, app.diff.is_some());
+    let width = sidebar_width(body.width, app.diff.is_some(), app.config.sidebar_width);
     let panes = Layout::horizontal([Constraint::Length(width), Constraint::Min(10)]).split(body);
     let (sidebar, editor) = (panes[0], panes[1]);
 
@@ -908,6 +915,7 @@ fn draw_commit_menu(frame: &mut Frame, app: &mut App, area: Rect, selected: usiz
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     app.screen_height = area.height as usize;
+    app.screen_width = area.width as usize;
 
     // Settings are the one screen that must not hide what it changes: it is a
     // bar along the bottom, so the list and the patch stay visible and update
@@ -978,6 +986,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             palette::draw(frame, app, query, *selected, area);
             return;
         }
+        Some(Overlay::Jump { query, selected }) => {
+            jump::draw(frame, app, query, *selected, area);
+            return;
+        }
         Some(Overlay::Prompt(_)) => {
             draw_prompt(frame, app, area);
             return;
@@ -1003,6 +1015,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.hit_section_actions.clear();
     app.hit_row_stage = None;
     app.hit_row_discard = None;
+    app.hit_copy.clear();
     app.hit_commit_menu = None;
     app.hit_diff = None;
     app.hit_places.clear();
@@ -1407,6 +1420,10 @@ fn footer_line(app: &App) -> Line<'static> {
 
     if let Some(notice) = &app.notice {
         return Line::from(Span::styled(notice.clone(), theme.modified));
+    }
+
+    if let Some(external) = &app.external_notice {
+        return Line::from(Span::styled(external.clone(), theme.modified));
     }
 
     if matches!(app.place, Place::History | Place::Graph) {

@@ -40,8 +40,8 @@ design pass). Tags: `[QoL]` daily convenience, `[Nice]` delight / edge value,
 
 ## 0 · Polish & trust (do first)
 
-- **[Polish, S] Graph legend & lane identity** — one-line legend under the
-  Graph header naming the branch/ref each lane colour belongs to.
+- **[Done]** Graph rebuilt as a lane canvas with connector rows, continuous
+  strokes, selected-lane highlight and a lane legend naming each lane's ref.
 - **[Polish, S] Graph first row alignment** — keep the selected row and
   connector rows aligned when a row's subject wraps/truncates; add a golden
   for a merge-heavy fixture.
@@ -57,26 +57,17 @@ design pass). Tags: `[QoL]` daily convenience, `[Nice]` delight / edge value,
 
 ## 1 · Quality of life
 
-- **[QoL, S] Fuzzy jump** — `Ctrl+P` palette for files, commits, branches and
-  actions; reuse History filters and tab state rather than new data paths.
+- **[Done]** Fuzzy jump, external-change notice, resizable sidebar, settings
+  swatch/search, mouse double-click/tab wheel/detail copy, and help search +
+  copy.
 - **[QoL, M] Richer History/Graph filters** — filter by branch/ref, commit
   range (`A..B`), date (`--since/--until`), and combine with author/message/
   path/code; show filter chips in header.
 - **[QoL, M] Commit composer** — preserve drafts across place switches and
   restarts; editable caret in subject/body; co-author trailers; staged summary
   already present; hint when index has nothing to commit.
-- **[QoL, S] External-change notice** — watcher reports which file changed
-  and offers `r` refresh/keep cursor, instead of silent redraw.
-- **[QoL, S] Resizable panes** — `[`/`]` or divider drag with width saved in
-  config; sidebar width remembered per place.
-- **[QoL, S] Settings preview** — theme family/mode cycling redraws the
-  current screen (already) plus small palette swatch; `F1` search.
-- **[QoL, S] Mouse polish** — double-click row opens diff/inspector; tab
-  strip wheel switches places; click detail fields to copy sha/ref.
 - **[QoL, M] Session restore** — expand session to remember selected commit,
   open file, zoom state, and scroll offsets across restarts.
-- **[QoL, S] Help search** — `/` inside `?` overlay; current-place bindings
-  first; copy cheat sheet with `y`.
 
 ## 2 · Nice-to-have
 
