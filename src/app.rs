@@ -626,12 +626,6 @@ impl Resolver {
             .collect()
     }
 
-    pub fn selected_conflict(&self) -> Option<&Conflict> {
-        self.conflicts_iter()
-            .nth(self.selected)
-            .map(|(_, conflict)| conflict)
-    }
-
     /// The block index of the conflict under the cursor, for `File::choose`.
     fn selected_block(&self) -> Option<usize> {
         self.conflicts_iter()

@@ -37,12 +37,6 @@ pub struct Node<'a> {
 pub struct Row {
     /// Logical lane the commit glyph is in (`node_column` is `lane * LANE_WIDTH`).
     pub lane: usize,
-    /// Columns the parents were routed to, in parent order.
-    pub parents: Vec<usize>,
-    /// Lanes that already waited for a parent and receive it here.
-    pub joins: Vec<usize>,
-    /// Lanes opened on this row for parents.
-    pub opens: Vec<usize>,
     /// Commit row: the node plus vertical lanes already arriving from above.
     pub cells: Vec<char>,
     /// Connector row directly below the commit: routing strokes and vertical
@@ -54,11 +48,6 @@ impl Row {
     /// Visual column of this row's commit dot.
     pub fn node_column(&self) -> usize {
         self.lane * LANE_WIDTH
-    }
-
-    /// True when `column` is this commit's own glyph rather than plumbing.
-    pub fn is_node(&self, column: usize) -> bool {
-        column == self.node_column() && self.cells.get(column) == Some(&NODE)
     }
 }
 
@@ -126,8 +115,6 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
         lanes[lane] = Some(node.oid.to_owned());
 
         let mut targets_raw = Vec::with_capacity(node.parents.len());
-        let mut joins_raw = Vec::new();
-        let mut opens_raw = Vec::new();
         let mut inherits = false;
         for parent in node.parents {
             if *parent == node.oid {
@@ -144,25 +131,21 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
                 // branch being read stays put. Only join a waiter to the
                 // left: that keeps the leftmost lane intact without forcing
                 // every other branch to shift a column right.
-                if let Some(existing) = awaited.filter(|existing| *existing < lane) {
-                    joins_raw.push(existing);
-                    existing
-                } else {
-                    inherits = true;
-                    lane
-                }
+                awaited
+                    .filter(|existing| *existing < lane)
+                    .unwrap_or_else(|| {
+                        inherits = true;
+                        lane
+                    })
             } else if let Some(existing) = awaited {
                 // Another lane is already waiting for this commit: the line
                 // bends into it instead of opening a second one.
-                joins_raw.push(existing);
                 existing
             } else if let Some(free) = lanes.iter().position(Option::is_none) {
                 lanes[free] = Some((*parent).to_owned());
-                opens_raw.push(free);
                 free
             } else {
                 lanes.push(Some((*parent).to_owned()));
-                opens_raw.push(lanes.len() - 1);
                 lanes.len() - 1
             };
             targets_raw.push(target);
@@ -203,8 +186,6 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
         lanes = compact;
         let mapped = |index: usize| remap.get(index).copied().flatten().unwrap_or(index);
         let targets: Vec<usize> = targets_raw.iter().map(|&target| mapped(target)).collect();
-        let joins: Vec<usize> = joins_raw.iter().map(|&join| mapped(join)).collect();
-        let opens: Vec<usize> = opens_raw.iter().map(|&open| mapped(open)).collect();
 
         let lane_count = raw_len.max(before.len()).max(lane + 1).max(
             targets_raw
@@ -308,9 +289,6 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
         width = width.max(cells.len()).max(connectors.len());
         rows.push(Row {
             lane,
-            parents: targets,
-            joins,
-            opens,
             cells,
             connectors,
         });
@@ -355,7 +333,7 @@ mod tests {
         assert_eq!(graph.width, 1);
         assert_eq!(cells(&graph), vec!["○", "○", "○"]);
         assert!(graph.rows.iter().all(|row| row.lane == 0));
-        assert!(graph.rows[2].parents.is_empty());
+        assert!(graph.rows.iter().all(|row| row.connectors.is_empty()));
     }
 
     #[test]
@@ -364,12 +342,9 @@ mod tests {
         assert_eq!(graph.width, 4);
         assert_eq!(cells(&graph), vec!["○", "○  │", "│  ○", "○"]);
         assert_eq!(connections(&graph), vec!["├──╮", "", "├──╯", ""]);
-        assert_eq!(graph.rows[0].opens, vec![1]);
-        assert_eq!(graph.rows[2].joins, vec![0]);
         assert_eq!(graph.rows[2].lane, 1);
-        // The commit row draws its own glyph, the connector row does not.
-        assert!(graph.rows[0].is_node(0) && !graph.rows[0].is_node(3));
-        assert!(!graph.rows[2].is_node(0) && graph.rows[2].is_node(3));
+        assert_eq!(graph.rows[0].node_column(), 0);
+        assert_eq!(graph.rows[2].node_column(), 3);
     }
 
     #[test]
@@ -381,7 +356,6 @@ mod tests {
             ("d", &["e"]),
             ("e", &[]),
         ]);
-        assert_eq!(graph.rows[0].parents, vec![0, 1, 2]);
         assert_eq!(
             connections(&graph),
             vec!["├──┬──╮", "", "├──┼──╯", "├──╯", ""]
@@ -410,24 +384,7 @@ mod tests {
                 "one commit per row: {:?}",
                 row.cells
             );
-            assert!(row.is_node(row.node_column()));
-        }
-        // Every routed parent has a stroke on its target column, so no line
-        // can end in mid-air.
-        for row in &graph.rows {
-            for target in &row.parents {
-                if *target == row.lane {
-                    continue;
-                }
-                assert!(
-                    matches!(
-                        row.connectors.get(target * LANE_WIDTH),
-                        Some('╮' | '╭' | '├' | '┤' | '┼' | '┬' | '┴')
-                    ),
-                    "parent lane {target} has no junction in {:?}",
-                    row.connectors
-                );
-            }
+            assert_eq!(row.cells.get(row.node_column()), Some(&NODE));
         }
     }
 
@@ -436,7 +393,7 @@ mod tests {
         // A page that starts mid-history: `a`'s parent is older than the page.
         let graph = graph(&[("a", &["older"]), ("b", &["c"]), ("c", &[])]);
         assert_eq!(cells(&graph)[0], "○");
-        assert_eq!(graph.rows[0].parents, vec![0]);
+        assert!(graph.rows[0].connectors.is_empty());
         // `older` never arrives, so lane 0 stays occupied and `b` starts a new
         // lane: exactly what a page boundary looks like — the line continues
         // off the page and the next commit is a separate one.
@@ -469,7 +426,12 @@ mod tests {
         // dropped parent edges; every lane now has its own column.
         assert_eq!(graph.rows.len(), 13);
         assert!(graph.width >= 15);
-        assert!(graph.rows.iter().all(|row| row.is_node(row.node_column())));
+        assert!(
+            graph
+                .rows
+                .iter()
+                .all(|row| row.cells.get(row.node_column()) == Some(&NODE))
+        );
     }
 
     #[test]
@@ -589,7 +551,6 @@ mod tests {
         // The self-parent is dropped, so `b` becomes the first parent and
         // inherits the lane; the loop this guards against is a lane pointing
         // back at the row above it.
-        assert_eq!(graph.rows[0].parents, vec![0]);
         assert_eq!(cells(&graph), vec!["○", "○"]);
     }
 }

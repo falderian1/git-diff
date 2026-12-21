@@ -435,28 +435,3 @@ fn list_lines(
 
     (lines, row_lines)
 }
-
-pub fn draw_strip(frame: &mut Frame, area: Rect, title: &str, focused: bool, app: &App) {
-    let theme = &app.theme;
-    let mut spans = vec![Span::styled(
-        if focused { "▐ " } else { "  " },
-        theme.selected,
-    )];
-    spans.push(Span::styled(
-        title,
-        if focused { theme.title } else { theme.dim },
-    ));
-    if focused {
-        spans.push(Span::styled(" ▐", theme.selected));
-    }
-    if app.filtering_list() {
-        spans.push(Span::styled(format!("  /{}", app.filter), theme.modified));
-    }
-    if !app.marked.is_empty() {
-        spans.push(Span::styled(
-            format!("  {} marked", app.marked.len()),
-            theme.selected,
-        ));
-    }
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}

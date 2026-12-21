@@ -181,16 +181,6 @@ impl Stash {
         changed
     }
 
-    /// Fill stats for every entry. Kept for callers that want the whole stack
-    /// (tests, one-shot reports); the UI uses [`Self::load_visible_stats`].
-    pub fn load_stats(&mut self, repo: &Repo) {
-        for entry in &mut self.entries {
-            if entry.stats.is_none() {
-                entry.stats = repo.stash_stats(&entry.reference).ok();
-            }
-        }
-    }
-
     /// Open the peek view for the cursor row: the diff is parsed once here so
     /// scrolling the patch costs nothing.
     pub fn open_peek(&mut self, repo: &Repo, layout: DiffLayout) {
