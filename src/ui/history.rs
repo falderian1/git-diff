@@ -271,7 +271,7 @@ fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'sta
         line = Line::from(
             line.spans
                 .into_iter()
-                .map(|span| Span::styled(span.content, span.style.add_modifier(Modifier::REVERSED)))
+                .map(|span| Span::styled(span.content, span.style.patch(theme.selected)))
                 .collect::<Vec<_>>(),
         );
     }

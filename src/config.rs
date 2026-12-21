@@ -68,8 +68,8 @@ impl Default for Config {
             layout: Layout::Flat,
             diff_layout: DiffLayout::Split,
             color: ColorMode::Auto,
-            theme: ThemeFamily::Gruvbox,
-            mode: ThemeMode::Dark,
+            theme: ThemeFamily::Terminal,
+            mode: ThemeMode::Auto,
             legacy_palette: None,
             syntax: true,
             watch: true,
@@ -171,7 +171,7 @@ impl Setting {
             Setting::DiffLayout => "side by side, or inline",
             Setting::Color => "auto follows NO_COLOR and TERM",
             Setting::Theme => "vscode, kanagawa, kaolin, gruvbox, everforest, flexoki, terminal",
-            Setting::Mode => "dark or light variant of the theme",
+            Setting::Mode => "dark, light, or auto from COLORFGBG",
             Setting::Syntax => "highlight code, lazily parsed",
             Setting::Watch => "refresh when files change",
             Setting::Focus => "border, dim, or wash on the active pane",
@@ -246,7 +246,7 @@ impl Setting {
     /// same thing.
     pub fn previous(self, config: &mut Config) -> bool {
         match self {
-            Setting::Color | Setting::Focus => {
+            Setting::Color | Setting::Focus | Setting::Mode => {
                 // Three values: cycling backwards is two forward steps.
                 self.next(config);
                 self.next(config);
@@ -434,15 +434,19 @@ mod tests {
         Setting::Watch.next(&mut config);
         assert_eq!(Setting::Watch.value(&config), "off");
 
-        assert_eq!(Setting::Theme.value(&config), "gruvbox");
+        assert_eq!(Setting::Theme.value(&config), "terminal");
         Setting::Theme.next(&mut config);
-        assert_eq!(Setting::Theme.value(&config), "everforest");
+        assert_eq!(Setting::Theme.value(&config), "vscode");
         Setting::Theme.previous(&mut config);
-        assert_eq!(Setting::Theme.value(&config), "gruvbox");
+        assert_eq!(Setting::Theme.value(&config), "terminal");
+        Setting::Mode.next(&mut config);
+        assert_eq!(Setting::Mode.value(&config), "dark");
         Setting::Mode.next(&mut config);
         assert_eq!(Setting::Mode.value(&config), "light");
+        Setting::Mode.next(&mut config);
+        assert_eq!(Setting::Mode.value(&config), "auto");
         Setting::Mode.previous(&mut config);
-        assert_eq!(Setting::Mode.value(&config), "dark");
+        assert_eq!(Setting::Mode.value(&config), "light");
     }
 
     #[test]

@@ -120,27 +120,54 @@ impl ThemeFamily {
     }
 }
 
-/// Dark or light variant of the chosen theme family.
+/// Dark, light, or auto (follow the terminal background via `COLORFGBG`,
+/// falling back to dark when the terminal does not advertise it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
 pub enum ThemeMode {
-    #[default]
     Dark,
     Light,
+    #[default]
+    Auto,
 }
 
 impl ThemeMode {
+    pub const ALL: [Self; 3] = [Self::Dark, Self::Light, Self::Auto];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Dark => "dark",
             Self::Light => "light",
+            Self::Auto => "auto",
         }
     }
 
     pub fn next(self) -> Self {
         match self {
             Self::Dark => Self::Light,
-            Self::Light => Self::Dark,
+            Self::Light => Self::Auto,
+            Self::Auto => Self::Dark,
+        }
+    }
+
+    /// Resolve `Auto` to a concrete dark/light variant. `COLORFGBG` is the
+    /// portable convention (`fg;bg`); ANSI backgrounds 0-6/8 are dark, 7 and
+    /// the bright 9-15 are light. Unknown means dark, never a crash.
+    pub fn resolve(self) -> Self {
+        match self {
+            Self::Auto => {
+                let light = std::env::var("COLORFGBG")
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .rsplit(';')
+                            .next()
+                            .and_then(|bg| bg.trim().parse::<u8>().ok())
+                    })
+                    .is_some_and(|bg| bg == 7 || bg >= 9);
+                if light { Self::Light } else { Self::Dark }
+            }
+            other => other,
         }
     }
 }
@@ -652,6 +679,7 @@ impl Theme {
         if depth == ColorDepth::Mono {
             return theme;
         }
+        let mode = mode.resolve();
         match family {
             ThemeFamily::Terminal => theme.terminalize(),
             ThemeFamily::Vscode => theme.apply_scheme(if mode == ThemeMode::Light {
@@ -696,13 +724,16 @@ impl Theme {
         if self.depth == ColorDepth::Mono {
             return;
         }
-        // Syntax colouring snaps to the nearest ANSI-16 slot as well.
-        self.depth = ColorDepth::Ansi16;
+        // UI accents use the terminal's own ANSI slots, while syntax keeps the
+        // detected colour depth: snapping every token to one of 16 slots turned
+        // comments and keywords into a random red/green/blue jumble.
         let fg = |color: Color| Style::default().fg(color);
         self.added = fg(Color::Green);
         self.modified = fg(Color::Yellow);
         self.deleted = fg(Color::Red);
-        self.renamed = fg(Color::Blue);
+        self.renamed = Style::default()
+            .fg(Color::Blue)
+            .add_modifier(Modifier::BOLD);
         self.untracked = fg(Color::Green);
         self.conflict = fg(Color::Magenta);
         self.branch = Style::default()
@@ -712,12 +743,18 @@ impl Theme {
         self.behind = self.deleted;
         self.bar_add = self.added;
         self.bar_del = self.deleted;
-        self.dim = fg(Color::DarkGray);
-        self.faint = fg(Color::DarkGray);
-        self.gutter = fg(Color::DarkGray);
-        self.path = fg(Color::Reset);
+        // ANSI DarkGray is unreadable on many dark palettes. Dimming the
+        // terminal's default foreground adapts to dark and light backgrounds.
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        self.dim = dim;
+        self.faint = dim;
+        self.gutter = dim;
+        self.path = Style::default();
+        // One readable selection wash; foreground resets to the terminal's
+        // default so every span stays legible instead of coloured-on-blue.
         self.selected = Style::default()
-            .bg(Color::Blue)
+            .fg(Color::Reset)
+            .bg(Color::DarkGray)
             .add_modifier(Modifier::BOLD);
         self.group = Style::default().add_modifier(Modifier::BOLD);
         self.add_bg = Style::default();
@@ -728,7 +765,7 @@ impl Theme {
         self.add_word = emphasis;
         self.del_word = emphasis;
         self.cursor_bar = Style::default()
-            .fg(Color::Yellow)
+            .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD);
         self.title = self.cursor_bar;
         self.cursor = Style::default().add_modifier(Modifier::BOLD);
@@ -741,8 +778,8 @@ impl Theme {
         self.chip_bg = Style::default().bg(Color::DarkGray);
         self.input_bg = Style::default();
         self.button_bg = Style::default()
-            .fg(Color::White)
-            .bg(Color::Blue)
+            .fg(Color::Reset)
+            .bg(Color::DarkGray)
             .add_modifier(Modifier::BOLD);
         self.badge_bg = Style::default()
             .fg(Color::Black)
@@ -1244,14 +1281,18 @@ mod tests {
         assert_eq!(theme.conflict.fg, Some(Color::Magenta));
         assert_eq!(theme.sidebar_bg, Style::default());
         assert_eq!(theme.editor_bg, Style::default());
-        assert_eq!(theme.depth, ColorDepth::Ansi16);
-        // Syntax colours snap to the terminal's 16-colour slots too.
+        assert_eq!(theme.depth, ColorDepth::TrueColor);
+        assert_eq!(theme.dim, Style::default().add_modifier(Modifier::DIM));
+        assert_eq!(theme.selected.fg, Some(Color::Reset));
+        assert_eq!(theme.selected.bg, Some(Color::DarkGray));
+        // Syntax keeps the terminal's detected colour depth instead of being
+        // crushed into 16 slots.
         let syntax = theme.syntax(Rgb {
             r: 0x73,
             g: 0xc9,
             b: 0x91,
         });
-        assert!(matches!(syntax, Some(Color::Indexed(index)) if index < 16));
+        assert_eq!(syntax, Some(Color::Rgb(0x73, 0xc9, 0x91)));
     }
 
     #[test]

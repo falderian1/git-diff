@@ -488,6 +488,13 @@ fn the_commit_inspector_paints_syntax_colours() {
         no_config: true,
     };
     let mut app = App::new(Repo::discover(&root).expect("repo"), &cli).expect("app");
+    // This test asserts the RGB syntax palette; the default theme follows the
+    // terminal's ANSI colours, so pin gruvbox for the RGB check.
+    app.theme = git_diff::term::theme::Theme::with_theme(
+        git_diff::term::theme::detect(ColorMode::Always),
+        git_diff::term::theme::ThemeFamily::Gruvbox,
+        git_diff::term::theme::ThemeMode::Dark,
+    );
     let backend = ratatui::backend::TestBackend::new(120, 40);
     let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
     terminal

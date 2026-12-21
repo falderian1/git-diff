@@ -89,6 +89,13 @@ impl Cells {
         };
         let repo = Repo::discover(root).expect("repository");
         let mut app = App::new(repo, &cli).expect("app");
+        // These tests pin the VS Code diff washes; the app default follows the
+        // terminal palette, which has no guaranteed background colours.
+        app.theme = Theme::with_theme(
+            git_diff::term::theme::detect(ColorMode::Always),
+            git_diff::term::theme::ThemeFamily::Gruvbox,
+            git_diff::term::theme::ThemeMode::Dark,
+        );
         if keys.is_none() {
             app.diff_layout = layout;
             app.load_diff("src/main.rs".to_owned(), false);

@@ -16,8 +16,8 @@
   Cargo.toml            │   file list       flat       one flat list, or folders that fold     │                    ██
                         │ › diff pane       inline     side by side, or inline                 │
                         │   colour          never      auto follows NO_COLOR and TERM          │
-  notes.txt             │   theme           gruvbox    vscode, kanagawa, kaolin, gruvbox, eve… │
-                        │   mode            dark       dark or light variant of the theme      │
+  notes.txt             │   theme           terminal   vscode, kanagawa, kaolin, gruvbox, eve… │
+                        │   mode            auto       dark, light, or auto from COLORFGBG     │
                         │   syntax colours  on         highlight code, lazily parsed           │
                         │   watch files     on         refresh when files change               │
                         │   active pane     dim        border, dim, or wash on the active pane │

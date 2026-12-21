@@ -169,7 +169,7 @@ before you close anything. `space` (or `←`/`→`) changes the value under the
 cursor, and every change is
 applied and written immediately — file list
 (flat/tree), diff pane
-(split/inline), colour (auto/always/never), theme (vscode, kanagawa, kaolin, gruvbox, everforest, flexoki, terminal), mode (dark/light), syntax colours,
+(split/inline), colour (auto/always/never), theme (terminal by default, or vscode, kanagawa, kaolin, gruvbox, everforest, flexoki), mode (auto/dark/light), syntax colours,
 file watching and active pane (border/dim/wash). The last one marks the pane
 that owns the keys: a full rule, a dimmed idle pane, or a background wash. `theme` and `mode` switch the colour scheme; the diff
 washes to the Light+ hues for a light terminal. Nothing needs a config file edited by hand; the file
@@ -185,8 +185,8 @@ diff_layout = "split"
 color = "auto"
 syntax = true
 watch = true
-theme = "gruvbox"
-mode = "dark"
+theme = "terminal"
+mode = "auto"
 focus = "dim"
 ```
 
@@ -204,7 +204,7 @@ Control and the settings gear at the far right), the SOURCE CONTROL sidebar
 tabbed diff editor, and a status bar at the bottom. There is one layout to
 learn; the visual specification is the mockup in
 `docs/redesigns-v3/03-vscode-scm.html`, adapted so the place menu lives in a
-tab strip under the header. Its colour comes from the configured theme family and dark/light mode (or the terminal palette),
+tab strip under the header. Its colour comes from the configured theme family and auto/dark/light mode (or the terminal palette),
 not from VS Code's web colours; the older
 study sets under `docs/redesigns/` and `docs/redesigns-v2/` are kept only as
 history. None is shipped with the binary.
