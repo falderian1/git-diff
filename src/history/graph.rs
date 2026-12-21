@@ -139,19 +139,23 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
                 .iter()
                 .position(|slot| slot.as_deref() == Some(*parent))
                 .filter(|existing| *existing != lane);
-            let target = if let Some(existing) = awaited {
+            let target = if targets_raw.is_empty() {
+                // The first parent normally stays in this lane, so the
+                // branch being read stays put. Only join a waiter to the
+                // left: that keeps the leftmost lane intact without forcing
+                // every other branch to shift a column right.
+                if let Some(existing) = awaited.filter(|existing| *existing < lane) {
+                    joins_raw.push(existing);
+                    existing
+                } else {
+                    inherits = true;
+                    lane
+                }
+            } else if let Some(existing) = awaited {
                 // Another lane is already waiting for this commit: the line
                 // bends into it instead of opening a second one.
                 joins_raw.push(existing);
-                if targets_raw.is_empty() {
-                    inherits = false;
-                }
                 existing
-            } else if targets_raw.is_empty() {
-                // The first parent inherits the lane, which is what makes a
-                // linear history a single column.
-                inherits = true;
-                lane
             } else if let Some(free) = lanes.iter().position(Option::is_none) {
                 lanes[free] = Some((*parent).to_owned());
                 opens_raw.push(free);
@@ -552,6 +556,31 @@ mod tests {
                 "○", "│  ○", "○", "○", "│  ○", "○", "○", "│  ○", "○", "○", "│  ○", "│  ○", "○"
             ]
         );
+    }
+
+    #[test]
+    fn first_parent_keeps_its_lane_when_a_lane_to_the_right_waits_for_it() {
+        // Feature branch merged a release commit, so a lane right of the
+        // main line waits for it. The main merge's first parent points at
+        // that same release commit; the main line must stay leftmost rather
+        // than closing its lane and pushing the release chain right.
+        let graph = graph(&[
+            ("merge_feature", &["main_after", "feature_merge"]),
+            ("feature_merge", &["feature_commit", "release_commit"]),
+            ("feature_commit", &["older_feature"]),
+            ("main_after", &["main_merge"]),
+            ("main_merge", &["release_commit", "hotfix_commit"]),
+            ("hotfix_commit", &["release_base"]),
+            ("release_commit", &["release_base"]),
+            ("release_base", &["older_release"]),
+        ]);
+        let cells = cells(&graph);
+        assert_eq!(cells[4], "○  │  │");
+        assert_eq!(cells[5], "│  │  ○");
+        assert_eq!(cells[6], "○  │  │");
+        assert_eq!(cells[7], "○  │");
+        assert_eq!(graph.rows[6].lane, 0);
+        assert_eq!(graph.rows[7].lane, 0);
     }
 
     #[test]
