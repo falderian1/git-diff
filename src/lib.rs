@@ -39,8 +39,29 @@ use crate::term::TerminalGuard;
 pub const FRAME_WIDTH: u16 = 120;
 pub const FRAME_HEIGHT: u16 = 40;
 
+/// Find the repository to open: the requested path when it is inside a repo,
+/// otherwise the last repository this profile opened (unless `--no-config` or
+/// `--frame` asks for a pure, file-free run).
+pub fn resolve_repo(cli: &Cli) -> Result<Repo, git::repo::RepoError> {
+    match Repo::discover(&cli.path) {
+        Ok(repo) => Ok(repo),
+        Err(err) => {
+            if cli.no_config || cli.frame {
+                return Err(err);
+            }
+            let Some(last) = session::load_recent(cli.config.as_deref())
+                .into_iter()
+                .next()
+            else {
+                return Err(err);
+            };
+            Repo::discover(&last).map_err(|_| err)
+        }
+    }
+}
+
 pub fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
-    let repo = Repo::discover(&cli.path)?;
+    let repo = resolve_repo(&cli)?;
     if cli.frame {
         let rendered = render_frame(&cli, repo)?;
         let mut stdout = io::stdout().lock();

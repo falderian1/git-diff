@@ -64,8 +64,10 @@ design pass). Tags: `[QoL]` daily convenience, `[Nice]` delight / edge value,
 - **[QoL, M] Commit composer** — preserve drafts across place switches and
   restarts; editable caret in subject/body; co-author trailers; staged summary
   already present; hint when index has nothing to commit.
-- **[QoL, M] Session restore** — expand session to remember selected commit,
-  open file, zoom state, and scroll offsets across restarts.
+- **[Done]** Session restore: per-repo place/filter/selected file/open diff/diff
+  row; starting outside a repo opens the last remembered repository.
+- **[QoL, M] Session restore (extras)** — selected commit, zoom state and
+  scroll offsets across restarts.
 
 ## 2 · Nice-to-have
 

@@ -1079,13 +1079,32 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             graph::draw(frame, app, work);
             if app.history.inspector.is_none() {
                 let area = graph::list_area(work);
-                push_row_hits(
-                    app,
-                    area,
-                    Place::Graph,
-                    app.history.offset,
-                    app.history.commits.len(),
-                );
+                let mut y = 0usize;
+                let budget = area.height as usize;
+                for index in app.history.offset..app.history.commits.len() {
+                    let connector = app
+                        .history
+                        .graph
+                        .rows
+                        .get(index)
+                        .is_some_and(|row| !row.connectors.is_empty());
+                    let height = if connector { 2 } else { 1 };
+                    if y + height > budget {
+                        break;
+                    }
+                    for sub in 0..height {
+                        app.hit_rows.push((
+                            Rect {
+                                y: area.y + (y + sub) as u16,
+                                height: 1,
+                                ..area
+                            },
+                            Place::Graph,
+                            index,
+                        ));
+                    }
+                    y += height;
+                }
             }
         }
         Place::Branches => {

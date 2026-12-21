@@ -24,13 +24,19 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let theme = app.theme;
     let header = Rect { height: 1, ..area };
-    let body = Rect {
+    let legend = Rect {
         y: area.y + 1,
-        height: area.height.saturating_sub(1),
+        height: 1,
+        ..area
+    };
+    let body = Rect {
+        y: area.y + 2,
+        height: area.height.saturating_sub(2),
         ..area
     };
     let list = list_area(area);
     draw_header(frame, app, theme, header);
+    draw_legend(frame, app, theme, legend);
 
     if body.width >= MIN_DETAIL_WIDTH {
         let columns = Layout::horizontal([
@@ -50,8 +56,8 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
 /// The left list rect, shared with the layout's click-row hit map.
 pub fn list_area(work: Rect) -> Rect {
     let body = Rect {
-        y: work.y + 1,
-        height: work.height.saturating_sub(1),
+        y: work.y + 2,
+        height: work.height.saturating_sub(2),
         ..work
     };
     if body.width >= MIN_DETAIL_WIDTH {
@@ -103,11 +109,90 @@ fn draw_header(frame: &mut Frame, app: &App, theme: Theme, area: Rect) {
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
+/// Newest ref each lane carries in the loaded history: its legend identity.
+fn lane_labels(app: &App) -> Vec<(usize, String)> {
+    let history = &app.history;
+    let Some(max_lane) = history.graph.rows.iter().map(|row| row.lane).max() else {
+        return Vec::new();
+    };
+    let mut names: Vec<Option<String>> = vec![None; max_lane + 1];
+    for (commit, row) in history.commits.iter().zip(&history.graph.rows) {
+        if names[row.lane].is_some() {
+            continue;
+        }
+        if let Some(label) = ref_labels(app, &commit.refs).first() {
+            names[row.lane] = Some(label.text.clone());
+        }
+    }
+    names
+        .into_iter()
+        .enumerate()
+        .filter_map(|(lane, name)| name.map(|text| (lane, text)))
+        .collect()
+}
+
+fn draw_legend(frame: &mut Frame, app: &App, theme: Theme, area: Rect) {
+    let entries = lane_labels(app);
+    if entries.is_empty() {
+        return;
+    }
+    let selected_lane = app
+        .history
+        .graph
+        .rows
+        .get(app.history.selected)
+        .map(|row| row.lane);
+    let width = area.width as usize;
+    let mut spans: Vec<Span<'static>> = vec![Span::styled(" ", theme.dim)];
+    let mut used = 1usize;
+    let mut shown = 0usize;
+    for (lane, text) in &entries {
+        let separator = if shown > 0 { 2 } else { 0 };
+        let available = width.saturating_sub(used + separator + 2);
+        if available == 0 {
+            break;
+        }
+        let clipped = if text.width() <= available {
+            text.clone()
+        } else if shown == 0 {
+            truncate(text, available)
+        } else {
+            break;
+        };
+        if separator == 2 {
+            spans.push(Span::raw("  "));
+            used += 2;
+        }
+        let active = selected_lane == Some(*lane);
+        let marker_style = lane_style(&theme, *lane).add_modifier(Modifier::BOLD);
+        let text_style = if active { theme.title } else { theme.path };
+        spans.push(Span::styled(
+            crate::history::graph::NODE.to_string(),
+            marker_style,
+        ));
+        spans.push(Span::raw(" "));
+        used += 2 + clipped.width();
+        spans.push(Span::styled(clipped, text_style));
+        shown += 1;
+    }
+    let remaining = entries.len().saturating_sub(shown);
+    if remaining > 0 {
+        let overflow = format!("+{remaining}");
+        if used + 2 + overflow.width() <= width {
+            spans.push(Span::raw("  "));
+            spans.push(Span::styled(overflow, theme.dim));
+        }
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
 fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
-    let height = area.height as usize;
-    app.history_height = height;
-    app.history.ensure_visible(height);
+    // Rows are either one line (commit only) or two (commit + connector).
+    // The minimum guaranteed count keeps the selected commit on screen before
+    // the exact variable-height window is laid out below.
+    let min_height = (area.height as usize / 2).max(1);
+    app.history.ensure_visible(min_height);
     let history = &app.history;
 
     if let Some(error) = &history.error {
@@ -138,19 +223,79 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let mut lines = Vec::with_capacity(height);
-    for index in history.offset..(history.offset + height).min(history.commits.len()) {
-        lines.push(commit_line(
-            app,
-            index,
-            area.width,
-            index == history.selected,
-        ));
+    let selected_lane = history.graph.rows.get(history.selected).map(|row| row.lane);
+    let mut lines = Vec::with_capacity(area.height as usize);
+    let mut shown = 0usize;
+    let mut used = 0usize;
+    let budget = area.height as usize;
+    for index in history.offset..history.commits.len() {
+        let connector = history
+            .graph
+            .rows
+            .get(index)
+            .is_some_and(|row| !row.connectors.is_empty());
+        let height = if connector { 2 } else { 1 };
+        if used + height > budget {
+            break;
+        }
+        let selected = index == history.selected;
+        lines.push(commit_line(app, index, area.width, selected, selected_lane));
+        if connector {
+            lines.push(connector_line(app, index, selected_lane));
+        }
+        used += height;
+        shown += 1;
     }
+    app.history_height = shown.max(1);
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'static> {
+/// Style graph cells by lane. The selected commit's lane stays bright while
+/// other lanes dim, so the branch under the cursor stands out.
+fn graph_cells_spans(
+    theme: &Theme,
+    cells: &[char],
+    node_column: Option<usize>,
+    selected_lane: Option<usize>,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+    let mut run = String::new();
+    let mut run_lane = 0usize;
+    let mut run_node = false;
+    let flush = |spans: &mut Vec<Span<'static>>, run: &mut String, lane: usize, node: bool| {
+        if run.is_empty() {
+            return;
+        }
+        let base = lane_style(theme, lane);
+        let style = match (selected_lane == Some(lane), node) {
+            (true, true) => base.add_modifier(Modifier::BOLD),
+            (true, false) => base,
+            (false, true) => base,
+            (false, false) => base.add_modifier(Modifier::DIM),
+        };
+        spans.push(Span::styled(std::mem::take(run), style));
+    };
+    for (column, cell) in cells.iter().enumerate() {
+        let lane = column / crate::history::graph::LANE_WIDTH;
+        let node = node_column == Some(column) && *cell == crate::history::graph::NODE;
+        if !run.is_empty() && (lane != run_lane || node != run_node) {
+            flush(&mut spans, &mut run, run_lane, run_node);
+        }
+        run_lane = lane;
+        run_node = node;
+        run.push(*cell);
+    }
+    flush(&mut spans, &mut run, run_lane, run_node);
+    spans
+}
+
+fn commit_line(
+    app: &App,
+    index: usize,
+    width: u16,
+    selected: bool,
+    selected_lane: Option<usize>,
+) -> Line<'static> {
     let history = &app.history;
     let theme = &app.theme;
     let Some(commit) = history.commits.get(index) else {
@@ -162,38 +307,23 @@ fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'sta
         Span::raw(" ")
     }];
 
+    let row = history.graph.rows.get(index);
     let mut graph_cells = 0usize;
-    if let Some(row) = history.graph.rows.get(index) {
-        let mut run = String::new();
-        let mut run_lane = 0usize;
-        let mut run_node = false;
-        let flush = |spans: &mut Vec<Span<'static>>, run: &mut String, lane: usize, node: bool| {
-            if run.is_empty() {
-                return;
-            }
-            let style = lane_style(theme, lane);
-            let style = if node {
-                style.add_modifier(Modifier::BOLD)
-            } else {
-                style
-            };
-            spans.push(Span::styled(std::mem::take(run), style));
-        };
-        for (column, cell) in row.cells.iter().enumerate() {
-            let lane = column / crate::history::graph::LANE_WIDTH;
-            let node = row.is_node(column);
-            if !run.is_empty() && (lane != run_lane || node != run_node) {
-                flush(&mut spans, &mut run, run_lane, run_node);
-            }
-            run_lane = lane;
-            run_node = node;
-            run.push(*cell);
+    if let Some(row) = row {
+        spans.extend(graph_cells_spans(
+            theme,
+            &row.cells,
+            Some(row.node_column()),
+            selected_lane,
+        ));
+        graph_cells = history.graph.width.max(row.cells.len());
+        let pad = graph_cells.saturating_sub(row.cells.len());
+        if pad > 0 {
+            spans.push(Span::raw(" ".repeat(pad)));
         }
-        flush(&mut spans, &mut run, run_lane, run_node);
-        graph_cells = row.cells.len();
     }
-    // Text follows this row's own graph width, like `git log --graph`: no
-    // global column of blank air pushing subjects away from short rows.
+    // Every row's subject starts after the widest lane, so the text column
+    // stays straight instead of jumping with each row's lane count.
     spans.push(Span::raw("  "));
     let graph_used = 1 + graph_cells + 2;
 
@@ -228,6 +358,25 @@ fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'sta
         );
     }
     line
+}
+
+fn connector_line(app: &App, index: usize, selected_lane: Option<usize>) -> Line<'static> {
+    let history = &app.history;
+    let theme = &app.theme;
+    let Some(row) = history.graph.rows.get(index) else {
+        return Line::default();
+    };
+    if row.connectors.is_empty() {
+        return Line::default();
+    }
+    let mut spans = vec![Span::raw(" ")];
+    spans.extend(graph_cells_spans(
+        theme,
+        &row.connectors,
+        None,
+        selected_lane,
+    ));
+    Line::from(spans)
 }
 
 fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {

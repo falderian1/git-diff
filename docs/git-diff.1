@@ -25,6 +25,11 @@ git-diff-tui \- VS Code style Git SCM in the terminal
 .IR PATH ]
 .RB [ \-\-no-config ]
 .SH DESCRIPTION
+When started outside a repository, git-diff opens the last remembered
+repository from .IR repos.toml ,
+unless
+.B --no-config
+is given; started inside a repository it uses that one.
 .B git-diff
 shows a repository the way VS Code's Source Control view does: a staged and
 unstaged file list, per-file diffs in the editor's inline and split modes, a

@@ -197,9 +197,6 @@ pub fn draw_patch(
 
     let rows = render_rows(diff, theme, body_area, minimap);
     Paragraph::new(rows).render(body_area, frame.buffer_mut());
-    if minimap {
-        draw_minimap(frame, diff, theme, body_area);
-    }
 
     if search_height > 0 {
         draw_search(
@@ -286,54 +283,6 @@ fn draw_placeholder(frame: &mut Frame, theme: &Theme, area: Rect, hint: &str) {
         Line::from(Span::styled(format!("  {hint}"), theme.dim)),
     ]);
     frame.render_widget(hint, body);
-}
-
-/// VS Code's minimap, terminal spelling: a tick strip at the right edge where
-/// every change block is a small green or red mark at its relative position,
-/// and the visible window is a faint block behind them. Only where the patch
-/// is wide enough to spare the columns.
-fn draw_minimap(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect) {
-    let total = diff.model.rows.len();
-    if area.width < 64 || area.height < 8 || total == 0 {
-        return;
-    }
-    let strip_w = 6u16;
-    let x = area.x + area.width - strip_w;
-    let height = area.height as usize;
-    let top = (diff.offset.saturating_mul(height) / total).min(area.height as usize) as u16;
-    let span = (diff.offset + height)
-        .min(total)
-        .saturating_sub(diff.offset);
-    let view_h = (span.saturating_mul(height) / total)
-        .max(1)
-        .min(area.height as usize) as u16;
-    let viewport = Rect {
-        x,
-        width: strip_w,
-        y: area.y + top,
-        height: view_h,
-    };
-    fill(frame, viewport, theme.chip_bg);
-    let buffer = frame.buffer_mut();
-    for (index, row) in diff.model.rows.iter().enumerate() {
-        let style = match row {
-            Row::Line { left, right } => {
-                match right.as_ref().or(left.as_ref()).map(|side| side.kind) {
-                    Some(LineKind::Add) => theme.added,
-                    Some(LineKind::Del) => theme.deleted,
-                    _ => continue,
-                }
-            }
-            Row::Note(_) => continue,
-        };
-        let y = area.y + (index * height / total) as u16;
-        for dx in 0..2 {
-            if let Some(cell) = buffer.cell_mut((x + 2 + dx, y)) {
-                cell.set_symbol("█");
-                cell.set_style(style);
-            }
-        }
-    }
 }
 
 fn draw_header(frame: &mut Frame, diff: &DiffState, theme: &Theme, area: Rect, focused: bool) {

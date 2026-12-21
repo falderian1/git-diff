@@ -62,3 +62,44 @@ fn no_syntax_flag_is_accepted() {
     let cli = Cli::try_parse_from(["git-diff"]).expect("defaults should parse");
     assert!(!cli.no_syntax);
 }
+
+#[test]
+fn outside_a_repo_opens_the_last_remembered_repository() {
+    use std::process::Command;
+
+    let temp = tempfile::tempdir().expect("temp");
+    let repo = temp.path().join("remembered");
+    let outside = temp.path().join("outside");
+    std::fs::create_dir_all(&repo).expect("repo dir");
+    std::fs::create_dir_all(&outside).expect("outside dir");
+    let ok = Command::new("git")
+        .args(["init", "-q", "-b", "main"])
+        .current_dir(&repo)
+        .status()
+        .expect("git init")
+        .success();
+    assert!(ok, "git init should succeed");
+
+    let config = temp.path().join("config.toml");
+    let canonical = std::fs::canonicalize(&repo).unwrap();
+    git_diff::session::save_recent(Some(&config), std::slice::from_ref(&canonical))
+        .expect("save recent");
+
+    let cli = Cli {
+        path: outside,
+        frame: false,
+        keys: None,
+        layout: None,
+        color: None,
+        no_syntax: false,
+        config: Some(config.clone()),
+        no_config: false,
+    };
+    let found = git_diff::resolve_repo(&cli).expect("fallback to last repo");
+    assert_eq!(std::fs::canonicalize(found.workdir()).unwrap(), canonical);
+
+    // From inside a repository, the current one always wins over the list.
+    let cli_inside = Cli { path: repo, ..cli };
+    let current = git_diff::resolve_repo(&cli_inside).expect("current repo");
+    assert_eq!(std::fs::canonicalize(current.workdir()).unwrap(), canonical);
+}

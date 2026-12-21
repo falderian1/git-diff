@@ -43,9 +43,11 @@ pub struct Row {
     pub joins: Vec<usize>,
     /// Lanes opened on this row for parents.
     pub opens: Vec<usize>,
-    /// One character per drawn cell, gaps between lanes included; padding to
-    /// the right is implicit.
+    /// Commit row: the node plus vertical lanes already arriving from above.
     pub cells: Vec<char>,
+    /// Connector row directly below the commit: routing strokes and vertical
+    /// lanes leaving it. Empty when nothing continues below.
+    pub connectors: Vec<char>,
 }
 
 impl Row {
@@ -106,30 +108,26 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
     let mut width = 0usize;
 
     for node in nodes {
-        // Which lanes carry a line down from the row above, before this commit
-        // reserves its own.
-        let before: Vec<bool> = lanes.iter().map(Option::is_some).collect();
+        // Lanes arriving from the row above, before this commit reserves one.
+        let before: Vec<Option<String>> = lanes.clone();
 
         let lane = match lanes
             .iter()
             .position(|slot| slot.as_deref() == Some(node.oid))
         {
             Some(index) => index,
-            None => match lanes.iter().position(Option::is_none) {
-                Some(index) => index,
-                None => {
-                    lanes.push(None);
-                    lanes.len() - 1
-                }
-            },
+            None => {
+                lanes.push(Some(node.oid.to_owned()));
+                lanes.len() - 1
+            }
         };
         // Reserve the lane while routing: it is this commit's, so it is neither
         // free for a parent nor waiting for one.
         lanes[lane] = Some(node.oid.to_owned());
 
-        let mut targets = Vec::with_capacity(node.parents.len());
-        let mut joins = Vec::new();
-        let mut opens = Vec::new();
+        let mut targets_raw = Vec::with_capacity(node.parents.len());
+        let mut joins_raw = Vec::new();
+        let mut opens_raw = Vec::new();
         let mut inherits = false;
         for parent in node.parents {
             if *parent == node.oid {
@@ -144,26 +142,26 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
             let target = if let Some(existing) = awaited {
                 // Another lane is already waiting for this commit: the line
                 // bends into it instead of opening a second one.
-                joins.push(existing);
-                if targets.is_empty() {
+                joins_raw.push(existing);
+                if targets_raw.is_empty() {
                     inherits = false;
                 }
                 existing
-            } else if targets.is_empty() {
+            } else if targets_raw.is_empty() {
                 // The first parent inherits the lane, which is what makes a
                 // linear history a single column.
                 inherits = true;
                 lane
             } else if let Some(free) = lanes.iter().position(Option::is_none) {
                 lanes[free] = Some((*parent).to_owned());
-                opens.push(free);
+                opens_raw.push(free);
                 free
             } else {
                 lanes.push(Some((*parent).to_owned()));
-                opens.push(lanes.len() - 1);
+                opens_raw.push(lanes.len() - 1);
                 lanes.len() - 1
             };
-            targets.push(target);
+            targets_raw.push(target);
         }
 
         let first_parent = node
@@ -185,86 +183,132 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
                 lanes[index] = None;
             }
         }
-        while lanes.last().is_some_and(Option::is_none) {
-            lanes.pop();
-        }
 
-        let lane_count = lanes
-            .len()
-            .max(before.len())
-            .max(lane + 1)
-            .max(targets.iter().map(|target| target + 1).max().unwrap_or(0));
+        // Compact active lanes: empty columns left behind by closed branches
+        // are removed, so the picture stays as narrow as the live branches.
+        // Connector strokes carry any lane that moves left.
+        let raw_len = lanes.len();
+        let mut remap: Vec<Option<usize>> = vec![None; raw_len];
+        let mut compact: Vec<Option<String>> = Vec::with_capacity(raw_len);
+        for (index, slot) in lanes.into_iter().enumerate() {
+            if slot.is_some() {
+                remap[index] = Some(compact.len());
+                compact.push(slot);
+            }
+        }
+        lanes = compact;
+        let mapped = |index: usize| remap.get(index).copied().flatten().unwrap_or(index);
+        let targets: Vec<usize> = targets_raw.iter().map(|&target| mapped(target)).collect();
+        let joins: Vec<usize> = joins_raw.iter().map(|&join| mapped(join)).collect();
+        let opens: Vec<usize> = opens_raw.iter().map(|&open| mapped(open)).collect();
+
+        let lane_count = raw_len.max(before.len()).max(lane + 1).max(
+            targets_raw
+                .iter()
+                .map(|target| target + 1)
+                .max()
+                .unwrap_or(0),
+        );
         let columns = (lane_count - 1) * LANE_WIDTH + 1;
         let node_column = lane * LANE_WIDTH;
-        let mut bits = vec![0u8; columns];
 
-        // Lanes passing through this row keep their vertical stroke.
-        for index in 0..lane_count {
-            if index == lane {
-                continue;
-            }
-            let column = index * LANE_WIDTH;
-            if column >= columns {
-                continue;
-            }
-            let up = before.get(index).copied().unwrap_or(false);
-            let down = lanes.get(index).is_some_and(Option::is_some);
-            if up && down {
-                bits[column] |= UP | DOWN;
-            } else if up {
-                bits[column] |= UP;
-            } else if down {
-                bits[column] |= DOWN;
-            }
-        }
-
-        // Horizontal arms from the commit dot to every routed parent lane.
-        for &target in &targets {
-            if target == lane {
-                continue;
-            }
-            let target_column = target * LANE_WIDTH;
-            let (left, right) = if node_column < target_column {
-                (node_column, target_column)
-            } else {
-                (target_column, node_column)
-            };
-            for cell in bits.iter_mut().take(right).skip(left + 1) {
-                *cell |= LEFT | RIGHT;
-            }
-            if target_column > node_column {
-                bits[target_column] |= LEFT;
-                bits[node_column] |= RIGHT;
-            } else {
-                bits[target_column] |= RIGHT;
-                bits[node_column] |= LEFT;
-            }
-        }
-
+        // Commit row: the dot plus vertical lanes arriving from above.
         let mut cells: Vec<char> = (0..columns)
             .map(|column| {
                 if column == node_column {
                     NODE
+                } else if column % LANE_WIDTH == 0
+                    && before.get(column / LANE_WIDTH).is_some_and(Option::is_some)
+                {
+                    '│'
                 } else {
-                    glyph(bits[column])
+                    ' '
                 }
             })
             .collect();
-        // Trailing empty cells are the renderer's padding, not part of the row.
         while cells.last() == Some(&' ') {
             cells.pop();
         }
         if cells.is_empty() {
             cells.push(NODE);
         }
-        width = width.max(cells.len());
 
+        // Connector row beneath the commit: edges to parents plus any lane
+        // carried from above to its (possibly compacted) column below.
+        let mut bits = vec![0u8; columns];
+        fn span(bits: &mut [u8], a: usize, b: usize) {
+            if a == b {
+                return;
+            }
+            let (left, right) = if a < b { (a, b) } else { (b, a) };
+            for cell in bits.iter_mut().take(right).skip(left + 1) {
+                *cell |= LEFT | RIGHT;
+            }
+            if a < b {
+                bits[a] |= RIGHT;
+                bits[b] |= LEFT;
+            } else {
+                bits[a] |= LEFT;
+                bits[b] |= RIGHT;
+            }
+        }
+
+        for &target in &targets {
+            let target_column = target * LANE_WIDTH;
+            bits[node_column] |= UP;
+            bits[target_column] |= DOWN;
+            span(&mut bits, node_column, target_column);
+        }
+
+        for (index, oid) in before.iter().enumerate() {
+            let Some(oid) = oid else { continue };
+            let old_column = index * LANE_WIDTH;
+            if index == lane {
+                // The node replaces this lane's stroke above.
+                continue;
+            }
+            if oid == node.oid {
+                // Another lane was waiting for this same commit: join it.
+                bits[old_column] |= UP;
+                span(&mut bits, old_column, node_column);
+                continue;
+            }
+            let new_index = remap.get(index).copied().flatten().or_else(|| {
+                lanes
+                    .iter()
+                    .position(|slot| slot.as_deref() == Some(oid.as_str()))
+            });
+            if let Some(new_index) = new_index {
+                let new_column = new_index * LANE_WIDTH;
+                bits[old_column] |= UP;
+                bits[new_column] |= DOWN;
+                span(&mut bits, old_column, new_column);
+            } else {
+                bits[old_column] |= UP;
+            }
+        }
+
+        let mut connectors: Vec<char> = (0..columns).map(|column| glyph(bits[column])).collect();
+        while connectors.last() == Some(&' ') {
+            connectors.pop();
+        }
+        // Plain vertical bars add nothing: the rows above and below already
+        // show those lanes, so keep the list dense unless something turns.
+        if connectors
+            .iter()
+            .all(|glyph| *glyph == '│' || *glyph == ' ')
+        {
+            connectors.clear();
+        }
+
+        width = width.max(cells.len()).max(connectors.len());
         rows.push(Row {
             lane,
             parents: targets,
             joins,
             opens,
             cells,
+            connectors,
         });
     }
 
@@ -293,6 +337,14 @@ mod tests {
             .collect()
     }
 
+    fn connections(graph: &Graph) -> Vec<String> {
+        graph
+            .rows
+            .iter()
+            .map(|row| row.connectors.iter().collect())
+            .collect()
+    }
+
     #[test]
     fn a_linear_history_is_one_lane() {
         let graph = graph(&[("a", &["b"]), ("b", &["c"]), ("c", &[])]);
@@ -306,11 +358,12 @@ mod tests {
     fn a_merge_opens_a_lane_and_joins_it_back() {
         let graph = graph(&[("a", &["b", "c"]), ("b", &["d"]), ("c", &["d"]), ("d", &[])]);
         assert_eq!(graph.width, 4);
-        assert_eq!(cells(&graph), vec!["○──╮", "○  │", "├──○", "○"]);
+        assert_eq!(cells(&graph), vec!["○", "○  │", "│  ○", "○"]);
+        assert_eq!(connections(&graph), vec!["├──╮", "", "├──╯", ""]);
         assert_eq!(graph.rows[0].opens, vec![1]);
         assert_eq!(graph.rows[2].joins, vec![0]);
         assert_eq!(graph.rows[2].lane, 1);
-        // The commit row draws its own glyph, the plumbing rows do not.
+        // The commit row draws its own glyph, the connector row does not.
         assert!(graph.rows[0].is_node(0) && !graph.rows[0].is_node(3));
         assert!(!graph.rows[2].is_node(0) && graph.rows[2].is_node(3));
     }
@@ -325,10 +378,11 @@ mod tests {
             ("e", &[]),
         ]);
         assert_eq!(graph.rows[0].parents, vec![0, 1, 2]);
-        assert_eq!(cells(&graph)[0], "○──┬──╮");
-        assert_eq!(cells(&graph)[1], "○  │  │");
-        assert_eq!(cells(&graph)[2], "├──○  │");
-        assert_eq!(cells(&graph)[3], "├─────○");
+        assert_eq!(
+            connections(&graph),
+            vec!["├──┬──╮", "", "├──┼──╯", "├──╯", ""]
+        );
+        assert_eq!(cells(&graph), vec!["○", "○  │  │", "│  ○  │", "│  ○", "○"]);
         assert_eq!(graph.rows[1].lane, 0);
         assert_eq!(graph.rows[4].lane, 0);
     }
@@ -363,11 +417,11 @@ mod tests {
                 }
                 assert!(
                     matches!(
-                        row.cells.get(target * LANE_WIDTH),
+                        row.connectors.get(target * LANE_WIDTH),
                         Some('╮' | '╭' | '├' | '┤' | '┼' | '┬' | '┴')
                     ),
                     "parent lane {target} has no junction in {:?}",
-                    row.cells
+                    row.connectors
                 );
             }
         }
@@ -419,6 +473,85 @@ mod tests {
         let graph = build(&[]);
         assert!(graph.rows.is_empty());
         assert_eq!(graph.width, 0);
+    }
+
+    #[test]
+    fn stacked_hotfix_merges_compact_instead_of_drifting_right() {
+        // Shape of a release branch with hotfix branches cut from older
+        // release commits and merged back later: lanes wait for old commits
+        // for a long time, and used to leave empty columns on the left.
+        let graph = graph(&[
+            ("a", &["b"]),
+            ("b", &["c"]),
+            ("c", &["d", "e"]),
+            ("e", &["h"]),
+            ("d", &["f"]),
+            ("f", &["h", "i"]),
+            ("i", &["l"]),
+            ("h", &["j"]),
+            ("j", &["l", "m"]),
+            ("m", &["n"]),
+            ("n", &["l"]),
+            ("l", &["o"]),
+            ("o", &["p", "q"]),
+            ("q", &["p"]),
+            ("p", &["r"]),
+            ("r", &["s", "t"]),
+            ("t", &["s"]),
+            ("s", &["u"]),
+            ("u", &["v", "w"]),
+            ("w", &["v"]),
+            ("v", &["x"]),
+            ("x", &["y", "z"]),
+            ("z", &["z2"]),
+            ("z2", &["y"]),
+            ("y", &[]),
+        ]);
+        assert_eq!(graph.width, 4, "never wider than two lanes");
+        for line in cells(&graph).iter().zip(connections(&graph).iter()) {
+            println!(
+                "{:<8} | {}",
+                line.0.replace(' ', "·"),
+                line.1.replace(' ', "·")
+            );
+        }
+        assert_eq!(
+            connections(&graph),
+            vec![
+                "",
+                "",
+                "├──╮",
+                "",
+                "",
+                "├──┤",
+                "",
+                "",
+                "├──┤",
+                "",
+                "├──╯",
+                "",
+                "├──╮",
+                "├──╯",
+                "",
+                "├──╮",
+                "├──╯",
+                "",
+                "├──╮",
+                "├──╯",
+                "",
+                "├──╮",
+                "",
+                "├──╯",
+                ""
+            ]
+        );
+        assert_eq!(
+            cells(&graph),
+            vec![
+                "○", "○", "○", "│  ○", "○  │", "○  │", "│  ○", "○  │", "○  │", "│  ○", "│  ○", "○",
+                "○", "│  ○", "○", "○", "│  ○", "○", "○", "│  ○", "○", "○", "│  ○", "│  ○", "○"
+            ]
+        );
     }
 
     #[test]

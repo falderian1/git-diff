@@ -15,8 +15,8 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
   compact context (3 lines around each change; `f` expands the whole file), no
   hunk headers, inline and split, the editor's four washes, word-level emphasis
   and lazy syntax colouring, which never stops working on a big file. The
-  sidebar narrows while a patch is open; the optional overview minimap
-  (`minimap = true` / F1) is off by default. The header pins the cursor's line
+  sidebar narrows while a patch is open; the optional one-column change-tick
+  minimap (`minimap = true` / F1) is off by default. The header pins the cursor's line
   and nearest enclosing declaration while the patch scrolls.
   A new file opens as a single full-width column, as it does in the editor
   (there is nothing to diff against), and the pane follows the file-list cursor
@@ -48,7 +48,8 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
 `?` (or `F2`) shows the keys for wherever you are (`/` searches them, `y` copies
 the reference), `F1` the settings (`/` searches them; a live colour swatch shows
 the active theme). `Ctrl+P` fuzzy-jumps to a file, commit, ref or command, `Ctrl+O` switches
-between recently opened repositories;
+between recently opened repositories (started outside any repo, git-diff opens
+the last one from `repos.toml`);
 `{`/`}` resize the sidebar (saved in config; drag the divider with the mouse).
 The repository is watched and names files that changed on disk — press `r` to
 refresh and keep your place; `--frame` renders one screen headlessly, which is
@@ -66,7 +67,7 @@ floor) and `git` ≥ 2.30 on `PATH`.
 
 ```sh
 cargo build --release
-./target/release/git-diff          # the current directory
+./target/release/git-diff          # the current directory (or the last repo when run outside one)
 ./target/release/git-diff ~/src/thing
 ./target/release/git-diff --no-syntax      # skip syntax colouring
 ./target/release/git-diff --no-config      # ignore the settings file

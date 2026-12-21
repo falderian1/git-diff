@@ -188,7 +188,7 @@ impl Setting {
             Setting::Mode => "dark, light, or auto from COLORFGBG",
             Setting::Syntax => "highlight code, lazily parsed",
             Setting::Watch => "refresh when files change",
-            Setting::Minimap => "overview strip at the diff's right edge",
+            Setting::Minimap => "one-column change-tick ruler at the right edge",
             Setting::Colorblind => "symbols and underlines instead of colour washes",
             Setting::Focus => "border, dim, or wash on the active pane",
         }
