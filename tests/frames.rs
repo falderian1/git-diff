@@ -2370,11 +2370,11 @@ fn history_graph_spaces_lanes_and_keeps_the_subject_visible() {
 
     let frame = render(&root, Some("6"));
     assert!(
-        frame.contains("├──╮"),
+        frame.contains("├┈┈╮"),
         "a merge should draw a connector row:\n{frame}"
     );
     assert!(
-        frame.contains("├──╯") || frame.contains("╰──┤"),
+        frame.contains("├┈┈╯") || frame.contains("╰┈┈┤"),
         "the closing lane should join through a connector row:\n{frame}"
     );
     assert!(
@@ -2436,7 +2436,7 @@ fn graph_place_shows_commit_details_and_opens_the_inspector() {
     assert!(
         !frame
             .lines()
-            .any(|line| line.trim_start().starts_with("○ HEAD→main")),
+            .any(|line| line.trim_start().starts_with("● HEAD→main")),
         "a one-lane graph should not repeat the legend above the list:\n{frame}"
     );
     assert_snapshot("graph.txt", &frame);
@@ -3321,7 +3321,7 @@ fn graph_merge_connector_rows_align_under_the_node_column() {
     let frame = render(&fixture.root, Some("6"));
     let connector = frame
         .lines()
-        .find(|line| line.contains("├──╮"))
+        .find(|line| line.contains("├┈┈╮"))
         .unwrap_or_else(|| panic!("missing merge connector row:\n{frame}"));
     let branch_line = frame
         .lines()
@@ -3333,7 +3333,7 @@ fn graph_merge_connector_rows_align_under_the_node_column() {
         .expect("corner glyph");
     let branch_node = branch_line
         .chars()
-        .position(|ch| ch == '○')
+        .position(|ch| ch == '●')
         .expect("branch node glyph");
     assert_eq!(
         corner_column, branch_node,
@@ -3342,7 +3342,7 @@ fn graph_merge_connector_rows_align_under_the_node_column() {
     assert!(
         frame
             .lines()
-            .any(|line| line.contains("○ HEAD→main") && line.contains("○ feature")),
+            .any(|line| line.contains("● HEAD→main") && line.contains("● feature")),
         "the legend should name both lanes:\n{frame}"
     );
     assert_snapshot("graph_merge.txt", &frame);

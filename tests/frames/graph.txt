@@ -2,9 +2,9 @@
  changes  history  branches  stash  merge  graph                                                                       ⚙
 ──────────────────────────────────────────━━━━━━━───────────────────────────────────────────────────────────────────────
  graph  3 commits  enter inspect  a author  / message  p path  b/t branch/tag  esc back
-▌○  HEAD→main fix off-by-one                                          │  commit details
- ○  feature add the parser                                            │
- ○  v0.1.0 initial skeleton                                           │  90ddd3e8a436907bd67d2d2a3e0edf31f108a725
+▌●  HEAD→main fix off-by-one                                          │  commit details
+ ●  feature add the parser                                            │
+ ●  v0.1.0 initial skeleton                                           │  90ddd3e8a436907bd67d2d2a3e0edf31f108a725
                                                                       │
                                                                       │  author  git-diff tests <tests@localhost>
                                                                       │  date    2021-03-01 00:00 (5y ago)

@@ -12,14 +12,20 @@
 //! merges into that lane.
 //!
 //! Lanes are drawn three columns apart (node, two strokes, next node), so the
-//! dedicated Graph tab has room to breathe: a merge is `○──╮`, a join `├──○`,
-//! a crossing `○──┼──╮`.
+//! dedicated Graph tab has room to breathe: a merge is `●┈┈╮`, a join `├┈┈●`,
+//! a crossing `●┈┈┼┈┈╮`.
 //!
 //! When two lanes wait for the same commit the right-hand one is dropped: one
 //! commit is drawn once, just as `git log --graph` collapses lanes.
 
 /// The glyph a commit itself occupies.
-pub const NODE: char = '○';
+pub const NODE: char = '●';
+
+/// Dotted vertical lane stroke.
+const VERTICAL: char = '┊';
+
+/// Dotted horizontal lane stroke.
+const HORIZONTAL: char = '┈';
 
 /// Visual columns per lane: the lane column plus two stroke columns before
 /// the next lane starts.
@@ -73,10 +79,10 @@ fn glyph(bits: u8) -> char {
     match (up, down, left, right) {
         (false, false, false, false) => ' ',
         (true, false, false, false) | (false, true, false, false) | (true, true, false, false) => {
-            '│'
+            VERTICAL
         }
         (false, false, true, false) | (false, false, false, true) | (false, false, true, true) => {
-            '─'
+            HORIZONTAL
         }
         (true, false, false, true) => '╰',
         (true, false, true, false) => '╯',
@@ -205,7 +211,7 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
                 } else if column % LANE_WIDTH == 0
                     && before.get(column / LANE_WIDTH).is_some_and(Option::is_some)
                 {
-                    '│'
+                    VERTICAL
                 } else {
                     ' '
                 }
@@ -281,7 +287,7 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
         // show those lanes, so keep the list dense unless something turns.
         if connectors
             .iter()
-            .all(|glyph| *glyph == '│' || *glyph == ' ')
+            .all(|glyph| *glyph == VERTICAL || *glyph == ' ')
         {
             connectors.clear();
         }
@@ -331,7 +337,7 @@ mod tests {
     fn a_linear_history_is_one_lane() {
         let graph = graph(&[("a", &["b"]), ("b", &["c"]), ("c", &[])]);
         assert_eq!(graph.width, 1);
-        assert_eq!(cells(&graph), vec!["○", "○", "○"]);
+        assert_eq!(cells(&graph), vec!["●", "●", "●"]);
         assert!(graph.rows.iter().all(|row| row.lane == 0));
         assert!(graph.rows.iter().all(|row| row.connectors.is_empty()));
     }
@@ -340,8 +346,8 @@ mod tests {
     fn a_merge_opens_a_lane_and_joins_it_back() {
         let graph = graph(&[("a", &["b", "c"]), ("b", &["d"]), ("c", &["d"]), ("d", &[])]);
         assert_eq!(graph.width, 4);
-        assert_eq!(cells(&graph), vec!["○", "○  │", "│  ○", "○"]);
-        assert_eq!(connections(&graph), vec!["├──╮", "", "├──╯", ""]);
+        assert_eq!(cells(&graph), vec!["●", "●  ┊", "┊  ●", "●"]);
+        assert_eq!(connections(&graph), vec!["├┈┈╮", "", "├┈┈╯", ""]);
         assert_eq!(graph.rows[2].lane, 1);
         assert_eq!(graph.rows[0].node_column(), 0);
         assert_eq!(graph.rows[2].node_column(), 3);
@@ -358,9 +364,9 @@ mod tests {
         ]);
         assert_eq!(
             connections(&graph),
-            vec!["├──┬──╮", "", "├──┼──╯", "├──╯", ""]
+            vec!["├┈┈┬┈┈╮", "", "├┈┈┼┈┈╯", "├┈┈╯", ""]
         );
-        assert_eq!(cells(&graph), vec!["○", "○  │  │", "│  ○  │", "│  ○", "○"]);
+        assert_eq!(cells(&graph), vec!["●", "●  ┊  ┊", "┊  ●  ┊", "┊  ●", "●"]);
         assert_eq!(graph.rows[1].lane, 0);
         assert_eq!(graph.rows[4].lane, 0);
     }
@@ -392,13 +398,13 @@ mod tests {
     fn a_parent_outside_the_page_keeps_its_lane_open() {
         // A page that starts mid-history: `a`'s parent is older than the page.
         let graph = graph(&[("a", &["older"]), ("b", &["c"]), ("c", &[])]);
-        assert_eq!(cells(&graph)[0], "○");
+        assert_eq!(cells(&graph)[0], "●");
         assert!(graph.rows[0].connectors.is_empty());
         // `older` never arrives, so lane 0 stays occupied and `b` starts a new
         // lane: exactly what a page boundary looks like — the line continues
         // off the page and the next commit is a separate one.
         assert_eq!(graph.rows[1].lane, 1);
-        assert_eq!(cells(&graph)[1], "│  ○");
+        assert_eq!(cells(&graph)[1], "┊  ●");
     }
 
     #[test]
@@ -486,36 +492,36 @@ mod tests {
             vec![
                 "",
                 "",
-                "├──╮",
+                "├┈┈╮",
                 "",
                 "",
-                "├──┤",
+                "├┈┈┤",
                 "",
                 "",
-                "├──┤",
+                "├┈┈┤",
                 "",
-                "├──╯",
+                "├┈┈╯",
                 "",
-                "├──╮",
-                "├──╯",
+                "├┈┈╮",
+                "├┈┈╯",
                 "",
-                "├──╮",
-                "├──╯",
+                "├┈┈╮",
+                "├┈┈╯",
                 "",
-                "├──╮",
-                "├──╯",
+                "├┈┈╮",
+                "├┈┈╯",
                 "",
-                "├──╮",
+                "├┈┈╮",
                 "",
-                "├──╯",
+                "├┈┈╯",
                 ""
             ]
         );
         assert_eq!(
             cells(&graph),
             vec![
-                "○", "○", "○", "│  ○", "○  │", "○  │", "│  ○", "○  │", "○  │", "│  ○", "│  ○", "○",
-                "○", "│  ○", "○", "○", "│  ○", "○", "○", "│  ○", "○", "○", "│  ○", "│  ○", "○"
+                "●", "●", "●", "┊  ●", "●  ┊", "●  ┊", "┊  ●", "●  ┊", "●  ┊", "┊  ●", "┊  ●", "●",
+                "●", "┊  ●", "●", "●", "┊  ●", "●", "●", "┊  ●", "●", "●", "┊  ●", "┊  ●", "●"
             ]
         );
     }
@@ -537,10 +543,10 @@ mod tests {
             ("release_base", &["older_release"]),
         ]);
         let cells = cells(&graph);
-        assert_eq!(cells[4], "○  │  │");
-        assert_eq!(cells[5], "│  │  ○");
-        assert_eq!(cells[6], "○  │  │");
-        assert_eq!(cells[7], "○  │");
+        assert_eq!(cells[4], "●  ┊  ┊");
+        assert_eq!(cells[5], "┊  ┊  ●");
+        assert_eq!(cells[6], "●  ┊  ┊");
+        assert_eq!(cells[7], "●  ┊");
         assert_eq!(graph.rows[6].lane, 0);
         assert_eq!(graph.rows[7].lane, 0);
     }
@@ -551,6 +557,6 @@ mod tests {
         // The self-parent is dropped, so `b` becomes the first parent and
         // inherits the lane; the loop this guards against is a lane pointing
         // back at the row above it.
-        assert_eq!(cells(&graph), vec!["○", "○"]);
+        assert_eq!(cells(&graph), vec!["●", "●"]);
     }
 }
