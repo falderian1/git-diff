@@ -3,38 +3,38 @@
 ──────────────────────────────────────────━━━━━━━───────────────────────────────────────────────────────────────────────
  graph  4 commits  enter inspect  a author  / message  p path  b/t branch/tag  esc back
  ● HEAD→main  ● feature
-▌●     HEAD→main Merge branch 'feature'                               │  commit details
- ├┈┈╮                                                                 │
- ┊  ●  feature feature work                                           │  57d4ea7495d935219fddf17d650d3e164d0a5bfd
- ●  ┊  main work                                                      │
- ├┈┈╯                                                                 │  author  git-diff tests <tests@localhost>
- ●     base                                                           │  date    2021-04-01 00:00 (5y ago)
-                                                                      │  parents ca4ae29 e10374c
-                                                                      │  refs    HEAD→main
-                                                                      │
-                                                                      │  Merge branch 'feature'
-                                                                      │
-                                                                      │   enter opens files and patch
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
-                                                                      │
+▌●     HEAD→main Merge branch 'feature'                                              │  commit details
+ ├┈┈╮                                                                                │
+ ┊  ●  feature feature work                                                          │  57d4ea7495d935219fddf17d650d3e16
+ ●  ┊  main work                                                                     │
+ ├┈┈╯                                                                                │  author  git-diff tests
+ ●     base                                                                          │          <tests@localhost>
+                                                                                     │  date    2021-04-01 00:00 (5y
+                                                                                     │          ago)
+                                                                                     │  parents ca4ae29 e10374c
+                                                                                     │  refs    HEAD→main
+                                                                                     │
+                                                                                     │  Merge branch 'feature'
+                                                                                     │
+                                                                                     │   enter opens files and patch
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
+                                                                                     │
 57d4ea7 Merge branch 'feature'   esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert

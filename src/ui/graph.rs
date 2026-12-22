@@ -66,7 +66,10 @@ pub fn list_area(app: &App, work: Rect) -> Rect {
         ..work
     };
     if body.width >= MIN_DETAIL_WIDTH {
-        let width = (body.width as usize * 58 / 100).clamp(52, 96) as u16;
+        let min_detail = 20u16 + GUTTER;
+        let width = (body.width as usize * 70 / 100)
+            .max(52)
+            .min(body.width.saturating_sub(min_detail) as usize) as u16;
         Rect { width, ..body }
     } else {
         body
