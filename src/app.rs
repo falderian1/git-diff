@@ -2919,7 +2919,7 @@ impl App {
                 DiffState::with_source(path.clone(), false, patch, source, self.diff_layout);
             state.apply_style(!self.no_syntax, self.theme.syntax_palette);
             state.set_note(&format!(
-                "{path} is unmerged — press Enter to open the resolver"
+                "{path} is unmerged — open the resolver to choose sides"
             ));
             self.diff = Some(state);
             self.note_preview_tab(&path, false);
@@ -5877,7 +5877,7 @@ impl App {
             Some(path) => self.open_resolver(&path),
             None => {
                 self.resolver = None;
-                self.notice = Some("every conflict is resolved — c continues".to_owned());
+                self.notice = Some("every conflict is resolved".to_owned());
             }
         }
     }
@@ -5982,6 +5982,19 @@ impl App {
             }
         }
         self.reload_places();
+    }
+
+    /// Desktop toolbar entry points for the three sync actions.
+    pub fn sync_fetch(&mut self) {
+        self.start_sync(SyncRequest::new(sync::Kind::Fetch));
+    }
+
+    pub fn sync_pull(&mut self) {
+        self.start_sync(SyncRequest::new(sync::Kind::Pull));
+    }
+
+    pub fn sync_push(&mut self) {
+        self.push_current();
     }
 
     fn push_current(&mut self) {

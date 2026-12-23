@@ -5,7 +5,7 @@
 mod places;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use eframe::egui;
@@ -29,50 +29,50 @@ use crate::syntax::{Segment, Source};
 
 // ---- palettes --------------------------------------------------------------
 
-const GL_CANVAS: Color32 = Color32::from_rgb(245, 245, 247);
+const GL_CANVAS: Color32 = Color32::from_rgb(246, 247, 249);
 const GL_SURFACE: Color32 = Color32::from_rgb(255, 255, 255);
-const GL_SUBTLE: Color32 = Color32::from_rgb(251, 250, 253);
-const GL_INK: Color32 = Color32::from_rgb(40, 39, 45);
-const GL_BODY: Color32 = Color32::from_rgb(51, 50, 56);
-const GL_MUTED: Color32 = Color32::from_rgb(115, 114, 120);
-const GL_FAINT: Color32 = Color32::from_rgb(164, 163, 168);
-const GL_LINE: Color32 = Color32::from_rgb(220, 220, 222);
-const GL_LINE_SOFT: Color32 = Color32::from_rgb(236, 236, 239);
-const GL_ORANGE: Color32 = Color32::from_rgb(252, 109, 38);
-const GL_ORANGE_DARK: Color32 = Color32::from_rgb(226, 67, 41);
-const GL_ORANGE_SOFT: Color32 = Color32::from_rgb(253, 240, 232);
-const GL_PURPLE: Color32 = Color32::from_rgb(110, 73, 203);
-const GL_BLUE: Color32 = Color32::from_rgb(31, 117, 203);
-const GL_BLUE_SOFT: Color32 = Color32::from_rgb(234, 243, 251);
-const GL_GREEN: Color32 = Color32::from_rgb(16, 133, 72);
-const GL_GREEN_SOFT: Color32 = Color32::from_rgb(236, 247, 239);
-const GL_GREEN_TEXT: Color32 = Color32::from_rgb(18, 93, 67);
-const GL_RED: Color32 = Color32::from_rgb(221, 43, 14);
-const GL_RED_SOFT: Color32 = Color32::from_rgb(252, 241, 239);
-const GL_RED_TEXT: Color32 = Color32::from_rgb(139, 43, 54);
-const GL_SELECTED_BG: Color32 = Color32::from_rgb(216, 234, 252);
+const GL_SUBTLE: Color32 = Color32::from_rgb(243, 245, 247);
+const GL_INK: Color32 = Color32::from_rgb(28, 33, 40);
+const GL_BODY: Color32 = Color32::from_rgb(55, 62, 70);
+const GL_MUTED: Color32 = Color32::from_rgb(104, 113, 124);
+const GL_FAINT: Color32 = Color32::from_rgb(151, 160, 171);
+const GL_LINE: Color32 = Color32::from_rgb(217, 222, 228);
+const GL_LINE_SOFT: Color32 = Color32::from_rgb(235, 238, 242);
+const GL_ORANGE: Color32 = Color32::from_rgb(37, 99, 235);
+const GL_ORANGE_DARK: Color32 = Color32::from_rgb(29, 78, 216);
+const GL_ORANGE_SOFT: Color32 = Color32::from_rgb(233, 240, 253);
+const GL_PURPLE: Color32 = Color32::from_rgb(124, 58, 237);
+const GL_BLUE: Color32 = Color32::from_rgb(9, 105, 218);
+const GL_BLUE_SOFT: Color32 = Color32::from_rgb(232, 241, 251);
+const GL_GREEN: Color32 = Color32::from_rgb(26, 127, 55);
+const GL_GREEN_SOFT: Color32 = Color32::from_rgb(232, 246, 236);
+const GL_GREEN_TEXT: Color32 = Color32::from_rgb(17, 94, 46);
+const GL_RED: Color32 = Color32::from_rgb(207, 34, 46);
+const GL_RED_SOFT: Color32 = Color32::from_rgb(253, 238, 238);
+const GL_RED_TEXT: Color32 = Color32::from_rgb(145, 32, 40);
+const GL_SELECTED_BG: Color32 = Color32::from_rgb(221, 235, 250);
 const GL_SELECTED_TEXT: Color32 = Color32::from_rgb(18, 61, 104);
-const GL_PILL_STROKE: Color32 = Color32::from_rgb(185, 215, 244);
-const GL_WARN_STROKE: Color32 = Color32::from_rgb(242, 213, 192);
-const GL_MODAL_STROKE: Color32 = Color32::from_rgb(208, 208, 212);
-const GL_LINE_NO: Color32 = Color32::from_rgb(102, 102, 102);
-const GL_FAINT_TEXT: Color32 = Color32::from_rgb(154, 154, 160);
-const GL_HUNK_TEXT: Color32 = Color32::from_rgb(86, 114, 141);
-const GL_EMPTY_BG: Color32 = Color32::from_rgb(252, 252, 252);
-const GL_GUTTER_NO: Color32 = Color32::from_rgb(110, 118, 129);
+const GL_PILL_STROKE: Color32 = Color32::from_rgb(196, 213, 232);
+const GL_WARN_STROKE: Color32 = Color32::from_rgb(244, 204, 166);
+const GL_MODAL_STROKE: Color32 = Color32::from_rgb(205, 211, 219);
+const GL_LINE_NO: Color32 = Color32::from_rgb(108, 116, 126);
+const GL_FAINT_TEXT: Color32 = Color32::from_rgb(152, 160, 170);
+const GL_HUNK_TEXT: Color32 = Color32::from_rgb(76, 101, 132);
+const GL_EMPTY_BG: Color32 = Color32::from_rgb(252, 252, 253);
+const GL_GUTTER_NO: Color32 = Color32::from_rgb(118, 126, 136);
 const GL_DIFF_TEXT: Color32 = Color32::from_rgb(36, 41, 46);
+const GL_HOVER: Color32 = Color32::from_rgb(240, 243, 246);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommitIntent {
-    Commit,
     Amend,
-    Push,
 }
 
 // ---- data views ------------------------------------------------------------
 
 struct FileView {
     row_index: usize,
+    path: String,
     file_name: String,
     parent: String,
     indicator: char,
@@ -88,6 +88,16 @@ struct SectionView {
     header_row: usize,
     count: usize,
     files: Vec<FileView>,
+}
+
+fn clip_text(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_owned()
+    } else {
+        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
 }
 
 fn display_parts(path: &str) -> (String, String) {
@@ -126,6 +136,7 @@ fn build_sections(app: &App) -> Vec<SectionView> {
                 let (file_name, parent) = display_parts(&entry.path);
                 let file = FileView {
                     row_index,
+                    path: entry.path.clone(),
                     file_name,
                     parent,
                     indicator: entry.indicator(),
@@ -194,6 +205,14 @@ enum UiAction {
     DiscardSection(usize),
     ToggleMark,
     Refresh,
+    SyncFetch,
+    SyncPull,
+    SyncPush,
+    CommitDraft {
+        subject: String,
+        body: String,
+        signoff: bool,
+    },
     OpenCommit(CommitIntent),
     OpenSettings,
     CloseSettings,
@@ -237,6 +256,11 @@ pub struct GuiApp {
     help_open: bool,
     help_query: String,
     filter_modal: Option<(FilterTarget, String)>,
+    commit_subject: String,
+    commit_body: String,
+    commit_signoff: bool,
+    last_notice: Option<String>,
+    notice_deadline: Option<Instant>,
 }
 
 impl GuiApp {
@@ -261,6 +285,13 @@ impl GuiApp {
             no_config: false,
         };
         let mut app = App::new(repo, &cli).map_err(|err| err.to_string())?;
+        if app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.starts_with("new here?"))
+        {
+            app.notice = None;
+        }
         app.synchronous = false;
 
         let mut gui = Self {
@@ -274,6 +305,11 @@ impl GuiApp {
             help_open: false,
             help_query: String::new(),
             filter_modal: None,
+            commit_subject: String::new(),
+            commit_body: String::new(),
+            commit_signoff: false,
+            last_notice: None,
+            notice_deadline: None,
         };
         let _ = gui.app.tick();
         if gui.app.place == Place::Changes && gui.app.diff.is_none() {
@@ -296,13 +332,9 @@ impl GuiApp {
     }
 
     fn open_commit_modal(&mut self, intent: CommitIntent) {
-        self.app.push_after_commit = matches!(intent, CommitIntent::Push);
         self.app
             .open_composer(matches!(intent, CommitIntent::Amend));
         self.composer_focus_pending = matches!(self.app.overlay, Some(Overlay::Composer(_)));
-        if self.app.push_after_commit && !matches!(self.app.overlay, Some(Overlay::Composer(_))) {
-            self.app.push_after_commit = false;
-        }
     }
 
     fn open_editor(&mut self) {
@@ -426,7 +458,30 @@ impl GuiApp {
         match action {
             UiAction::Key(code, modifiers) => self.send_key(code, modifiers),
             UiAction::Place(place) => {
-                self.app.enter_place(place);
+                if place == Place::Merge
+                    && self.app.resolver.is_none()
+                    && self.app.operation.is_some()
+                    && let Some(row) = self.app.rows.iter().position(|row| match row {
+                        Row::Entry { index } => self
+                            .app
+                            .snapshot
+                            .entries
+                            .get(*index)
+                            .is_some_and(|entry| {
+                                entry.kind == crate::git::status::Kind::Unmerged
+                            }),
+                        Row::Header { .. } => false,
+                    })
+                {
+                    self.app.selected = row;
+                    self.app.open_selected();
+                }
+                let already_open = place == Place::Merge
+                    && self.app.place == Place::Merge
+                    && self.app.resolver.is_some();
+                if !already_open {
+                    self.app.enter_place(place);
+                }
                 let _ = self.app.tick();
             }
             UiAction::SelectRow(row) => {
@@ -466,6 +521,33 @@ impl GuiApp {
                 }
                 self.app.enter_place(place);
                 let _ = self.app.tick();
+            }
+            UiAction::SyncFetch => self.app.sync_fetch(),
+            UiAction::SyncPull => self.app.sync_pull(),
+            UiAction::SyncPush => self.app.sync_push(),
+            UiAction::CommitDraft {
+                subject,
+                body,
+                signoff,
+            } => {
+                if subject.trim().is_empty() {
+                    self.app.notice = Some("a commit needs a subject".to_owned());
+                } else {
+                    self.app.open_composer(false);
+                    if let Some(Overlay::Composer(composer)) = self.app.overlay.as_mut() {
+                        composer.subject = subject;
+                        composer.body = body;
+                        composer.signoff = signoff;
+                    }
+                    if matches!(self.app.overlay, Some(Overlay::Composer(_))) {
+                        self.send_key(KeyCode::Enter, KeyModifiers::CONTROL);
+                        if !matches!(self.app.overlay, Some(Overlay::Composer(_))) {
+                            self.commit_subject.clear();
+                            self.commit_body.clear();
+                            self.commit_signoff = false;
+                        }
+                    }
+                }
             }
             UiAction::OpenCommit(intent) => self.open_commit_modal(intent),
             UiAction::OpenSettings => self.settings_open = true,
@@ -592,23 +674,38 @@ impl GuiApp {
     }
 
     fn show_gitlab(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
-        egui::Panel::top("gitlab_top")
-            .exact_size(84.0)
-            .frame(
-                Frame::new()
-                    .fill(GL_SURFACE)
-                    .stroke(Stroke::new(1.0, GL_LINE)),
-            )
-            .show(ui, |ui| draw_gitlab_top(ui, &self.app, actions));
+        egui::Panel::top("app_top")
+            .exact_size(44.0)
+            .frame(Frame::new().fill(GL_SURFACE).inner_margin(Margin::same(0)))
+            .show(ui, |ui| draw_app_top(ui, &self.app, actions));
+
+        egui::Panel::left("app_rail")
+            .exact_size(68.0)
+            .frame(Frame::new().fill(GL_SUBTLE).inner_margin(Margin::same(0)))
+            .show(ui, |ui| draw_nav_rail(ui, &self.app, actions));
+
+        if self.app.place == Place::Changes {
+            egui::Panel::left("changes_files")
+                .resizable(true)
+                .default_size(340.0)
+                .size_range(260.0..=460.0)
+                .frame(Frame::new().fill(GL_SURFACE).inner_margin(Margin::same(0)))
+                .show(ui, |ui| {
+                    draw_changes_sidebar(
+                        ui,
+                        &mut self.app,
+                        &mut self.commit_subject,
+                        &mut self.commit_body,
+                        &mut self.commit_signoff,
+                        actions,
+                    );
+                });
+        }
 
         egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(GL_CANVAS)
-                    .inner_margin(Margin::symmetric(24, 16)),
-            )
+            .frame(Frame::new().fill(GL_SURFACE).inner_margin(Margin::same(0)))
             .show(ui, |ui| match self.app.place {
-                Place::Changes => draw_gitlab_content(ui, &self.app, actions),
+                Place::Changes => draw_changes_diff(ui, &self.app, actions),
                 _ => places::draw_place_workspace(ui, &self.app, actions),
             });
     }
@@ -709,7 +806,7 @@ impl GuiApp {
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
                                             |ui| {
-                                                if ui.small_button("›").clicked() {
+                                                if ui.small_button(">").clicked() {
                                                     actions.push(UiAction::ChangeSetting(
                                                         setting, true,
                                                     ));
@@ -720,7 +817,7 @@ impl GuiApp {
                                                         .size(10.5)
                                                         .color(GL_BODY),
                                                 );
-                                                if ui.small_button("‹").clicked() {
+                                                if ui.small_button("<").clicked() {
                                                     actions.push(UiAction::ChangeSetting(
                                                         setting, false,
                                                     ));
@@ -832,7 +929,7 @@ impl GuiApp {
                     });
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("↑↓ select · Enter runs · Esc closes")
+                    RichText::new("Up/Down select · Enter runs · Esc closes")
                         .size(10.0)
                         .color(GL_FAINT),
                 );
@@ -1787,7 +1884,12 @@ impl GuiApp {
                         color: Color32::from_rgba_premultiplied(0, 0, 0, 35),
                     })
                     .show(ui, |ui| {
-                        ui.label(RichText::new(notice).size(11.0).color(Color32::WHITE));
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(notice).size(11.0).color(Color32::WHITE),
+                            )
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                        );
                     });
             });
     }
@@ -1798,6 +1900,20 @@ impl eframe::App for GuiApp {
         let ctx = ui.ctx().clone();
         if self.app.tick() {
             ctx.request_repaint();
+        }
+        let now = Instant::now();
+        if self.app.notice != self.last_notice {
+            self.last_notice = self.app.notice.clone();
+            self.notice_deadline = self
+                .app
+                .notice
+                .as_ref()
+                .map(|_| now + Duration::from_secs(4));
+        }
+        if self.notice_deadline.is_some_and(|deadline| now >= deadline) {
+            self.app.notice = None;
+            self.last_notice = None;
+            self.notice_deadline = None;
         }
 
         let modal_open = self.settings_open
@@ -1869,9 +1985,34 @@ impl eframe::App for GuiApp {
             if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::O)) {
                 self.send_ctrl('o');
             }
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::R)) {
+                self.send_ctrl('r');
+            }
+        }
+        let mut actions = Vec::new();
+        if !modal_open && !ctx.text_edit_focused() {
+            let place_key = ctx.input(|i| {
+                if i.key_pressed(egui::Key::Num1) {
+                    Some(Place::Changes)
+                } else if i.key_pressed(egui::Key::Num2) {
+                    Some(Place::History)
+                } else if i.key_pressed(egui::Key::Num3) {
+                    Some(Place::Branches)
+                } else if i.key_pressed(egui::Key::Num4) {
+                    Some(Place::Stash)
+                } else if i.key_pressed(egui::Key::Num5) {
+                    Some(Place::Merge)
+                } else if i.key_pressed(egui::Key::Num6) {
+                    Some(Place::Graph)
+                } else {
+                    None
+                }
+            });
+            if let Some(place) = place_key {
+                actions.push(UiAction::Place(place));
+            }
         }
 
-        let mut actions = Vec::new();
         self.show_gitlab(ui, &mut actions);
         if self.settings_open {
             self.show_settings(&ctx, &mut actions);
@@ -1895,6 +2036,9 @@ impl eframe::App for GuiApp {
         // burning a core.
         if self.app.has_pending_work() {
             ctx.request_repaint_after(Duration::from_millis(100));
+        }
+        if self.notice_deadline.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
         }
     }
 }
@@ -1976,597 +2120,545 @@ fn paint_pill(ui: &mut Ui, text: &str, fill: Color32, stroke: Color32, color: Co
         });
 }
 
-// ---- GitLab-style ----------------------------------------------------------
+// ---- App chrome ------------------------------------------------------------
 
-fn draw_gitlab_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
-    ui.add_space(6.0);
+fn flat_button(ui: &mut Ui, label: &str, tooltip: &str, active: bool) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(11.5).color(if active {
+            GL_ORANGE_DARK
+        } else {
+            GL_BODY
+        }))
+        .fill(if active {
+            GL_ORANGE_SOFT
+        } else {
+            Color32::TRANSPARENT
+        })
+        .stroke(if active {
+            Stroke::new(1.0, GL_PILL_STROKE)
+        } else {
+            Stroke::NONE
+        })
+        .corner_radius(CornerRadius::same(6))
+        .min_size(vec2(0.0, 25.0)),
+    )
+    .on_hover_text(tooltip)
+    .clicked()
+}
+
+fn link_button(ui: &mut Ui, label: &str, color: Color32) -> bool {
+    ui.add(
+        egui::Button::new(RichText::new(label).size(10.5).color(color))
+            .frame(false)
+            .min_size(vec2(0.0, 20.0)),
+    )
+    .clicked()
+}
+
+fn draw_place_icon(painter: &egui::Painter, center: egui::Pos2, place: Place, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    match place {
+        Place::Changes => {
+            for y in [-4.0, 0.0, 4.0] {
+                painter.line_segment(
+                    [
+                        egui::pos2(center.x - 5.0, center.y + y),
+                        egui::pos2(center.x + 1.0, center.y + y),
+                    ],
+                    stroke,
+                );
+            }
+            painter.line_segment(
+                [
+                    egui::pos2(center.x + 4.0, center.y - 2.0),
+                    egui::pos2(center.x + 4.0, center.y + 2.0),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    egui::pos2(center.x + 2.0, center.y),
+                    egui::pos2(center.x + 6.0, center.y),
+                ],
+                stroke,
+            );
+        }
+        Place::History => {
+            painter.circle_stroke(center, 5.5, stroke);
+            painter.line_segment(
+                [
+                    center,
+                    egui::pos2(center.x, center.y - 3.0),
+                ],
+                stroke,
+            );
+            painter.line_segment(
+                [
+                    center,
+                    egui::pos2(center.x + 2.5, center.y + 1.5),
+                ],
+                stroke,
+            );
+        }
+        Place::Branches => {
+            painter.line_segment(
+                [
+                    egui::pos2(center.x - 4.0, center.y - 4.0),
+                    egui::pos2(center.x - 4.0, center.y + 4.0),
+                ],
+                stroke,
+            );
+            painter.circle_filled(egui::pos2(center.x - 4.0, center.y - 4.0), 2.0, color);
+            painter.circle_filled(egui::pos2(center.x - 4.0, center.y + 4.0), 2.0, color);
+            painter.line_segment(
+                [
+                    egui::pos2(center.x - 4.0, center.y),
+                    egui::pos2(center.x + 4.0, center.y - 3.0),
+                ],
+                stroke,
+            );
+            painter.circle_filled(egui::pos2(center.x + 4.0, center.y - 3.0), 2.0, color);
+        }
+        Place::Stash => {
+            let outer = egui::Rect::from_center_size(center, vec2(14.0, 12.0));
+            painter.rect_stroke(outer, CornerRadius::same(2), stroke, StrokeKind::Inside);
+            painter.hline((center.x - 4.0)..=(center.x + 4.0), center.y, stroke);
+            painter.line_segment(
+                [
+                    egui::pos2(center.x - 2.0, center.y - 3.5),
+                    egui::pos2(center.x + 2.0, center.y - 3.5),
+                ],
+                stroke,
+            );
+        }
+        Place::Merge => {
+            let left_top = egui::pos2(center.x - 5.0, center.y - 5.0);
+            let left_bottom = egui::pos2(center.x - 5.0, center.y + 5.0);
+            let mid = egui::pos2(center.x - 1.0, center.y);
+            let right = egui::pos2(center.x + 5.0, center.y);
+            painter.line_segment([left_top, mid], stroke);
+            painter.line_segment([left_bottom, mid], stroke);
+            painter.line_segment([mid, right], stroke);
+            for point in [left_top, left_bottom, right] {
+                painter.circle_filled(point, 2.0, color);
+            }
+        }
+        Place::Graph => {
+            painter.line_segment(
+                [
+                    egui::pos2(center.x - 4.0, center.y - 5.0),
+                    egui::pos2(center.x - 4.0, center.y + 5.0),
+                ],
+                stroke,
+            );
+            painter.circle_filled(egui::pos2(center.x - 4.0, center.y - 5.0), 2.2, color);
+            painter.circle_filled(egui::pos2(center.x - 4.0, center.y), 2.2, color);
+            painter.circle_filled(egui::pos2(center.x - 4.0, center.y + 5.0), 2.2, color);
+            painter.line_segment(
+                [
+                    egui::pos2(center.x - 4.0, center.y),
+                    egui::pos2(center.x + 3.0, center.y + 5.0),
+                ],
+                stroke,
+            );
+            painter.circle_filled(egui::pos2(center.x + 3.0, center.y + 5.0), 2.2, color);
+        }
+    }
+}
+
+fn draw_app_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
+    let rect = ui.max_rect();
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, GL_LINE));
     ui.horizontal_centered(|ui| {
-        ui.add_space(16.0);
-        let (mark, _) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::hover());
+        let (mark, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(mark, CornerRadius::same(7), GL_ORANGE);
-        p.rect_filled(
-            egui::Rect::from_min_max(egui::pos2(mark.center().x, mark.top()), mark.max),
-            CornerRadius {
-                nw: 0,
-                ne: 7,
-                sw: 0,
-                se: 7,
-            },
-            GL_ORANGE_DARK,
-        );
+        p.rect_filled(mark, CornerRadius::same(6), GL_ORANGE);
         p.text(
             mark.center(),
             Align2::CENTER_CENTER,
             "gd",
-            FontId::monospace(10.5),
+            FontId::monospace(9.5),
             Color32::WHITE,
         );
-        ui.add_space(8.0);
-        ui.label(RichText::new("git-diff").size(14.5).strong().color(GL_INK));
-        ui.add_space(16.0);
-        ui.label(RichText::new("Repository").size(12.0).color(GL_MUTED));
-        ui.label(RichText::new("/").size(12.0).color(GL_FAINT));
-        ui.label(
-            RichText::new(&app.repo_name)
-                .size(12.0)
-                .strong()
-                .color(GL_INK),
-        );
-        paint_pill(
-            ui,
-            &format!(
-                "⎇ {}  ↑{} ↓{}",
-                app.snapshot.head, app.snapshot.ahead, app.snapshot.behind
-            ),
-            GL_SUBTLE,
-            GL_LINE,
-            GL_MUTED,
-        );
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add_space(16.0);
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("⚙").size(16.0).color(GL_MUTED))
-                        .frame(false)
-                        .min_size(vec2(26.0, 26.0)),
+        ui.add_space(7.0);
+        ui.label(RichText::new("git-diff").size(13.5).strong().color(GL_INK));
+        ui.add_space(12.0);
+
+        let repo = ui
+            .add(
+                egui::Button::new(
+                    RichText::new(&app.repo_name)
+                        .size(12.0)
+                        .strong()
+                        .color(GL_BODY),
                 )
-                .on_hover_text("Settings")
-                .clicked()
-            {
+                .frame(false)
+                .min_size(vec2(0.0, 26.0)),
+            )
+            .on_hover_text("Switch repository (Ctrl+O)");
+        if repo.clicked() {
+            actions.push(UiAction::Key(KeyCode::Char('o'), KeyModifiers::CONTROL));
+        }
+        ui.add_space(2.0);
+
+        let mut branch = format!("Branch: {}", app.snapshot.head);
+        if app.snapshot.ahead > 0 {
+            branch.push_str(&format!(" · {} ahead", app.snapshot.ahead));
+        }
+        if app.snapshot.behind > 0 {
+            branch.push_str(&format!(" · {} behind", app.snapshot.behind));
+        }
+        paint_pill(ui, &branch, GL_SUBTLE, GL_LINE, GL_BODY);
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if flat_button(ui, "⚙", "Settings (Ctrl+,)", false) {
                 actions.push(UiAction::OpenSettings);
             }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("?").size(15.0).color(GL_MUTED))
-                        .frame(false)
-                        .min_size(vec2(26.0, 26.0)),
-                )
-                .on_hover_text("Key reference")
-                .clicked()
-            {
+            if flat_button(ui, "?", "Key reference (F2)", false) {
                 actions.push(UiAction::HelpOpen);
             }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("≡").size(15.0).color(GL_MUTED))
-                        .frame(false)
-                        .min_size(vec2(26.0, 26.0)),
-                )
-                .on_hover_text("Job log")
-                .clicked()
-            {
+            if flat_button(ui, "Log", "Job log (F3)", false) {
                 actions.push(UiAction::Key(KeyCode::F(3), KeyModifiers::NONE));
             }
             let search = Frame::new()
                 .fill(GL_SUBTLE)
                 .stroke(Stroke::new(1.0, GL_LINE))
                 .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new("Search or go to…").size(11.5).color(GL_FAINT));
-                        ui.add_space(26.0);
-                        ui.label(RichText::new("⌘P").size(9.5).color(GL_FAINT));
-                    });
-                })
-                .response
-                .interact(Sense::click());
-            if search.clicked() {
-                actions.push(UiAction::PaletteOpen);
-            }
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!(
-                    "{} staged · {} changes",
-                    app.counts.staged, app.counts.changes
-                ))
-                .size(10.5)
-                .color(GL_MUTED),
-            );
-        });
-    });
-    ui.add_space(4.0);
-    ui.horizontal_centered(|ui| {
-        ui.add_space(12.0);
-        draw_gitlab_places(ui, app, actions);
-    });
-}
-
-fn draw_gitlab_places(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
-    let tabs = [
-        ("±", "Changes", Place::Changes, app.snapshot.entries.len()),
-        ("↺", "History", Place::History, app.history.commits.len()),
-        ("⑂", "Branches", Place::Branches, {
-            app.branches.refs.branches.len()
-                + app.branches.refs.remotes.len()
-                + app.branches.refs.tags.len()
-        }),
-        ("▤", "Stash", Place::Stash, app.stash.entries.len()),
-        ("⇄", "Merge", Place::Merge, app.counts.conflicts),
-        ("◉", "Graph", Place::Graph, 0),
-    ];
-    ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-    for (icon, label, place, badge) in tabs {
-        let active = app.place == place;
-        let text = if badge > 0 {
-            format!("{icon} {label} {badge}")
-        } else {
-            format!("{icon} {label}")
-        };
-        let response = Frame::new()
-            .fill(if active {
-                GL_ORANGE_SOFT
-            } else {
-                Color32::TRANSPARENT
-            })
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(10, 5))
-            .show(ui, |ui| {
-                ui.label(RichText::new(text).size(11.5).strong().color(if active {
-                    GL_ORANGE_DARK
-                } else {
-                    GL_BODY
-                }));
-            })
-            .response
-            .interact(Sense::click());
-        if response.clicked() {
-            actions.push(UiAction::Place(place));
-        }
-    }
-}
-
-fn draw_gitlab_content(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
-    if let Some(notice) = &app.notice {
-        Frame::new()
-            .fill(GL_ORANGE_SOFT)
-            .stroke(Stroke::new(1.0, GL_WARN_STROKE))
-            .corner_radius(CornerRadius::same(6))
-            .inner_margin(Margin::symmetric(10, 6))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(notice).size(11.0).color(GL_ORANGE_DARK));
-            });
-        ui.add_space(10.0);
-    }
-
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new("Working tree")
-                    .size(23.0)
-                    .strong()
-                    .color(GL_INK),
-            );
-            ui.label(
-                RichText::new("Review and stage your changes before committing.")
-                    .size(11.5)
-                    .color(GL_MUTED),
-            );
-        });
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Refresh").size(11.5).color(GL_BODY))
-                        .fill(GL_SURFACE)
-                        .stroke(Stroke::new(1.0, GL_LINE))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(vec2(70.0, 28.0)),
-                )
-                .clicked()
-            {
-                actions.push(UiAction::Refresh);
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Hidden").size(11.5).color(GL_BODY))
-                        .fill(GL_SURFACE)
-                        .stroke(Stroke::new(1.0, GL_LINE))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(vec2(70.0, 28.0)),
-                )
-                .clicked()
-            {
-                actions.push(UiAction::Key(KeyCode::F(4), KeyModifiers::NONE));
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Filter").size(11.5).color(GL_BODY))
-                        .fill(GL_SURFACE)
-                        .stroke(Stroke::new(1.0, GL_LINE))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(vec2(68.0, 28.0)),
-                )
-                .clicked()
-            {
-                actions.push(UiAction::FilterOpen(FilterTarget::Worktree));
-            }
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Stage all").size(11.5).color(GL_BODY))
-                        .fill(GL_SURFACE)
-                        .stroke(Stroke::new(1.0, GL_LINE))
-                        .corner_radius(CornerRadius::same(6))
-                        .min_size(vec2(82.0, 28.0)),
-                )
-                .clicked()
-            {
-                actions.push(UiAction::StageAll);
-            }
-        });
-    });
-    ui.add_space(14.0);
-
-    let body_h = ui.available_height().max(200.0);
-    ui.horizontal_top(|ui| {
-        ui.allocate_ui_with_layout(vec2(252.0, body_h), Layout::top_down(Align::Min), |ui| {
-            draw_gitlab_files(ui, app, body_h, actions);
-        });
-        ui.add_space(16.0);
-        let diff_w = ui.available_width();
-        ui.allocate_ui_with_layout(vec2(diff_w, body_h), Layout::top_down(Align::Min), |ui| {
-            draw_gitlab_commit(ui, app, actions);
-            ui.add_space(14.0);
-            draw_gitlab_diff(ui, app, actions);
-        });
-    });
-}
-
-fn draw_gitlab_files(ui: &mut Ui, app: &App, height: f32, actions: &mut Vec<UiAction>) {
-    let sections = build_sections(app);
-    Frame::new()
-        .fill(GL_SURFACE)
-        .stroke(Stroke::new(1.0, GL_LINE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(0))
-        .show(ui, |ui| {
-            ui.set_width(252.0);
-            ui.set_min_height(height);
-            ui.allocate_ui_with_layout(
-                vec2(252.0, 44.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(14.0);
-                    ui.label(
-                        RichText::new("Changed files")
-                            .size(12.5)
-                            .strong()
-                            .color(GL_INK),
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        ui.label(
-                            RichText::new(format!(
-                                "{} shown",
-                                app.rows
-                                    .iter()
-                                    .filter(|row| matches!(row, Row::Entry { .. }))
-                                    .count()
-                            ))
-                            .size(10.0)
-                            .color(GL_MUTED),
-                        );
-                    });
-                },
-            );
-            let filter_text = if app.filter.is_empty() {
-                "Filter files…".to_owned()
-            } else {
-                format!("/ {}", app.filter)
-            };
-            let filter_response = Frame::new()
-                .fill(GL_SUBTLE)
-                .stroke(Stroke::new(1.0, GL_LINE))
-                .corner_radius(CornerRadius::same(5))
                 .inner_margin(Margin::symmetric(9, 5))
                 .show(ui, |ui| {
-                    ui.set_width(226.0);
-                    ui.label(RichText::new(filter_text).size(10.5).color(
-                        if app.filter.is_empty() {
-                            GL_FAINT
-                        } else {
-                            GL_BLUE
+                    ui.allocate_ui_with_layout(
+                        vec2(190.0, 20.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new("Search or go to…")
+                                    .size(11.0)
+                                    .color(GL_FAINT),
+                            );
+                            ui.add_space(12.0);
+                            ui.label(RichText::new("Ctrl+P").size(9.5).color(GL_FAINT));
                         },
-                    ));
+                    );
                 })
                 .response
                 .interact(Sense::click());
-            if filter_response.clicked() {
-                actions.push(UiAction::FilterOpen(FilterTarget::Worktree));
+            if search.on_hover_text("Command palette (Ctrl+P)").clicked() {
+                actions.push(UiAction::PaletteOpen);
             }
-            ui.add_space(7.0);
-            let footer_h = 34.0;
-            let actions_h = 54.0;
-            let list_h = (ui.available_height() - footer_h - actions_h - 6.0).max(40.0);
-            ScrollArea::vertical()
-                .id_salt("gitlab_files_scroll")
-                .auto_shrink([false, false])
-                .max_height(list_h)
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    for section in &sections {
-                        draw_gitlab_section_header(ui, section, actions);
-                        for file in &section.files {
-                            draw_gitlab_file_row(ui, file, actions);
-                        }
-                    }
-                });
-            let selected_path = app.selected_entry().map(|entry| entry.path.clone());
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(10.0);
-                if ui.small_button("Mark").clicked() {
-                    actions.push(UiAction::ToggleMark);
+
+            ui.add_space(4.0);
+            let syncing = app.sync.is_some();
+            if ui
+                .add_enabled(
+                    !syncing,
+                    egui::Button::new(RichText::new("Push").size(11.0).color(GL_BODY))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(0.0, 26.0)),
+                )
+                .on_hover_text("Push current branch")
+                .clicked()
+            {
+                actions.push(UiAction::SyncPush);
+            }
+            if ui
+                .add_enabled(
+                    !syncing,
+                    egui::Button::new(RichText::new("Pull").size(11.0).color(GL_BODY))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(0.0, 26.0)),
+                )
+                .on_hover_text("Pull current branch")
+                .clicked()
+            {
+                actions.push(UiAction::SyncPull);
+            }
+            if ui
+                .add_enabled(
+                    !syncing,
+                    egui::Button::new(RichText::new("Fetch").size(11.0).color(GL_BODY))
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .min_size(vec2(0.0, 26.0)),
+                )
+                .on_hover_text("Fetch remotes")
+                .clicked()
+            {
+                actions.push(UiAction::SyncFetch);
+            }
+            if flat_button(ui, "↻", "Refresh", false) {
+                actions.push(UiAction::Refresh);
+            }
+            ui.add_space(2.0);
+        });
+    });
+}
+
+fn draw_nav_rail(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
+    let rect = ui.max_rect();
+    ui.painter()
+        .vline(rect.right(), rect.y_range(), Stroke::new(1.0, GL_LINE));
+    ui.add_space(8.0);
+    ui.vertical_centered(|ui| {
+        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+        let tabs = [
+            ("Changes", Place::Changes, app.snapshot.entries.len(), "1"),
+            ("History", Place::History, app.history.commits.len(), "2"),
+            (
+                "Branches",
+                Place::Branches,
+                app.branches.refs.branches.len()
+                    + app.branches.refs.remotes.len()
+                    + app.branches.refs.tags.len(),
+                "3",
+            ),
+            ("Stash", Place::Stash, app.stash.entries.len(), "4"),
+            ("Merge", Place::Merge, app.counts.conflicts, "5"),
+            ("Graph", Place::Graph, 0, "6"),
+        ];
+        for (label, place, badge, shortcut) in tabs {
+            let active = app.place == place;
+            let (r, response) = ui.allocate_exact_size(vec2(56.0, 52.0), Sense::click());
+            let p = ui.painter();
+            if active {
+                p.rect_filled(r, CornerRadius::same(8), GL_ORANGE_SOFT);
+                p.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(r.left(), r.top() + 8.0),
+                        egui::pos2(r.left() + 3.0, r.bottom() - 8.0),
+                    ),
+                    CornerRadius::same(2),
+                    GL_ORANGE,
+                );
+            } else if response.hovered() {
+                p.rect_filled(r, CornerRadius::same(8), GL_HOVER);
+            }
+            let color = if active { GL_ORANGE_DARK } else { GL_MUTED };
+            draw_place_icon(
+                p,
+                egui::pos2(r.center().x, r.center().y - 6.0),
+                place,
+                color,
+            );
+            p.text(
+                egui::pos2(r.center().x, r.center().y + 12.0),
+                Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(9.0),
+                if active { GL_ORANGE_DARK } else { GL_MUTED },
+            );
+            if badge > 0 {
+                let text = if badge > 99 {
+                    "99+".to_owned()
+                } else {
+                    badge.to_string()
+                };
+                let w = if badge > 9 { 22.0 } else { 16.0 };
+                let br = egui::Rect::from_min_size(
+                    egui::pos2(r.right() - w + 1.0, r.top() + 2.0),
+                    vec2(w, 13.0),
+                );
+                p.rect_filled(
+                    br,
+                    CornerRadius::same(6),
+                    if place == Place::Merge && badge > 0 {
+                        GL_RED
+                    } else {
+                        GL_ORANGE
+                    },
+                );
+                p.text(
+                    br.center(),
+                    Align2::CENTER_CENTER,
+                    text,
+                    FontId::proportional(8.0),
+                    Color32::WHITE,
+                );
+            }
+            if response
+                .on_hover_text(format!("{label} ({shortcut})"))
+                .clicked()
+            {
+                actions.push(UiAction::Place(place));
+            }
+        }
+    });
+}
+
+// ---- Changes ---------------------------------------------------------------
+
+fn draw_changes_sidebar(
+    ui: &mut Ui,
+    app: &mut App,
+    commit_subject: &mut String,
+    commit_body: &mut String,
+    commit_signoff: &mut bool,
+    actions: &mut Vec<UiAction>,
+) {
+    let width = ui.available_width();
+    let rect = ui.max_rect();
+    ui.painter()
+        .vline(rect.right(), rect.y_range(), Stroke::new(1.0, GL_LINE));
+
+    ui.allocate_ui_with_layout(
+        vec2(width, 40.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add_space(12.0);
+            ui.label(RichText::new("Changes").size(13.0).strong().color(GL_INK));
+            ui.label(
+                RichText::new(app.snapshot.entries.len().to_string())
+                    .size(10.5)
+                    .color(GL_MUTED),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                if flat_button(ui, "↻", "Refresh", false) {
+                    actions.push(UiAction::Refresh);
                 }
-                if ui.small_button("Rename").clicked() {
-                    actions.push(UiAction::Key(KeyCode::Char('R'), KeyModifiers::NONE));
+                if flat_button(ui, "Hidden", "Hidden files", false) {
+                    actions.push(UiAction::Key(KeyCode::F(4), KeyModifiers::NONE));
                 }
-                if ui.small_button("Delete").clicked() {
-                    actions.push(UiAction::Key(KeyCode::Char('D'), KeyModifiers::NONE));
-                }
-                if ui.small_button("Ignore").clicked() {
-                    actions.push(UiAction::Key(KeyCode::Char('i'), KeyModifiers::NONE));
-                }
-                if ui.small_button("Blame").clicked() {
-                    actions.push(UiAction::Key(KeyCode::Char('B'), KeyModifiers::NONE));
-                }
-                if let Some(path) = selected_path
-                    && ui.small_button("Copy path").clicked()
-                {
-                    actions.push(UiAction::Copy(path));
-                }
-                if ui.small_button("Undo discard").clicked() {
-                    actions.push(UiAction::Key(KeyCode::Char('u'), KeyModifiers::NONE));
+                if flat_button(ui, "Stage all", "Stage every unstaged change", false) {
+                    actions.push(UiAction::StageAll);
                 }
             });
-            let (files, added, removed) = staged_totals(app);
-            ui.allocate_ui_with_layout(
-                vec2(252.0, footer_h),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(14.0);
-                    ui.label(
-                        RichText::new(format!("{files} staged · +{added} −{removed} included"))
-                            .size(10.0)
-                            .color(GL_MUTED),
-                    );
-                },
-            );
-        });
-}
-
-fn draw_gitlab_section_header(ui: &mut Ui, section: &SectionView, actions: &mut Vec<UiAction>) {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 30.0), Sense::click());
-    let p = ui.painter();
-    let title = match section.group {
-        Group::Staged => "Staged",
-        Group::Changes => "Changes",
-        Group::Conflicts => "Conflicts",
-        Group::Untracked => "Untracked",
-    };
-    let action = if section.group == Group::Staged {
-        "unstage all"
-    } else {
-        "stage all"
-    };
-    p.text(
-        egui::pos2(rect.left() + 14.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        format!("{title} · {}", section.count),
-        FontId::proportional(10.0),
-        GL_MUTED,
-    );
-    let can_discard = section.group != Group::Staged;
-    let action_x = rect.right() - 12.0;
-    if can_discard {
-        p.text(
-            egui::pos2(rect.right() - 88.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            "discard",
-            FontId::proportional(10.0),
-            GL_RED,
-        );
-    }
-    p.text(
-        egui::pos2(action_x, rect.center().y),
-        Align2::RIGHT_CENTER,
-        action,
-        FontId::proportional(10.0),
-        GL_BLUE,
-    );
-    if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        if pos.x >= rect.right() - 78.0 {
-            actions.push(UiAction::StageSection(section.header_row));
-        } else if can_discard && pos.x >= rect.right() - 145.0 {
-            actions.push(UiAction::DiscardSection(section.header_row));
-        }
-    }
-}
-
-fn draw_gitlab_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
-    let width = ui.available_width();
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), Sense::click());
-    let p = ui.painter();
-    if file.selected {
-        p.rect_filled(
-            rect.shrink2(vec2(6.0, 1.0)),
-            CornerRadius::same(5),
-            GL_BLUE_SOFT,
-        );
-    } else if response.hovered() {
-        p.rect_filled(
-            rect.shrink2(vec2(6.0, 1.0)),
-            CornerRadius::same(5),
-            GL_SUBTLE,
-        );
-    }
-
-    let badge = egui::Rect::from_center_size(
-        egui::pos2(rect.left() + 21.0, rect.center().y),
-        vec2(18.0, 18.0),
-    );
-    p.rect_filled(
-        badge,
-        CornerRadius::same(4),
-        if file.selected {
-            GL_SELECTED_BG
-        } else {
-            GL_SUBTLE
-        },
-    );
-    p.rect_stroke(
-        badge,
-        CornerRadius::same(4),
-        Stroke::new(1.0, GL_LINE),
-        StrokeKind::Inside,
-    );
-    p.text(
-        badge.center(),
-        Align2::CENTER_CENTER,
-        file.indicator.to_string(),
-        FontId::monospace(9.5),
-        if file.group == Group::Untracked {
-            GL_GREEN
-        } else {
-            GL_MUTED
         },
     );
 
-    let text_clip = egui::Rect::from_min_max(
-        egui::pos2(rect.left() + 36.0, rect.top()),
-        egui::pos2(rect.right() - 112.0, rect.bottom()),
-    );
-    let clipped = p.with_clip_rect(text_clip);
-    clipped.text(
-        egui::pos2(rect.left() + 36.0, rect.center().y - 7.0),
-        Align2::LEFT_CENTER,
-        &file.file_name,
-        FontId::monospace(11.0),
-        if file.selected {
-            GL_SELECTED_TEXT
-        } else {
-            GL_BODY
-        },
-    );
-    clipped.text(
-        egui::pos2(rect.left() + 36.0, rect.center().y + 8.0),
-        Align2::LEFT_CENTER,
-        &file.parent,
-        FontId::proportional(9.0),
-        GL_FAINT,
-    );
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        let field_w = (width - 20.0).max(80.0);
+        Frame::new()
+            .fill(GL_SUBTLE)
+            .stroke(Stroke::new(1.0, GL_LINE))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.set_width((field_w - 18.0).max(40.0));
+                let mut filter = app.filter.clone();
+                let response = ui.add(
+                    TextEdit::singleline(&mut filter)
+                        .hint_text("Filter files")
+                        .font(FontId::proportional(11.5))
+                        .frame(Frame::NONE)
+                        .desired_width(f32::INFINITY),
+                );
+                if response.changed() {
+                    app.set_filter_text(&filter);
+                }
+            });
+    });
+    ui.add_space(6.0);
 
-    paint_stats_right(
-        p,
-        rect.right() - 58.0,
-        rect.center().y,
-        file.added,
-        file.removed,
-        file.binary,
-        (GL_GREEN, GL_RED),
-        10.0,
-        4.0,
-    );
-    let action = if file.group == Group::Staged {
-        "−"
-    } else {
-        "+"
-    };
-    p.text(
-        egui::pos2(rect.right() - 38.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        action,
-        FontId::monospace(12.0),
-        if file.selected || response.hovered() {
-            GL_BLUE
-        } else {
-            GL_FAINT
-        },
-    );
-    p.text(
-        egui::pos2(rect.right() - 16.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        "×",
-        FontId::proportional(12.0),
-        if response.hovered() { GL_RED } else { GL_FAINT },
-    );
-
-    if response.clicked()
-        && let Some(pos) = response.interact_pointer_pos()
-    {
-        if pos.x >= rect.right() - 26.0 {
-            actions.push(UiAction::DiscardRow(file.row_index));
-        } else if pos.x >= rect.right() - 52.0 {
-            actions.push(UiAction::StageRow(file.row_index));
-        } else {
-            actions.push(UiAction::SelectRow(file.row_index));
-        }
-    }
-}
-
-fn draw_gitlab_commit(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
-    let (files, added, removed) = staged_totals(app);
-    let can_commit = files > 0;
-    let has_head = app.repo.head_exists().unwrap_or(false);
-    Frame::new()
-        .fill(GL_SURFACE)
-        .stroke(Stroke::new(1.0, GL_LINE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::symmetric(15, 12))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(
-                        RichText::new("Commit staged changes")
-                            .size(12.5)
-                            .strong()
-                            .color(GL_INK),
-                    );
-                    ui.label(
-                        RichText::new(if files == 0 {
-                            "Stage a change first, then open the commit dialog.".to_owned()
+    let composer_h = 172.0;
+    let list_h = (ui.available_height() - composer_h).max(80.0);
+    let sections = build_sections(app);
+    ui.allocate_ui_with_layout(vec2(width, list_h), Layout::top_down(Align::Min), |ui| {
+        ScrollArea::vertical()
+            .id_salt("changes_files_scroll")
+            .auto_shrink([false, false])
+            .max_height(list_h)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if sections.is_empty() {
+                    ui.add_space(24.0);
+                    ui.vertical_centered(|ui| {
+                        let text = if app.filter.trim().is_empty() {
+                            "Working tree clean"
                         } else {
-                            format!("{files} files staged · +{added} −{removed}")
-                        })
-                        .size(10.5)
+                            "No files match this filter"
+                        };
+                        ui.label(RichText::new(text).size(12.0).color(GL_MUTED));
+                    });
+                }
+                for section in &sections {
+                    draw_section_header(ui, section, actions);
+                    for file in &section.files {
+                        draw_file_row(ui, file, actions);
+                    }
+                }
+            });
+    });
+
+    let divider_y = ui.cursor().top();
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        divider_y,
+        Stroke::new(1.0, GL_LINE),
+    );
+    ui.add_space(9.0);
+    let (files, added, removed) = staged_totals(app);
+    let has_head = app.repo.head_exists().unwrap_or(false);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Commit").size(11.5).strong().color(GL_INK));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(12.0);
+            if files == 0 {
+                ui.label(RichText::new("No staged files").size(10.0).color(GL_FAINT));
+            } else {
+                ui.label(
+                    RichText::new(format!("{files} staged  +{added} −{removed}"))
+                        .size(10.0)
                         .color(GL_MUTED),
-                    );
-                    ui.label(
-                        RichText::new("Title and optional description open in a dialog.")
-                            .size(9.5)
-                            .color(GL_FAINT),
+                );
+            }
+        });
+    });
+    ui.add_space(6.0);
+    let inner_w = (width - 24.0).max(100.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.allocate_ui_with_layout(vec2(inner_w, 0.0), Layout::top_down(Align::Min), |ui| {
+            Frame::new()
+                .fill(GL_SURFACE)
+                .stroke(Stroke::new(1.0, GL_LINE))
+                .corner_radius(CornerRadius::same(5))
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width((inner_w - 16.0).max(40.0));
+                    ui.add(
+                        TextEdit::singleline(commit_subject)
+                            .hint_text("Summary")
+                            .font(FontId::proportional(12.0))
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY),
                     );
                 });
+            ui.add_space(4.0);
+            Frame::new()
+                .fill(GL_SURFACE)
+                .stroke(Stroke::new(1.0, GL_LINE))
+                .corner_radius(CornerRadius::same(5))
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width((inner_w - 16.0).max(40.0));
+                    ui.add(
+                        TextEdit::multiline(commit_body)
+                            .hint_text("Description (optional)")
+                            .font(FontId::proportional(11.5))
+                            .frame(Frame::NONE)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(2),
+                    );
+                });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    commit_signoff,
+                    RichText::new("Sign-off").size(10.0).color(GL_MUTED),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                    let can_commit = files > 0 && !commit_subject.trim().is_empty();
                     if ui
                         .add_enabled(
                             can_commit,
                             egui::Button::new(
-                                RichText::new("Commit…")
+                                RichText::new("Commit")
                                     .size(11.5)
                                     .strong()
                                     .color(Color32::WHITE),
@@ -2574,33 +2666,31 @@ fn draw_gitlab_commit(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                             .fill(GL_ORANGE)
                             .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(6))
-                            .min_size(vec2(86.0, 30.0)),
+                            .min_size(vec2(78.0, 26.0)),
                         )
+                        .on_hover_text(if files == 0 {
+                            "Stage a change first"
+                        } else {
+                            "Commit staged changes (Ctrl+Enter)"
+                        })
                         .clicked()
                     {
-                        actions.push(UiAction::OpenCommit(CommitIntent::Commit));
-                    }
-                    if ui
-                        .add_enabled(
-                            can_commit,
-                            egui::Button::new("Push…")
-                                .fill(GL_SURFACE)
-                                .stroke(Stroke::new(1.0, GL_LINE))
-                                .corner_radius(CornerRadius::same(5)),
-                        )
-                        .on_hover_text("Commit and push")
-                        .clicked()
-                    {
-                        actions.push(UiAction::OpenCommit(CommitIntent::Push));
+                        actions.push(UiAction::CommitDraft {
+                            subject: commit_subject.clone(),
+                            body: commit_body.clone(),
+                            signoff: *commit_signoff,
+                        });
                     }
                     if ui
                         .add_enabled(
                             has_head,
-                            egui::Button::new("Amend…")
+                            egui::Button::new(RichText::new("Amend").size(10.5).color(GL_BODY))
                                 .fill(GL_SURFACE)
                                 .stroke(Stroke::new(1.0, GL_LINE))
-                                .corner_radius(CornerRadius::same(5)),
+                                .corner_radius(CornerRadius::same(5))
+                                .min_size(vec2(0.0, 26.0)),
                         )
+                        .on_hover_text("Amend the last commit")
                         .clicked()
                     {
                         actions.push(UiAction::OpenCommit(CommitIntent::Amend));
@@ -2608,10 +2698,9 @@ fn draw_gitlab_commit(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                     if ui
                         .add_enabled(
                             has_head,
-                            egui::Button::new("Undo")
-                                .fill(GL_SURFACE)
-                                .stroke(Stroke::new(1.0, GL_LINE))
-                                .corner_radius(CornerRadius::same(5)),
+                            egui::Button::new(RichText::new("Undo").size(10.5).color(GL_MUTED))
+                                .frame(false)
+                                .min_size(vec2(0.0, 24.0)),
                         )
                         .on_hover_text("Undo last commit")
                         .clicked()
@@ -2621,233 +2710,539 @@ fn draw_gitlab_commit(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 });
             });
         });
+    });
 }
 
-fn draw_gitlab_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
-    let height = ui.available_height().max(160.0);
-    Frame::new()
-        .fill(GL_SURFACE)
-        .stroke(Stroke::new(1.0, GL_LINE))
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(0))
-        .show(ui, |ui| {
-            let width = ui.available_width().max(200.0);
-            ui.set_width(width);
-            ui.set_min_height(height);
-            let Some(diff) = app.diff.as_ref() else {
-                ui.add_space(40.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new("Select a file to inspect its patch.")
-                            .size(12.0)
-                            .color(GL_MUTED),
-                    );
-                });
-                return;
+fn draw_section_header(ui: &mut Ui, section: &SectionView, actions: &mut Vec<UiAction>) {
+    let width = ui.available_width();
+    ui.allocate_ui_with_layout(
+        vec2(width, 26.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add_space(12.0);
+            let title = match section.group {
+                Group::Staged => "Staged",
+                Group::Changes => "Changes",
+                Group::Conflicts => "Conflicts",
+                Group::Untracked => "Untracked",
             };
-            let p = ui.painter().clone();
-            let path = &diff.path;
-            let (name, _) = display_parts(path);
-            ui.allocate_ui_with_layout(
-                vec2(width, 42.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(12.0);
-                    let badge = egui::Rect::from_center_size(
-                        egui::pos2(ui.cursor().left() + 10.0, ui.cursor().top() + 21.0),
-                        vec2(18.0, 18.0),
-                    );
-                    p.rect_filled(badge, CornerRadius::same(4), GL_SUBTLE);
-                    p.rect_stroke(
-                        badge,
-                        CornerRadius::same(4),
-                        Stroke::new(1.0, GL_LINE),
-                        StrokeKind::Inside,
-                    );
-                    let status = app
-                        .snapshot
-                        .entries
-                        .iter()
-                        .find(|entry| entry.path == diff.path)
-                        .map(|entry| {
-                            if diff.staged && entry.xy.0 != '.' {
-                                entry.xy.0
-                            } else {
-                                entry.indicator()
-                            }
-                        })
-                        .unwrap_or_else(|| {
-                            if diff.added > 0 && diff.deleted > 0 {
-                                'M'
-                            } else if diff.added > 0 {
-                                'A'
-                            } else if diff.deleted > 0 {
-                                'D'
-                            } else {
-                                '·'
-                            }
-                        });
-                    p.text(
-                        badge.center(),
-                        Align2::CENTER_CENTER,
-                        status.to_string(),
-                        FontId::monospace(9.5),
-                        GL_MUTED,
-                    );
-                    ui.add_space(24.0);
-                    ui.label(
-                        RichText::new(name)
-                            .monospace()
+            ui.label(
+                RichText::new(title.to_uppercase())
+                    .size(9.5)
+                    .strong()
+                    .color(GL_MUTED),
+            );
+            ui.label(
+                RichText::new(section.count.to_string())
+                    .size(9.5)
+                    .color(GL_FAINT),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                let action = if section.group == Group::Staged {
+                    "Unstage all"
+                } else {
+                    "Stage all"
+                };
+                if link_button(ui, action, GL_ORANGE) {
+                    actions.push(UiAction::StageSection(section.header_row));
+                }
+                if section.group != Group::Staged && link_button(ui, "Discard", GL_RED) {
+                    actions.push(UiAction::DiscardSection(section.header_row));
+                }
+            });
+        },
+    );
+    ui.add_space(2.0);
+}
+
+fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
+    let width = ui.available_width();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    let p = ui.painter();
+    if file.selected {
+        p.rect_filled(rect, CornerRadius::ZERO, GL_BLUE_SOFT);
+        p.rect_filled(
+            egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 2.0, rect.bottom())),
+            CornerRadius::ZERO,
+            GL_ORANGE,
+        );
+    } else if response.hovered() {
+        p.rect_filled(rect, CornerRadius::ZERO, GL_HOVER);
+    }
+
+    let badge = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        vec2(16.0, 16.0),
+    );
+    p.rect_filled(
+        badge,
+        CornerRadius::same(3),
+        if file.selected {
+            GL_SELECTED_BG
+        } else {
+            GL_SUBTLE
+        },
+    );
+    p.rect_stroke(
+        badge,
+        CornerRadius::same(3),
+        Stroke::new(1.0, GL_LINE),
+        StrokeKind::Inside,
+    );
+    p.text(
+        badge.center(),
+        Align2::CENTER_CENTER,
+        file.indicator.to_string(),
+        FontId::monospace(9.0),
+        match file.group {
+            Group::Untracked => GL_GREEN,
+            Group::Conflicts => GL_RED,
+            _ => GL_MUTED,
+        },
+    );
+
+    let text_clip = egui::Rect::from_min_max(
+        egui::pos2(rect.left() + 32.0, rect.top()),
+        egui::pos2(rect.right() - 100.0, rect.bottom()),
+    );
+    let clipped = p.with_clip_rect(text_clip);
+    clipped.text(
+        egui::pos2(rect.left() + 32.0, rect.center().y - 6.5),
+        Align2::LEFT_CENTER,
+        &file.file_name,
+        FontId::proportional(12.0),
+        if file.selected {
+            GL_SELECTED_TEXT
+        } else {
+            GL_INK
+        },
+    );
+    clipped.text(
+        egui::pos2(rect.left() + 32.0, rect.center().y + 7.5),
+        Align2::LEFT_CENTER,
+        &file.parent,
+        FontId::proportional(9.5),
+        GL_FAINT,
+    );
+
+    paint_stats_right(
+        p,
+        rect.right() - 50.0,
+        rect.center().y,
+        file.added,
+        file.removed,
+        file.binary,
+        (GL_GREEN, GL_RED),
+        9.5,
+        4.0,
+    );
+    let action = if file.group == Group::Staged {
+        "−"
+    } else {
+        "+"
+    };
+    p.text(
+        egui::pos2(rect.right() - 31.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        action,
+        FontId::monospace(12.0),
+        if file.selected || response.hovered() {
+            GL_ORANGE_DARK
+        } else {
+            GL_MUTED
+        },
+    );
+    p.text(
+        egui::pos2(rect.right() - 12.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        "×",
+        FontId::proportional(12.0),
+        if response.hovered() { GL_RED } else { GL_FAINT },
+    );
+
+    let response = response.on_hover_text(&file.path);
+    response.context_menu(|ui| {
+        let stage_label = if file.group == Group::Staged {
+            "Unstage file"
+        } else {
+            "Stage file"
+        };
+        if ui.button(stage_label).clicked() {
+            actions.push(UiAction::StageRow(file.row_index));
+            ui.close();
+        }
+        if file.group != Group::Staged && ui.button("Discard changes").clicked() {
+            actions.push(UiAction::DiscardRow(file.row_index));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Open in editor").clicked() {
+            actions.push(UiAction::SelectRow(file.row_index));
+            actions.push(UiAction::OpenEditor);
+            ui.close();
+        }
+        if ui.button("Mark").clicked() {
+            actions.push(UiAction::SelectRow(file.row_index));
+            actions.push(UiAction::ToggleMark);
+            ui.close();
+        }
+        if ui.button("Copy path").clicked() {
+            actions.push(UiAction::Copy(file.path.clone()));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Rename").clicked() {
+            actions.push(UiAction::SelectRow(file.row_index));
+            actions.push(UiAction::Key(KeyCode::Char('R'), KeyModifiers::NONE));
+            ui.close();
+        }
+        if ui.button("Delete").clicked() {
+            actions.push(UiAction::SelectRow(file.row_index));
+            actions.push(UiAction::Key(KeyCode::Char('D'), KeyModifiers::NONE));
+            ui.close();
+        }
+        if ui.button("Ignore").clicked() {
+            actions.push(UiAction::SelectRow(file.row_index));
+            actions.push(UiAction::Key(KeyCode::Char('i'), KeyModifiers::NONE));
+            ui.close();
+        }
+    });
+
+    if response.clicked()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        if pos.x >= rect.right() - 22.0 {
+            actions.push(UiAction::DiscardRow(file.row_index));
+        } else if pos.x >= rect.right() - 42.0 {
+            actions.push(UiAction::StageRow(file.row_index));
+        } else {
+            actions.push(UiAction::SelectRow(file.row_index));
+        }
+    }
+}
+
+fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
+    let width = ui.available_width().max(200.0);
+    if let Some(entry) = app
+        .selected_entry()
+        .filter(|entry| entry.kind == crate::git::status::Kind::Unmerged)
+    {
+        let path = entry.path.clone();
+        ui.vertical_centered(|ui| {
+            ui.add_space(110.0);
+            ui.label(
+                RichText::new("Merge conflict")
+                    .size(15.0)
+                    .strong()
+                    .color(GL_INK),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(format!("{path} has unresolved conflicts."))
+                    .size(11.5)
+                    .color(GL_MUTED),
+            );
+            ui.add_space(12.0);
+            if ui
+                .add(
+                    egui::Button::new(
+                        RichText::new("Resolve conflict")
                             .size(11.5)
                             .strong()
-                            .color(GL_INK),
-                    );
-                    paint_pill(
-                        ui,
-                        if diff.staged { "Staged" } else { "Changes" },
-                        GL_BLUE_SOFT,
-                        GL_PILL_STROKE,
-                        GL_BLUE,
-                    );
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(10.0);
-                        paint_pill(
-                            ui,
-                            diff.model.layout.label(),
-                            GL_BLUE_SOFT,
-                            GL_PILL_STROKE,
-                            GL_BLUE,
-                        );
-                        ui.label(
-                            RichText::new(format!("+{} −{}", diff.added, diff.deleted))
-                                .monospace()
-                                .size(10.0)
-                                .color(GL_MUTED),
-                        );
-                    });
-                },
-            );
-            ui.allocate_ui_with_layout(
-                vec2(width, 28.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(12.0);
-                    let hunks = diff.model.hunks.len().max(1);
-                    let current = diff
-                        .model
-                        .hunks
-                        .iter()
-                        .take_while(|&&hunk| hunk <= diff.row)
-                        .count()
-                        .max(1);
-                    ui.label(
-                        RichText::new(format!("Hunk {current} of {hunks}"))
-                            .monospace()
-                            .size(10.0)
-                            .color(GL_BLUE),
-                    );
-                    ui.label(
-                        RichText::new(format!("· line {}", diff.cursor_line().unwrap_or(1)))
-                            .monospace()
-                            .size(10.0)
-                            .color(GL_MUTED),
-                    );
-                    if let Some(query) = &diff.query
-                        && !query.is_empty()
-                    {
-                        paint_pill(
-                            ui,
-                            &format!("find: {query}"),
-                            GL_ORANGE_SOFT,
-                            GL_WARN_STROKE,
-                            GL_ORANGE_DARK,
-                        );
-                    }
-                    if diff.context_folded || diff.wrap_lines || diff.visual.is_some() {
-                        let mut tags = Vec::new();
-                        if diff.context_folded {
-                            tags.push("folded");
-                        }
-                        if diff.wrap_lines {
-                            tags.push("wrap");
-                        }
-                        if diff.visual.is_some() {
-                            tags.push("visual");
-                        }
-                        ui.label(RichText::new(tags.join(" · ")).size(9.5).color(GL_FAINT));
-                    }
-                },
-            );
-            ui.allocate_ui_with_layout(
-                vec2(width, 34.0),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.add_space(8.0);
-                    ui.spacing_mut().button_padding = vec2(6.0, 3.0);
-                    let layout_target = if diff.model.layout == DiffLayout::Inline {
-                        DiffLayout::Split
-                    } else {
-                        DiffLayout::Inline
-                    };
-                    if ui
-                        .small_button(format!("Layout: {}", layout_target.label()))
-                        .clicked()
-                    {
-                        actions.push(UiAction::DiffLayout(layout_target));
-                    }
-                    if ui.small_button("Fold").clicked() {
-                        actions.push(UiAction::Key(KeyCode::Char('f'), KeyModifiers::NONE));
-                    }
-                    if ui.small_button("Wrap").clicked() {
-                        actions.push(UiAction::Key(KeyCode::Char('T'), KeyModifiers::NONE));
-                    }
-                    if ui.small_button("‹ Hunk").clicked() {
-                        actions.push(UiAction::Key(KeyCode::Char('p'), KeyModifiers::NONE));
-                    }
-                    if ui.small_button("Hunk ›").clicked() {
-                        actions.push(UiAction::Key(KeyCode::Char('n'), KeyModifiers::NONE));
-                    }
-                    if ui.small_button("Visual").clicked() {
-                        actions.push(UiAction::DiffToggleVisual);
-                    }
-                    if ui.small_button("Stage").clicked() {
-                        actions.push(UiAction::DiffStageHunk);
-                    }
-                    if ui.small_button("Discard").clicked() {
-                        actions.push(UiAction::DiffDiscardVisual);
-                    }
-                    if ui.small_button("Find").clicked() {
-                        actions.push(UiAction::FilterOpen(FilterTarget::DiffSearch));
-                    }
-                    if ui.small_button("Reload").clicked() {
-                        actions.push(UiAction::Key(KeyCode::Char('r'), KeyModifiers::NONE));
-                    }
-                    if ui.small_button("Editor").clicked() {
-                        actions.push(UiAction::OpenEditor);
-                    }
-                    if ui.small_button("Copy path").clicked() {
-                        actions.push(UiAction::Copy(diff.path.clone()));
-                    }
-                },
-            );
-            let patch_h = (height - 108.0).max(50.0);
-            let clicked = if diff.model.layout == DiffLayout::Split {
-                draw_diff_split(ui, diff, width.max(ui.available_width()), patch_h)
-            } else {
-                let mut clicked = None;
-                ScrollArea::vertical()
-                    .id_salt(("gitlab_patch_scroll", diff.path.as_str()))
-                    .auto_shrink([false, false])
-                    .max_height(patch_h)
-                    .show(ui, |ui| {
-                        clicked = draw_diff_inline(ui, diff, width.max(ui.available_width()));
-                    });
-                clicked
-            };
-            if let Some(row) = clicked {
-                actions.push(UiAction::DiffRow(row));
+                            .color(Color32::WHITE),
+                    )
+                    .fill(GL_ORANGE)
+                    .stroke(Stroke::NONE)
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(vec2(132.0, 28.0)),
+                )
+                .clicked()
+            {
+                actions.push(UiAction::SelectRow(app.selected));
             }
         });
+        return;
+    }
+    let Some(diff) = app.diff.as_ref() else {
+        ui.vertical_centered(|ui| {
+            ui.add_space(120.0);
+            ui.label(
+                RichText::new("No file selected")
+                    .size(14.0)
+                    .strong()
+                    .color(GL_BODY),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Pick a changed file on the left to inspect its patch.")
+                    .size(11.5)
+                    .color(GL_MUTED),
+            );
+        });
+        return;
+    };
+
+    let status = app
+        .snapshot
+        .entries
+        .iter()
+        .find(|entry| entry.path == diff.path)
+        .map(|entry| {
+            if diff.staged && entry.xy.0 != '.' {
+                entry.xy.0
+            } else {
+                entry.indicator()
+            }
+        })
+        .unwrap_or_else(|| {
+            if diff.added > 0 && diff.deleted > 0 {
+                'M'
+            } else if diff.added > 0 {
+                'A'
+            } else if diff.deleted > 0 {
+                'D'
+            } else {
+                '·'
+            }
+        });
+
+    ui.allocate_ui_with_layout(
+        vec2(width, 46.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add_space(14.0);
+            let (badge, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(badge, CornerRadius::same(4), GL_SUBTLE);
+            p.rect_stroke(
+                badge,
+                CornerRadius::same(4),
+                Stroke::new(1.0, GL_LINE),
+                StrokeKind::Inside,
+            );
+            p.text(
+                badge.center(),
+                Align2::CENTER_CENTER,
+                status.to_string(),
+                FontId::monospace(10.0),
+                GL_MUTED,
+            );
+            ui.add_space(6.0);
+            let (raw_name, raw_parent) = display_parts(&diff.path);
+            let name = clip_text(&raw_name, if width < 560.0 { 16 } else { 26 });
+            ui.label(RichText::new(name).size(13.0).strong().color(GL_INK));
+            if !raw_parent.is_empty() && raw_parent != "project root" {
+                let parent = clip_text(&raw_parent, if width < 560.0 { 10 } else { 18 });
+                ui.label(
+                    RichText::new(format!("/ {parent}"))
+                        .size(11.0)
+                        .color(GL_MUTED),
+                );
+            }
+            paint_pill(
+                ui,
+                if diff.staged {
+                    "Staged"
+                } else {
+                    "Working tree"
+                },
+                GL_BLUE_SOFT,
+                GL_PILL_STROKE,
+                GL_BLUE,
+            );
+            ui.label(
+                RichText::new(format!("+{}", diff.added))
+                    .monospace()
+                    .size(10.5)
+                    .color(GL_GREEN),
+            );
+            ui.label(
+                RichText::new(format!("−{}", diff.deleted))
+                    .monospace()
+                    .size(10.5)
+                    .color(GL_RED),
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(12.0);
+                for layout in [DiffLayout::Split, DiffLayout::Inline] {
+                    let active = diff.model.layout == layout;
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(layout.label()).size(10.5).color(if active {
+                                    GL_ORANGE_DARK
+                                } else {
+                                    GL_MUTED
+                                }),
+                            )
+                            .fill(if active { GL_ORANGE_SOFT } else { GL_SURFACE })
+                            .stroke(Stroke::new(
+                                1.0,
+                                if active { GL_PILL_STROKE } else { GL_LINE },
+                            ))
+                            .corner_radius(CornerRadius::same(5))
+                            .min_size(vec2(48.0, 24.0)),
+                        )
+                        .clicked()
+                    {
+                        actions.push(UiAction::DiffLayout(layout));
+                    }
+                }
+            });
+        },
+    );
+
+    let divider_y = ui.cursor().top();
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        divider_y,
+        Stroke::new(1.0, GL_LINE_SOFT),
+    );
+
+    ui.allocate_ui_with_layout(
+        vec2(width, 34.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.add_space(12.0);
+            let hunks = diff.model.hunks.len().max(1);
+            let current = diff
+                .model
+                .hunks
+                .iter()
+                .take_while(|&&hunk| hunk <= diff.row)
+                .count()
+                .max(1);
+            ui.label(
+                RichText::new(format!("Hunk {current}/{hunks}"))
+                    .size(10.5)
+                    .color(GL_HUNK_TEXT),
+            );
+            ui.label(
+                RichText::new(format!("· line {}", diff.cursor_line().unwrap_or(1)))
+                    .size(10.5)
+                    .color(GL_MUTED),
+            );
+            if let Some(query) = &diff.query
+                && !query.is_empty()
+            {
+                let label = if query.chars().count() > 18 {
+                    format!("find: {}…", query.chars().take(17).collect::<String>())
+                } else {
+                    format!("find: {query}")
+                };
+                paint_pill(
+                    ui,
+                    &label,
+                    GL_ORANGE_SOFT,
+                    GL_WARN_STROKE,
+                    GL_ORANGE_DARK,
+                );
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
+                let stage_label = if diff.visual.is_some() {
+                    if diff.staged {
+                        "Unstage lines"
+                    } else {
+                        "Stage lines"
+                    }
+                } else if diff.staged {
+                    "Unstage hunk"
+                } else {
+                    "Stage hunk"
+                };
+                if flat_button(ui, stage_label, "Apply to the hunk or selection", false) {
+                    actions.push(UiAction::DiffStageHunk);
+                }
+                if flat_button(
+                    ui,
+                    "Select",
+                    "Toggle line selection (v)",
+                    diff.visual.is_some(),
+                ) {
+                    actions.push(UiAction::DiffToggleVisual);
+                }
+                if flat_button(
+                    ui,
+                    "Discard",
+                    "Discard selected lines",
+                    diff.visual.is_some(),
+                ) {
+                    actions.push(UiAction::DiffDiscardVisual);
+                }
+                ui.menu_button(RichText::new("More…").size(10.5), |ui| {
+                    let query_label = if diff.context_folded {
+                        "Unfold context"
+                    } else {
+                        "Fold context"
+                    };
+                    if ui.button(RichText::new(query_label).size(11.0)).clicked() {
+                        actions.push(UiAction::Key(KeyCode::Char('f'), KeyModifiers::NONE));
+                        ui.close();
+                    }
+                    let wrap_label = if diff.wrap_lines {
+                        "Disable line wrap"
+                    } else {
+                        "Wrap long lines"
+                    };
+                    if ui.button(RichText::new(wrap_label).size(11.0)).clicked() {
+                        actions.push(UiAction::Key(KeyCode::Char('T'), KeyModifiers::NONE));
+                        ui.close();
+                    }
+                    if ui.button(RichText::new("Find in diff").size(11.0)).clicked() {
+                        actions.push(UiAction::FilterOpen(FilterTarget::DiffSearch));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button(RichText::new("Reload patch").size(11.0)).clicked() {
+                        actions.push(UiAction::Key(KeyCode::Char('r'), KeyModifiers::NONE));
+                        ui.close();
+                    }
+                    if ui.button(RichText::new("Open in editor").size(11.0)).clicked() {
+                        actions.push(UiAction::OpenEditor);
+                        ui.close();
+                    }
+                    if ui.button(RichText::new("Copy path").size(11.0)).clicked() {
+                        actions.push(UiAction::Copy(diff.path.clone()));
+                        ui.close();
+                    }
+                });
+                if flat_button(ui, ">", "Next hunk (n)", false) {
+                    actions.push(UiAction::Key(KeyCode::Char('n'), KeyModifiers::NONE));
+                }
+                if flat_button(ui, "<", "Previous hunk (p)", false) {
+                    actions.push(UiAction::Key(KeyCode::Char('p'), KeyModifiers::NONE));
+                }
+            });
+        },
+    );
+
+    let divider_y = ui.cursor().top();
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        divider_y,
+        Stroke::new(1.0, GL_LINE),
+    );
+
+    let patch_h = ui.available_height().max(40.0);
+    let clicked = if diff.model.layout == DiffLayout::Split {
+        draw_diff_split(ui, diff, width, patch_h)
+    } else {
+        let mut clicked = None;
+        ScrollArea::vertical()
+            .id_salt(("changes_patch_scroll", diff.path.as_str()))
+            .auto_shrink([false, false])
+            .max_height(patch_h)
+            .show(ui, |ui| {
+                clicked = draw_diff_inline(ui, diff, ui.available_width());
+            });
+        clicked
+    };
+    if let Some(row) = clicked {
+        actions.push(UiAction::DiffRow(row));
+    }
 }
 
 // ---- diff rendering --------------------------------------------------------

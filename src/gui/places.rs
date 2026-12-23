@@ -22,7 +22,6 @@ struct PlaceStyle {
     red: Color32,
     red_soft: Color32,
     purple: Color32,
-    card_radius: CornerRadius,
     small_radius: CornerRadius,
 }
 
@@ -46,7 +45,6 @@ fn style() -> PlaceStyle {
         red: GL_RED,
         red_soft: GL_RED_SOFT,
         purple: GL_PURPLE,
-        card_radius: CornerRadius::same(8),
         small_radius: CornerRadius::same(5),
     }
 }
@@ -125,12 +123,8 @@ fn draw_peek_file_row(
     response
 }
 
-fn card_frame(style: PlaceStyle) -> Frame {
-    Frame::new()
-        .fill(style.surface)
-        .stroke(Stroke::new(1.0, style.line))
-        .corner_radius(style.card_radius)
-        .inner_margin(Margin::same(0))
+fn card_frame(_style: PlaceStyle) -> Frame {
+    Frame::new().inner_margin(Margin::same(0))
 }
 
 fn action_button(ui: &mut Ui, style: PlaceStyle, label: &str, primary: bool) -> bool {
@@ -140,11 +134,11 @@ fn action_button(ui: &mut Ui, style: PlaceStyle, label: &str, primary: bool) -> 
         (style.surface, Stroke::new(1.0, style.line), style.body)
     };
     ui.add(
-        egui::Button::new(RichText::new(label).size(11.0).color(text))
+        egui::Button::new(RichText::new(label).size(10.5).color(text))
             .fill(fill)
             .stroke(stroke)
             .corner_radius(style.small_radius)
-            .min_size(vec2(0.0, 26.0)),
+            .min_size(vec2(0.0, 24.0)),
     )
     .clicked()
 }
@@ -158,38 +152,65 @@ fn place_header(
     actions: &mut Vec<UiAction>,
 ) {
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(RichText::new(title).size(23.0).strong().color(style.ink));
-            ui.label(RichText::new(subtitle).size(11.5).color(style.muted));
-        });
-        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+        ui.add_space(14.0);
+        ui.label(RichText::new(title).size(13.0).strong().color(style.ink));
+        ui.label(RichText::new(subtitle).size(10.5).color(style.muted));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.add_space(12.0);
+            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
             ui.horizontal_wrapped(|ui| {
-                for (label, action, primary) in buttons.iter().rev() {
-                    if action_button(ui, style, label, *primary) {
+                let primary = buttons.iter().find(|(_, _, primary)| *primary);
+                if let Some((label, action, _)) = primary
+                    && action_button(ui, style, label, true)
+                {
+                    actions.push(action.clone());
+                }
+                let others: Vec<&(&str, UiAction, bool)> = buttons
+                    .iter()
+                    .filter(|(_, _, primary)| !*primary)
+                    .collect();
+                for (label, action, _) in others.iter().take(4) {
+                    if action_button(ui, style, label, false) {
                         actions.push(action.clone());
                     }
+                }
+                if others.len() > 4 {
+                    ui.menu_button(RichText::new("More…").size(10.5), |ui| {
+                        for (label, action, _) in others.iter().skip(4) {
+                            if ui.button(RichText::new(*label).size(11.0)).clicked() {
+                                actions.push(action.clone());
+                                ui.close();
+                            }
+                        }
+                    });
                 }
             });
         });
     });
-    ui.add_space(12.0);
+    ui.add_space(6.0);
+    let y = ui.cursor().top();
+    ui.painter()
+        .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, style.line));
+    ui.add_space(8.0);
 }
 
 pub(super) fn draw_place_workspace(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
     let style = style();
-    Frame::new().inner_margin(Margin::same(0)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        match app.place {
-            Place::History | Place::Graph => {
-                draw_history(ui, app, style, actions);
+    Frame::new()
+        .fill(style.surface)
+        .inner_margin(Margin::same(0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            match app.place {
+                Place::History | Place::Graph => {
+                    draw_history(ui, app, style, actions);
+                }
+                Place::Branches => draw_branches(ui, app, style, actions),
+                Place::Stash => draw_stash(ui, app, style, actions),
+                Place::Merge => draw_merge(ui, app, style, actions),
+                Place::Changes => {}
             }
-            Place::Branches => draw_branches(ui, app, style, actions),
-            Place::Stash => draw_stash(ui, app, style, actions),
-            Place::Merge => draw_merge(ui, app, style, actions),
-            Place::Changes => {}
-        }
-    });
+        });
 }
 
 // ---- History / Graph -------------------------------------------------------
@@ -332,7 +353,7 @@ fn draw_history(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiA
             });
             return;
         }
-        let row_h = 52.0;
+        let row_h = 44.0;
         let footer_h = if !history.exhausted { 38.0 } else { 0.0 };
         let list_h = (height - footer_h - 6.0).max(60.0);
         ScrollArea::vertical()
@@ -376,7 +397,7 @@ fn draw_history(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiA
                         x += graph_w.max(14.0) + 6.0;
                     }
                     p.text(
-                        egui::pos2(x, rect.center().y - 9.0),
+                        egui::pos2(x, rect.center().y - 8.0),
                         Align2::LEFT_CENTER,
                         commit.short(),
                         FontId::monospace(10.5),
@@ -398,7 +419,7 @@ fn draw_history(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiA
                     );
                     let clipped = p.with_clip_rect(text_clip);
                     clipped.text(
-                        egui::pos2(subject_x, rect.center().y - 9.0),
+                        egui::pos2(subject_x, rect.center().y - 8.0),
                         Align2::LEFT_CENTER,
                         &commit.subject,
                         FontId::proportional(12.0),
@@ -415,7 +436,7 @@ fn draw_history(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiA
                         format!("{}  ·  {}", refs, commit.author)
                     };
                     clipped.text(
-                        egui::pos2(x, rect.center().y + 9.0),
+                        egui::pos2(x, rect.center().y + 8.0),
                         Align2::LEFT_CENTER,
                         second,
                         FontId::proportional(10.0),
@@ -441,12 +462,11 @@ fn draw_history(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiA
                         rect.bottom(),
                         Stroke::new(1.0, style.line_soft),
                     );
-                    if response.clicked() {
-                        if selected {
-                            actions.push(UiAction::Key(KeyCode::Enter, KeyModifiers::NONE));
-                        } else {
-                            actions.push(UiAction::HistorySelect(index));
-                        }
+                    if response.double_clicked() {
+                        actions.push(UiAction::HistorySelect(index));
+                        actions.push(UiAction::Key(KeyCode::Enter, KeyModifiers::NONE));
+                    } else if response.clicked() {
+                        actions.push(UiAction::HistorySelect(index));
                     }
                 }
             });
@@ -508,7 +528,7 @@ fn draw_history_inspector(
                     Layout::left_to_right(Align::Center),
                     |ui| {
                         ui.add_space(12.0);
-                        if ui.small_button("← Back").clicked() {
+                        if ui.small_button("Back").clicked() {
                             actions.push(UiAction::InspectorClose);
                         }
                         if let Some(commit) = app.history.selected_commit() {
@@ -822,7 +842,7 @@ fn draw_branches(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<Ui
                     });
                     return;
                 }
-                let list_h = (ui.available_height() - 44.0).max(80.0);
+                let list_h = (ui.available_height() - 8.0).max(80.0);
                 ScrollArea::vertical()
                     .id_salt("gui_branches_scroll")
                     .auto_shrink([false, false])
@@ -833,7 +853,7 @@ fn draw_branches(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<Ui
                             let raw = refs.raw_index(view).unwrap_or(view);
                             let (title, sub, badge) = branch_row_text(refs, raw);
                             let (rect, response) =
-                                ui.allocate_exact_size(vec2(row_w, 40.0), Sense::click());
+                                ui.allocate_exact_size(vec2(row_w, 34.0), Sense::click());
                             let p = ui.painter();
                             let selected = view == refs.selected;
                             if selected {
@@ -857,7 +877,7 @@ fn draw_branches(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<Ui
                                 },
                             );
                             p.with_clip_rect(clip).text(
-                                egui::pos2(rect.left() + 14.0, rect.center().y + 8.0),
+                                egui::pos2(rect.left() + 14.0, rect.center().y + 7.0),
                                 Align2::LEFT_CENTER,
                                 sub,
                                 FontId::proportional(9.5),
@@ -872,31 +892,19 @@ fn draw_branches(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<Ui
                                     style.accent_text,
                                 );
                             }
-                            if response.clicked() {
-                                if selected {
-                                    actions.push(UiAction::Key(KeyCode::Enter, KeyModifiers::NONE));
-                                } else {
-                                    actions.push(UiAction::BranchSelect(view));
-                                }
+                            if response.double_clicked() {
+                                actions.push(UiAction::BranchSelect(view));
+                                actions.push(UiAction::Key(KeyCode::Enter, KeyModifiers::NONE));
+                            } else if response.clicked() {
+                                actions.push(UiAction::BranchSelect(view));
                             }
                         }
                     });
-                let oid = refs.selected_oid().map(str::to_owned);
-                ui.allocate_ui_with_layout(
-                    vec2(width, 40.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.add_space(12.0);
-                        if let Some(oid) = oid
-                            && ui.small_button("Copy SHA").clicked()
-                        {
-                            actions.push(UiAction::Copy(oid));
-                        }
-                    },
-                );
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
         let detail_w = ui.available_width();
         ui.allocate_ui_with_layout(vec2(detail_w, height), Layout::top_down(Align::Min), |ui| {
             card_frame(style).show(ui, |ui| {
@@ -911,12 +919,20 @@ fn draw_branches(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<Ui
                             .selected_name()
                             .map(str::to_owned)
                             .unwrap_or_else(|| "No ref selected".to_owned());
-                        ui.label(RichText::new(title).size(20.0).strong().color(style.ink));
+                        ui.label(RichText::new(title).size(15.0).strong().color(style.ink));
                         ui.label(
                             RichText::new(branch_detail_line(refs))
                                 .size(11.0)
                                 .color(style.muted),
                         );
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add_space(16.0);
+                        if let Some(oid) = refs.selected_oid()
+                            && action_button(ui, style, "Copy SHA", false)
+                        {
+                            actions.push(UiAction::Copy(oid.to_owned()));
+                        }
                     });
                 });
                 ui.add_space(16.0);
@@ -964,7 +980,7 @@ fn branch_row_text(
             if branch.gone {
                 sub.push_str(" · gone");
             } else if branch.ahead > 0 || branch.behind > 0 {
-                sub.push_str(&format!(" · ↑{} ↓{}", branch.ahead, branch.behind));
+                sub.push_str(&format!(" · ahead {} · behind {}", branch.ahead, branch.behind));
             }
             (
                 format!("{head}{}", branch.name),
@@ -1043,14 +1059,13 @@ fn branch_detail_line(branches: &crate::branches::Branches) -> String {
 fn branch_explainer(branches: &crate::branches::Branches) -> String {
     match branches.section {
         crate::branches::Section::Local => {
-            "Enter checks out the selected branch. Use the toolbar to create, rename, delete, push, pull, merge or rebase.".to_owned()
+            "Double-click a branch or use Checkout to switch the working tree.".to_owned()
         }
         crate::branches::Section::Remotes => {
-            "Enter creates and checks out a local branch from the remote row. The toolbar can add, rename or remove remotes and fetch/prune.".to_owned()
+            "Double-click a remote branch to create and check out a local tracking branch."
+                .to_owned()
         }
-        crate::branches::Section::Tags => {
-            "Tags are immutable. Create or delete tags from the toolbar, or push the selected tag.".to_owned()
-        }
+        crate::branches::Section::Tags => "Tags point at fixed commits.".to_owned(),
     }
 }
 
@@ -1074,6 +1089,23 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                 false,
             ),
         ]
+    } else if stash.entries.is_empty() {
+        let mut buttons = vec![
+            (
+                "New stash",
+                UiAction::Key(KeyCode::Char('s'), KeyModifiers::NONE),
+                true,
+            ),
+            (
+                "Refresh",
+                UiAction::Key(KeyCode::Char('r'), KeyModifiers::NONE),
+                false,
+            ),
+        ];
+        if !stash.filter.is_empty() {
+            buttons.push(("Filter", UiAction::FilterOpen(FilterTarget::Stash), false));
+        }
+        buttons
     } else {
         vec![
             (
@@ -1112,6 +1144,39 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
     place_header(ui, style, "Stash", &subtitle, &buttons, actions);
 
     let height = ui.available_height().max(180.0);
+    if stash.peek.is_none() && stash.is_empty() {
+        let width = ui.available_width();
+        let empty_height = ui.available_height().max(180.0);
+        card_frame(style).show(ui, |ui| {
+            ui.set_width(width);
+            ui.set_min_height(empty_height);
+            ui.add_space(60.0);
+            ui.vertical_centered(|ui| {
+                if stash.filter.is_empty() {
+                    ui.label(
+                        RichText::new("The stash is empty.")
+                            .size(15.0)
+                            .strong()
+                            .color(style.ink),
+                    );
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("Save uncommitted changes with New stash to see them here.")
+                            .size(11.5)
+                            .color(style.muted),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new("No stashes match this filter.")
+                            .size(15.0)
+                            .strong()
+                            .color(style.ink),
+                    );
+                }
+            });
+        });
+        return;
+    }
     if let Some(peek) = &stash.peek {
         ui.horizontal_top(|ui| {
             ui.allocate_ui_with_layout(vec2(300.0, height), Layout::top_down(Align::Min), |ui| {
@@ -1123,7 +1188,7 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.add_space(12.0);
-                            if ui.small_button("← Stashes").clicked() {
+                            if ui.small_button("Back to stashes").clicked() {
                                 actions.push(UiAction::PeekClose);
                             }
                             ui.label(
@@ -1163,7 +1228,9 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                         });
                 });
             });
-            ui.add_space(14.0);
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
             let diff_w = ui.available_width();
             ui.allocate_ui_with_layout(vec2(diff_w, height), Layout::top_down(Align::Min), |ui| {
                 draw_readonly_diff(
@@ -1227,7 +1294,7 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                                 continue;
                             };
                             let (rect, response) =
-                                ui.allocate_exact_size(vec2(row_w, 48.0), Sense::click());
+                                ui.allocate_exact_size(vec2(row_w, 40.0), Sense::click());
                             let p = ui.painter();
                             let selected = view == stash.selected;
                             if selected {
@@ -1241,7 +1308,7 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                             );
                             let clipped = p.with_clip_rect(clip);
                             clipped.text(
-                                egui::pos2(rect.left() + 14.0, rect.center().y - 8.0),
+                                egui::pos2(rect.left() + 14.0, rect.center().y - 7.0),
                                 Align2::LEFT_CENTER,
                                 &entry.subject,
                                 FontId::proportional(11.5),
@@ -1262,7 +1329,7 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                                 sub.push_str(&format!(" · {files} files +{added} −{removed}"));
                             }
                             clipped.text(
-                                egui::pos2(rect.left() + 14.0, rect.center().y + 9.0),
+                                egui::pos2(rect.left() + 14.0, rect.center().y + 8.0),
                                 Align2::LEFT_CENTER,
                                 sub,
                                 FontId::proportional(9.5),
@@ -1277,21 +1344,19 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                                 rect.bottom(),
                                 Stroke::new(1.0, style.line_soft),
                             );
-                            if response.clicked() {
-                                if selected {
-                                    actions.push(UiAction::Key(
-                                        KeyCode::Enter,
-                                        KeyModifiers::NONE,
-                                    ));
-                                } else {
-                                    actions.push(UiAction::StashSelect(view));
-                                }
+                            if response.double_clicked() {
+                                actions.push(UiAction::StashSelect(view));
+                                actions.push(UiAction::Key(KeyCode::Enter, KeyModifiers::NONE));
+                            } else if response.clicked() {
+                                actions.push(UiAction::StashSelect(view));
                             }
                         }
                     });
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
         let detail_w = ui.available_width();
         ui.allocate_ui_with_layout(
             vec2(detail_w, height),
@@ -1310,7 +1375,7 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                                 .unwrap_or_else(|| "No stash selected".to_owned());
                             ui.label(
                                 RichText::new(reference)
-                                    .size(20.0)
+                                    .size(15.0)
                                     .strong()
                                     .color(style.ink),
                             );
@@ -1330,10 +1395,10 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                         ui.add_space(16.0);
                         ui.label(
                             RichText::new(
-                                "Press Enter or click the selected row again to peek. Apply/pop/drop act on the selected stash; New stash opens the scope chooser.",
+                                "Double-click a stash to inspect its files, or use Peek selected.",
                             )
-                            .size(11.5)
-                            .color(style.body),
+                            .size(11.0)
+                            .color(style.muted),
                         );
                     });
                     ui.add_space(10.0);
@@ -1363,11 +1428,29 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
 
 // ---- Merge / conflicts -----------------------------------------------------
 
+fn operation_name(operation: crate::git::repo::Operation) -> &'static str {
+    use crate::git::repo::Operation;
+    match operation {
+        Operation::Merge => "Merge",
+        Operation::Rebase => "Rebase",
+        Operation::CherryPick => "Cherry-pick",
+        Operation::Revert => "Revert",
+        Operation::Bisect => "Bisect",
+        Operation::ApplyMailbox => "Apply mailbox",
+    }
+}
+
 fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAction>) {
     let operation = app
         .operation
-        .map(|op| op.label().to_lowercase())
-        .unwrap_or_else(|| "no operation in progress".to_owned());
+        .map(operation_name)
+        .unwrap_or("No operation in progress");
+    let unresolved = app
+        .snapshot
+        .entries
+        .iter()
+        .filter(|entry| entry.kind == crate::git::status::Kind::Unmerged)
+        .count();
     let subtitle = if let Some(resolver) = &app.resolver {
         format!(
             "{} · {} conflicts · {} unresolved",
@@ -1375,8 +1458,15 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
             resolver.conflicts(),
             resolver.unresolved()
         )
+    } else if app.operation.is_some() && unresolved > 0 {
+        format!(
+            "{operation} · {unresolved} conflicted {}",
+            if unresolved == 1 { "file" } else { "files" }
+        )
+    } else if app.operation.is_some() {
+        format!("{operation} in progress")
     } else {
-        "No conflicted file is open.".to_owned()
+        operation.to_owned()
     };
     let buttons: Vec<(&str, UiAction, bool)> = if app.resolver.is_some() {
         vec![
@@ -1412,7 +1502,7 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
             ),
             ("Editor", UiAction::OpenEditor, false),
         ]
-    } else {
+    } else if app.operation.is_some() {
         vec![
             (
                 "Continue",
@@ -1426,6 +1516,8 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
             ),
             ("Refresh", UiAction::Place(Place::Merge), false),
         ]
+    } else {
+        vec![("Refresh", UiAction::Place(Place::Merge), false)]
     };
     place_header(ui, style, "Merge", &subtitle, &buttons, actions);
 
@@ -1435,22 +1527,29 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
             let height = ui.available_height().max(180.0);
             ui.set_width(width);
             ui.set_min_height(height);
-            ui.add_space(40.0);
+            ui.add_space(60.0);
             ui.vertical_centered(|ui| {
-                ui.label(
-                    RichText::new("No conflicted files to resolve.")
-                        .size(16.0)
-                        .strong()
-                        .color(style.ink),
-                );
+                let (title, detail) = if app.operation.is_some() && unresolved > 0 {
+                    (
+                        "Conflicted files are waiting.",
+                        "Select a conflicted file in Changes to open the resolver here."
+                            .to_owned(),
+                    )
+                } else if app.operation.is_some() {
+                    (
+                        "No conflicted files remain.",
+                        format!("{operation} in progress · continue or abort from the toolbar."),
+                    )
+                } else {
+                    (
+                        "Nothing to resolve.",
+                        "Conflicts from merges, rebases and cherry-picks appear here."
+                            .to_owned(),
+                    )
+                };
+                ui.label(RichText::new(title).size(16.0).strong().color(style.ink));
                 ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Operation: {operation}. Continue or abort from the toolbar."
-                    ))
-                    .size(11.5)
-                    .color(style.muted),
-                );
+                ui.label(RichText::new(detail).size(11.5).color(style.muted));
             });
         });
         return;
@@ -1542,7 +1641,9 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                     });
             });
         });
-        ui.add_space(14.0);
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
         let detail_w = ui.available_width();
         ui.allocate_ui_with_layout(vec2(detail_w, height), Layout::top_down(Align::Min), |ui| {
             card_frame(style).show(ui, |ui| {
@@ -1777,10 +1878,10 @@ fn draw_readonly_diff(
                 if ui.small_button("Wrap").clicked() {
                     actions.push(UiAction::Key(KeyCode::Char('T'), KeyModifiers::NONE));
                 }
-                if ui.small_button("‹ Hunk").clicked() {
+                if ui.small_button("< Hunk").clicked() {
                     actions.push(UiAction::Key(KeyCode::Char('p'), KeyModifiers::NONE));
                 }
-                if ui.small_button("Hunk ›").clicked() {
+                if ui.small_button("Hunk >").clicked() {
                     actions.push(UiAction::Key(KeyCode::Char('n'), KeyModifiers::NONE));
                 }
                 if ui.small_button("Editor").clicked() {
