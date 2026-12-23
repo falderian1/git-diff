@@ -26,6 +26,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     fill(frame, area, app.theme.editor_bg);
     let [tab, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
     draw_tab(frame, app, tab);
+    let mut hits = Vec::new();
     draw_patch(
         frame,
         app.diff.as_mut(),
@@ -34,6 +35,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         "Select a file and press enter to see its diff.",
         focused,
         app.config.minimap,
+        &mut hits,
+    );
+    app.mouse_hits.extend(
+        hits.into_iter()
+            .map(|(rect, row)| (rect, crate::app::MouseAction::DiffRow(row))),
     );
 }
 
@@ -152,6 +158,9 @@ fn draw_tab(frame: &mut Frame, app: &mut App, area: Rect) {
 
 /// Draw one patch pane. Shared with the history inspector, which shows a
 /// commit's patch in exactly this view but with its own navigation state.
+/// Visible model-row rectangles are appended to `hits` so the caller can wire
+/// clicks to the right cursor.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_patch(
     frame: &mut Frame,
     pane: Option<&mut DiffState>,
@@ -160,6 +169,7 @@ pub fn draw_patch(
     placeholder: &str,
     focused: bool,
     minimap: bool,
+    hits: &mut Vec<(Rect, usize)>,
 ) {
     let Some(diff) = pane else {
         draw_placeholder(frame, theme, area, placeholder);
@@ -195,7 +205,7 @@ pub fn draw_patch(
         draw_cols_head(frame, diff, theme, cols_area, minimap);
     }
 
-    let rows = render_rows(diff, theme, body_area, minimap);
+    let rows = render_rows(diff, theme, body_area, minimap, hits);
     Paragraph::new(rows).render(body_area, frame.buffer_mut());
 
     if search_height > 0 {
@@ -450,9 +460,10 @@ fn render_rows(
     theme: &Theme,
     area: Rect,
     minimap: bool,
+    hits: &mut Vec<(Rect, usize)>,
 ) -> Vec<Line<'static>> {
     if diff.wrap_lines {
-        return render_wrapped_rows(diff, theme, area, minimap);
+        return render_wrapped_rows(diff, theme, area, minimap, hits);
     }
     let split = diff.model.layout.two_columns();
     // A one-column ruler on the right edge when the minimap is enabled.
@@ -510,6 +521,15 @@ fn render_rows(
             continue;
         };
         let selected = index == diff.row;
+        hits.push((
+            Rect {
+                x: area.x,
+                y: area.y + lines.len() as u16,
+                width: area.width,
+                height: 1,
+            },
+            index,
+        ));
         match row {
             Row::Note(text) => lines.push(Line::from(Span::styled(
                 format!(
@@ -600,6 +620,7 @@ fn render_wrapped_rows(
     theme: &Theme,
     area: Rect,
     minimap: bool,
+    hits: &mut Vec<(Rect, usize)>,
 ) -> Vec<Line<'static>> {
     let split = diff.model.layout.two_columns();
     let ruler = if minimap { 1u16.min(area.width) } else { 0 };
@@ -657,13 +678,24 @@ fn render_wrapped_rows(
         };
         let selected = index == diff.row;
         match row {
-            Row::Note(text) => lines.push(Line::from(Span::styled(
-                format!(
-                    "  {text:<width$}",
-                    width = area.width.saturating_sub(3) as usize
-                ),
-                theme.dim,
-            ))),
+            Row::Note(text) => {
+                hits.push((
+                    Rect {
+                        x: area.x,
+                        y: area.y + lines.len() as u16,
+                        width: area.width,
+                        height: 1,
+                    },
+                    index,
+                ));
+                lines.push(Line::from(Span::styled(
+                    format!(
+                        "  {text:<width$}",
+                        width = area.width.saturating_sub(3) as usize
+                    ),
+                    theme.dim,
+                )));
+            }
             Row::Line { left, right } => {
                 let mark = mark_of(index);
                 let left_mark = if left.is_some() { mark } else { None };
@@ -698,6 +730,15 @@ fn render_wrapped_rows(
                             let (glyph, style) = tick.unwrap_or((' ', Style::default()));
                             spans.push(Span::styled(glyph.to_string(), style));
                         }
+                        hits.push((
+                            Rect {
+                                x: area.x,
+                                y: area.y + lines.len() as u16,
+                                width: area.width,
+                                height: 1,
+                            },
+                            index,
+                        ));
                         lines.push(Line::from(spans));
                     }
                 } else {
@@ -734,6 +775,15 @@ fn render_wrapped_rows(
                             let (glyph, style) = tick.unwrap_or((' ', Style::default()));
                             spans.push(Span::styled(glyph.to_string(), style));
                         }
+                        hits.push((
+                            Rect {
+                                x: area.x,
+                                y: area.y + lines.len() as u16,
+                                width: area.width,
+                                height: 1,
+                            },
+                            index,
+                        ));
                         lines.push(Line::from(spans));
                     }
                 }

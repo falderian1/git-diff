@@ -15,7 +15,7 @@ use std::process::Command;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use git_diff::app::{App, Focus, Place, Row};
-use git_diff::cli::{Cli, ColorMode, Layout};
+use git_diff::cli::{Cli, ColorMode};
 use git_diff::git::Repo;
 
 struct Fixture {
@@ -277,7 +277,6 @@ fn session_state_survives_a_restart() {
         path: fixture.root.clone(),
         frame: false,
         keys: None,
-        layout: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: Some(config.clone()),
@@ -312,7 +311,7 @@ fn the_command_palette_runs_the_command_its_name_matches() {
     // Each character is a token, the way `--keys` is fed by a script.
     let frame = render(&fixture.root, Some(":,s,e,t,t,i,n,g,s,enter"));
     assert!(
-        frame.contains("file list") && frame.contains("syntax colours"),
+        frame.contains("syntax colours") && frame.contains("watch files"),
         "the palette should have opened settings:\n{frame}"
     );
 
@@ -328,7 +327,6 @@ fn app_without_overrides(root: &Path) -> App {
         path: root.to_path_buf(),
         frame: true,
         keys: None,
-        layout: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
@@ -346,7 +344,6 @@ fn render_with(root: &Path, keys: Option<&str>, adjust: impl FnOnce(&mut Cli)) -
         path: root.to_path_buf(),
         frame: true,
         keys: keys.map(str::to_owned),
-        layout: Some(Layout::Flat),
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
@@ -482,7 +479,6 @@ fn the_commit_inspector_paints_syntax_colours() {
         path: root.clone(),
         frame: false,
         keys: None,
-        layout: Some(Layout::Flat),
         color: Some(ColorMode::Always),
         no_syntax: false,
         config: None,
@@ -492,7 +488,7 @@ fn the_commit_inspector_paints_syntax_colours() {
     // This test asserts the RGB syntax palette; the default theme follows the
     // terminal's ANSI colours, so pin gruvbox for the RGB check.
     app.theme = git_diff::term::theme::Theme::with_theme(
-        git_diff::term::theme::detect(ColorMode::Always),
+        git_diff::term::theme::ColorDepth::TrueColor,
         git_diff::term::theme::ThemeFamily::Gruvbox,
         git_diff::term::theme::ThemeMode::Dark,
     );
@@ -1428,17 +1424,20 @@ fn e_in_the_diff_names_the_line_under_the_cursor() {
 
 #[test]
 fn no_config_means_flags_and_defaults_only() {
-    // A settings file that says "tree" must be ignored, not loaded and then
-    // refused to be written: `--no-config` is about reading.
+    // A settings file that switches the diff pane to inline must be ignored
+    // under `--no-config`: reading is what the flag turns off, not writing.
     let fixture = busy_repo();
-    std::fs::write(fixture.root.join("settings.toml"), "layout = \"tree\"\n")
-        .expect("write settings");
-    let frame = render_with(&fixture.root, None, |cli| {
+    std::fs::write(
+        fixture.root.join("settings.toml"),
+        "diff_layout = \"inline\"\n",
+    )
+    .expect("write settings");
+    let frame = render_with(&fixture.root, Some("f1"), |cli| {
         cli.config = Some(fixture.root.join("settings.toml"));
     });
     assert!(
-        frame.contains("core.rs"),
-        "flat paths, not tree leaves:\n{frame}"
+        frame.contains("split"),
+        "defaults should keep the split diff pane:\n{frame}"
     );
 }
 
@@ -1446,7 +1445,7 @@ fn no_config_means_flags_and_defaults_only() {
 fn the_settings_popup_lists_every_option_without_hiding_the_list() {
     let fixture = busy_repo();
     let frame = render(&fixture.root, Some("f1"));
-    assert!(frame.contains("file list"), "{frame}");
+    assert!(frame.contains("diff pane"), "{frame}");
     assert!(frame.contains("syntax colours"), "{frame}");
     assert!(frame.contains("watch files"), "{frame}");
     // The popup is a panel in the middle: the file list stays readable around
@@ -1464,38 +1463,16 @@ fn changing_the_diff_pane_shows_the_new_layout_at_once() {
     let fixture = busy_repo();
     // Open a patch, then cycle the diff pane from split to inline with the
     // popup up: the patch around the popup must already be inline.
-    let frame = render(&fixture.root, Some("l,f1,j,space"));
-    assert!(frame.contains("inline"), "{frame}");
+    let frame = render(&fixture.root, Some("l,f1,space"));
+    assert!(
+        frame.contains("› diff pane       inline"),
+        "the popup should show the inline diff pane:\n{frame}"
+    );
     assert!(
         frame.contains("version = "),
         "the patch stays visible while a setting changes:\n{frame}"
     );
     assert_snapshot("settings_inline.txt", &frame);
-}
-
-#[test]
-fn changing_a_setting_takes_effect_at_once() {
-    let fixture = busy_repo();
-    let flat = render(&fixture.root, Some("esc"));
-    assert!(
-        flat.contains("core.rs src"),
-        "the flat list shows paths:\n{flat}"
-    );
-    // `, space` turns the flat list into a tree, and closing the screen leaves
-    // it that way.
-    // The default frame helper passes --layout flat; a flag override is
-    // intentionally authoritative, so clear it to test settings cycling.
-    let tree = render_with(&fixture.root, Some("comma,space,esc"), |cli| {
-        cli.layout = None;
-    });
-    assert!(
-        tree.contains("src/"),
-        "the tree groups by directory:\n{tree}"
-    );
-    assert!(
-        !tree.contains("src/core.rs"),
-        "a tree row shows the leaf, not the path:\n{tree}"
-    );
 }
 
 #[test]
@@ -1506,7 +1483,6 @@ fn settings_are_written_to_the_file_they_came_from() {
         path: fixture.root.clone(),
         frame: false,
         keys: None,
-        layout: None,
         color: None,
         no_syntax: false,
         config: Some(path.clone()),
@@ -1514,12 +1490,12 @@ fn settings_are_written_to_the_file_they_came_from() {
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let mut app = git_diff::App::new(repo, &cli).expect("app");
-    // `,` opens the screen on the first row; space cycles it to `tree`.
+    // `,` opens the screen on the first row; space cycles the diff pane.
     app.handle_key(key(KeyCode::Char(',')));
     app.handle_key(key(KeyCode::Char(' ')));
     let written = fs::read_to_string(&path).expect("the settings file should exist");
     assert!(
-        written.contains("layout = \"tree\""),
+        written.contains("diff_layout = \"inline\""),
         "unexpected settings file:\n{written}"
     );
 }
@@ -1528,7 +1504,7 @@ fn settings_are_written_to_the_file_they_came_from() {
 fn a_broken_settings_file_warns_instead_of_refusing_to_start() {
     let fixture = clean_repo();
     let path = fixture.root.join("settings.toml");
-    fs::write(&path, "layout = \"sideways\"\n").expect("write");
+    fs::write(&path, "diff_layout = \"sideways\"\n").expect("write");
     let cli = Cli {
         path: fixture.root.clone(),
         frame: false,
@@ -1536,7 +1512,6 @@ fn a_broken_settings_file_warns_instead_of_refusing_to_start() {
         // the thing under test. `--frame` ignores settings files by contract,
         // so the broken file is read through the normal app path.
         keys: None,
-        layout: None,
         color: None,
         no_syntax: false,
         config: Some(path),
@@ -2762,136 +2737,6 @@ fn the_scope_menu_is_the_gate_for_a_new_stash() {
     assert!(moved.contains("untracked too"), "{moved}");
 }
 
-/// Four files in two directories, all modified, so the tree has something to
-/// group: `docs/` first, then `src/`, then the loose file at the root.
-fn tree_repo() -> Fixture {
-    let temp = tempfile::tempdir().expect("could not create temp dir");
-    let root = temp.path().join("repo");
-    fs::create_dir_all(&root).expect("could not create repo dir");
-    git(&root, &["init", "-b", "main"]);
-    git(&root, &["config", "user.name", "git-diff tests"]);
-    git(&root, &["config", "user.email", "tests@localhost"]);
-
-    write(&root, "docs/guide.md", "guide\n");
-    write(&root, "src/main.rs", "fn main() {}\n");
-    write(&root, "src/diff/view.rs", "pub fn view() {}\n");
-    write(&root, "top.txt", "top\n");
-    git(&root, &["add", "-A"]);
-    git_dated(
-        &root,
-        "2021-01-01T00:00:00+0000",
-        &["commit", "-m", "initial"],
-    );
-
-    write(&root, "docs/guide.md", "guide\ntwo\n");
-    write(&root, "src/main.rs", "fn main() { 1 }\n");
-    write(&root, "src/diff/view.rs", "pub fn view() { 1 }\n");
-    write(&root, "top.txt", "top\ntwo\n");
-    Fixture { _temp: temp, root }
-}
-
-#[test]
-fn the_tree_layout_groups_files_under_their_directories() {
-    let fixture = tree_repo();
-    let frame = render(&fixture.root, Some("t"));
-    assert_snapshot("tree.txt", &frame);
-
-    // Directories first, alphabetically, then the loose file; the leaf name is
-    // what a row shows because its directory is right above it.
-    let docs = frame.find("docs/").expect("docs directory row");
-    let src = frame.find("src/").expect("src directory row");
-    let top = frame.find("top.txt").expect("root file");
-    assert!(docs < src && src < top, "{frame}");
-    assert!(
-        !frame.contains("docs/guide.md"),
-        "the dir is the prefix:\n{frame}"
-    );
-    // The nested file sits under `src/diff`, two levels in — the `view.rs` row
-    // must be indented deeper than `main.rs`.
-    let view = frame.find("view.rs").expect("nested file row");
-    let main = frame.find("main.rs").expect("file row");
-    assert!(view < main, "view.rs comes first under src/diff:\n{frame}");
-}
-
-#[test]
-fn a_directory_folds_and_unfolds() {
-    let fixture = tree_repo();
-    // The first selectable row is `docs/`; Enter folds it.
-    let folded = render(&fixture.root, Some("t,enter"));
-    assert!(folded.contains("▸ docs/"), "{folded}");
-    assert!(!folded.contains("guide.md"), "{folded}");
-    assert!(
-        folded.contains("docs/ 1") || folded.contains("1"),
-        "a folded directory still says how much it hides:\n{folded}"
-    );
-
-    let again = render(&fixture.root, Some("t,enter,enter"));
-    assert!(again.contains("▾ docs/"), "{again}");
-    assert!(again.contains("guide.md"), "{again}");
-}
-
-#[test]
-fn staging_a_directory_stages_everything_under_it() {
-    let fixture = tree_repo();
-    // `docs/` is the first row; one space stages its one file, not the others.
-    render(&fixture.root, Some("t,space"));
-    let status = git_out(&fixture.root, &["status", "--porcelain"]);
-    assert!(status.contains("M  docs/guide.md"), "{status}");
-    assert!(status.contains(" M src/main.rs"), "{status}");
-    assert!(status.contains(" M top.txt"), "{status}");
-}
-
-#[test]
-fn a_directory_taken_out_of_the_index_takes_its_files_with_it() {
-    let fixture = tree_repo();
-    // Stage the directory, then unstage it with the same key: the cursor stays
-    // on the directory across the rebuild, so the second space hits the same
-    // row in its new section.
-    let frame = render(&fixture.root, Some("t,space,space"));
-    let status = git_out(&fixture.root, &["status", "--porcelain"]);
-    assert!(
-        status.contains(" M docs/guide.md"),
-        "the directory is still staged:\n{status}"
-    );
-    assert!(
-        !frame.contains("STAGED CHANGES"),
-        "no staged section remains when staged is empty:\n{frame}"
-    );
-}
-
-#[test]
-fn marking_a_directory_marks_every_file_under_it() {
-    let fixture = tree_repo();
-    // Fold `docs/`, then one row down is `src/`, which holds two files.
-    let frame = render(&fixture.root, Some("t,enter,j,m"));
-    assert!(
-        frame.contains("2 marked"),
-        "the src directory holds two files:\n{frame}"
-    );
-}
-
-#[test]
-fn discarding_a_directory_of_untracked_files_asks_for_a_yes_or_no() {
-    let temp = tempfile::tempdir().expect("could not create temp dir");
-    let root = temp.path().join("repo");
-    fs::create_dir_all(&root).expect("could not create repo dir");
-    git(&root, &["init", "-b", "main"]);
-    git(&root, &["config", "user.name", "git-diff tests"]);
-    git(&root, &["config", "user.email", "tests@localhost"]);
-    write(&root, "README.md", "one\n");
-    git(&root, &["add", "README.md"]);
-    git(&root, &["commit", "-m", "initial"]);
-    write(&root, "scratch/a.txt", "a\n");
-    write(&root, "scratch/b.txt", "b\n");
-
-    let frame = render(&root, Some("t,x"));
-    assert!(
-        frame.contains("discard 2 files") && frame.contains("y yes"),
-        "a batch of untracked files is still one yes:\n{frame}"
-    );
-    assert!(root.join("scratch/a.txt").exists());
-}
-
 // ---- conflict resolver -------------------------------------------------
 
 /// A repository stopped inside a real merge: `main` and `feature` both changed
@@ -3241,7 +3086,7 @@ fn settings_search_filters_the_list_and_shows_the_swatch() {
     assert!(frame.contains("/mode"), "search query missing:\n{frame}");
     assert!(frame.contains("dark"), "mode value missing:\n{frame}");
     assert!(
-        !frame.contains("file list"),
+        !frame.contains("watch files"),
         "unrelated settings should be filtered out:\n{frame}"
     );
     let plain = render(&fixture.root, Some("f1"));

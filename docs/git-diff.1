@@ -10,8 +10,6 @@ git-diff-tui \- VS Code style Git SCM in the terminal
 .RB [ \-\-frame
 .RI [ \-\-keys
 .IR KEYS ]]
-.RB [ \-\-layout
-.IR flat | tree ]
 .RB [ \-\-structure
 .IR classic | section\-rail | horizontal\-band | stacked\-workbench ]
 .RB [ \-\-chrome
@@ -104,12 +102,6 @@ The keys are real: replaying
 .B space
 stages a file.
 .TP
-.BI \-\-layout " flat|tree"
-Shape of the file list for this run, overriding the settings file.
-.B tree
-groups files under their directories, where a row folds with
-.BR enter .
-.TP
 .BI \-\-structure " classic|section-rail|horizontal-band|stacked-workbench"
 How the file lists sit around the patch for this run, overriding the settings
 file.
@@ -121,7 +113,6 @@ puts the buckets in a rail with one bucket's files in the column;
 puts file chips in a band above a full-width patch; and
 .B stacked\-workbench
 keeps unstaged and staged lists in two permanent panes sharing one cursor.
-The flat/tree setting is independent of all four.
 .TP
 .BI \-\-chrome " ledger|breadcrumb|signal-deck"
 How the header and footer present places for this run, overriding the settings
@@ -172,7 +163,6 @@ opens the settings as a small opaque popup, where
 .BR left / right )
 changes the value under the cursor, and the list and patch around the popup
 update at once:
-file list (flat or tree),
 diff pane (split or inline),
 colour policy (auto/always/never),
 theme (terminal by default, or vscode, kanagawa, kaolin, gruvbox,
@@ -189,7 +179,6 @@ A change applies at once and is written at once to
 (or
 .IR ~/.config/git-diff/config.toml ),
 so it survives a restart. The file is TOML with
-.BR layout ,
 .BR diff_layout ,
 .BR color ,
 .BR theme ,
@@ -304,9 +293,7 @@ discards,
 .B m
 marks,
 .B enter
-opens the diff (a directory folds, an unmerged file opens the resolver),
-.B t
-switches flat and tree.
+opens the diff (an unmerged file opens the resolver).
 .PP
 In the history and graph places,
 .B enter

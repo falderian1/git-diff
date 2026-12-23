@@ -6,13 +6,13 @@
 › initial           7/72 ctrl+enter/f5
                                          Select a file and press enter to see its diff.
 
- ✓ Amend                  3 files +2 │⌄
- STAGED CHANGES  3                − ⋯
-   Cargo.toml                  +1 + × M
+ ✓ Amend                    3 files +2
+ STAGED CHANGES  3                [−]
+   Cargo.toml              +1 [+] [×] M
   README.md                       +1 M
   core.rs src  <- src/lib.rs         R
 
- CHANGES  2                       + ⋯
+ CHANGES  2                       [+]
   Cargo.toml                   +1 -1 M
 
 
@@ -36,5 +36,5 @@
 
 
 
- j/k move  space stage  c commit
+ esc cancel  signoff: off
 Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help

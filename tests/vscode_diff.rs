@@ -16,7 +16,7 @@ use std::path::Path;
 use std::process::Command;
 
 use git_diff::app::App;
-use git_diff::cli::{Cli, ColorMode, Layout};
+use git_diff::cli::{Cli, ColorMode};
 use git_diff::diff::view::Layout as DiffLayout;
 use git_diff::git::Repo;
 use git_diff::term::theme::{ColorDepth, Theme};
@@ -81,7 +81,6 @@ impl Cells {
             path: root.to_path_buf(),
             frame: true,
             keys: keys.map(str::to_owned),
-            layout: Some(Layout::Flat),
             color: Some(ColorMode::Always),
             no_syntax: true,
             config: None,
@@ -94,7 +93,7 @@ impl Cells {
         // These tests pin the VS Code diff washes; the app default follows the
         // terminal palette, which has no guaranteed background colours.
         app.theme = Theme::with_theme(
-            git_diff::term::theme::detect(ColorMode::Always),
+            ColorDepth::TrueColor,
             git_diff::term::theme::ThemeFamily::Gruvbox,
             git_diff::term::theme::ThemeMode::Dark,
         );

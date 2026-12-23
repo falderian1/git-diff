@@ -5,7 +5,6 @@ _arguments -s \
   '(-V --version)'{-V,--version}'[show version]' \
   '--frame[render one frame headlessly and exit]' \
   '--keys=[keys to replay with --frame]:keys:' \
-  '--layout=[initial layout]:layout:(flat tree)' \
   '--color=[colour policy]:when:(auto always never)' \
   '--no-syntax[never run the syntax pass]' \
   '--config=[settings file]:file:_files' \

@@ -124,8 +124,8 @@ fn truncate(text: &str, width: usize) -> String {
     out
 }
 
-pub fn draw(frame: &mut Frame, app: &App, query: &str, selected: usize, area: Rect) {
-    let theme = &app.theme;
+pub fn draw(frame: &mut Frame, app: &mut App, query: &str, selected: usize, area: Rect) {
+    let theme = app.theme;
     let width = area.width.saturating_sub(6).min(78);
     let height = area.height.saturating_sub(6).min(20);
     let panel = Rect {
@@ -140,8 +140,13 @@ pub fn draw(frame: &mut Frame, app: &App, query: &str, selected: usize, area: Re
         .title(Span::styled(" jump  ·  ctrl+p  ·  esc closes ", theme.path));
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
+    app.mouse_hits.push((
+        Rect { height: 1, ..panel },
+        crate::app::MouseAction::CloseOverlay,
+    ));
 
     let found = filtered(app, query);
+    let count = found.len();
     let shown = height.saturating_sub(3) as usize;
     let start = selected.saturating_sub(shown.saturating_sub(1));
     let mut lines = Vec::with_capacity(shown + 1);
@@ -152,7 +157,8 @@ pub fn draw(frame: &mut Frame, app: &App, query: &str, selected: usize, area: Re
     ]));
     let label_width = 48usize.min(inner.width.saturating_sub(14) as usize).max(12);
     for (offset, entry) in found.iter().skip(start).take(shown).enumerate() {
-        let style = if start + offset == selected {
+        let index = start + offset;
+        let style = if index == selected {
             theme.selected
         } else {
             theme.dim
@@ -168,17 +174,26 @@ pub fn draw(frame: &mut Frame, app: &App, query: &str, selected: usize, area: Re
             Span::raw(" "),
             Span::styled(truncate(&entry.detail, 10), theme.path),
         ]));
+        app.mouse_hits.push((
+            Rect {
+                x: inner.x,
+                y: inner.y + 1 + offset as u16,
+                width: inner.width,
+                height: 1,
+            },
+            crate::app::MouseAction::OverlayRow(index),
+        ));
     }
     frame.render_widget(Paragraph::new(lines), inner);
 
     let footer = format!(
         "  ↑↓ select  ·  enter jump  ·  {}/{}",
-        if found.is_empty() {
+        if count == 0 {
             0
         } else {
-            found.len().min(selected + 1)
+            count.min(selected + 1)
         },
-        found.len()
+        count
     );
     let footer_area = Rect {
         y: panel.y + panel.height.saturating_sub(1),

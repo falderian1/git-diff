@@ -161,7 +161,7 @@ send_and_wait "1 returns to changes" 1 "SOURCE CONTROL"
 send_and_wait "2 shows history" 2 "history  [0-9]+ commits"
 
 send_and_wait "F1 opens settings" F1 "settings  ·"
-check "F1 overlay visible" wait_for "file list"
+check "F1 overlay visible" wait_for "diff pane"
 send_key Escape
 sleep 0.2
 check "Esc closes settings" wait_absent "settings  ·"

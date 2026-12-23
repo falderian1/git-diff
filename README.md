@@ -6,7 +6,7 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
 
 **Status: feature complete.** Every surface PLAN.md describes is implemented:
 
-- **Changes** — staged/changes/conflicts/untracked sections, flat or tree,
+- **Changes** — staged/changes/conflicts/untracked sections,
   per-file `+n -m` counts, stage/unstage/discard per file, per hunk or per
   selected line, multi-select, a commit composer with amend and signoff, a
   staged summary and a `n/72` subject counter, and a cancellable write queue
@@ -82,8 +82,8 @@ screen, mouse and colour detection). `--frame` renders one style-stripped
 effects included — replay against a scratch clone). In a non-tty environment
 without `--frame` the binary prints a diagnostic and exits 1.
 
-The overrides are one-off: `--layout`, `--color`, `--config`/`--no-config`
-and `--no-syntax`. With
+The overrides are one-off: `--color`, `--config`/`--no-config` and
+`--no-syntax`. With
 `--no-config` (and with `--frame`) no settings or session files are read or
 written.
 
@@ -98,10 +98,9 @@ from disk as an all-added patch because the index cannot diff them yet.
 Keys, worktree list: `q`/`Esc` quit · `j`/`k` or arrows move · `gg`/`ge`
 first/last (`G` too) · `Ctrl+F`/`Ctrl+B` a page, `PageDown`/`PageUp` 10 rows ·
 `Ctrl+j`/`Ctrl+k` (or `]s`/`[s`) the next/previous section · `Tab` moves the keys into the patch ·
-`z` zoom the pane you are in · `r` refresh · `t` toggle tree ·
+`z` zoom the pane you are in · `r` refresh ·
 `/` filter the list by path · `Esc` clear the filter ·
-`Enter`/`l` open the file (a directory folds or unfolds; an unmerged file
-opens the resolver) ·
+`Enter`/`l` open the file (an unmerged file opens the resolver) ·
 `Space` stage or unstage · `S`/`X` stage/discard the whole section · `x` discard
 (a single file asks `y`/`n`, and `u` puts it back) · `y` copy the path · `R`/`D` rename or delete the file ·
 `i` write its path into `.gitignore` · `H`/`W` hide it from `status`
@@ -111,15 +110,19 @@ brought back, and `B` blames the file
 `Ctrl+Z` undo the last commit · `e` open the file in `$EDITOR` · `F3` job log ·
 `Ctrl+K` cancel queued writes · `F1` settings · `:` command palette (type a
 command's name and press Enter) · `?` (or `F2`) the keys for
-wherever you are. `F1` settings cover the file list (flat or tree), diff layout
-(split or inline), colour, theme + dark/light mode, syntax colouring, filesystem
+wherever you are. `F1` settings cover the diff layout (split or inline), colour,
+theme + dark/light mode, syntax colouring, filesystem
 watching and how the active pane is marked; `z` zooms the active pane.
 
-The mouse works the way it does in the editor: the wheel scrolls the list or the
-patch under the pointer, a click picks the row it landed on, and a click on the
-row that is already picked opens it. Clicking a place in the header switches to
-it. A sideways wheel — or `Shift` with the wheel — scrolls the patch left and
-right. `Ctrl` with the wheel jumps between change blocks, the mouse spelling of
+The mouse works the way it does in the editor: the wheel scrolls the list, patch,
+overlay or confirmation under the pointer, a click picks the row it landed on,
+a second click or double click activates it, and visible buttons, settings
+values, composer fields, merge choices and confirm answers all take clicks.
+Pickers, settings, help, jobs, blame, hidden files, reset/scope menus and the
+commit/amend composer all accept the mouse; clicking outside a non-destructive
+overlay closes it. Clicking a place in the header switches to it. A sideways
+wheel — or `Shift` with the wheel — scrolls the patch left and right. `Ctrl`
+with the wheel jumps between change blocks, the mouse spelling of
 `Ctrl+J`/`Ctrl+K`.
 
 The place, selected file, file filter and open patch are saved per repository on
@@ -171,8 +174,7 @@ a full-screen modal, so the list and the patch stay readable around it and
 redraw while a value is cycled: switching `diff pane` shows the patch relaid out
 before you close anything. `space` (or `←`/`→`) changes the value under the
 cursor, and every change is
-applied and written immediately — file list
-(flat/tree), diff pane
+applied and written immediately — diff pane
 (split/inline), colour (auto/always/never), theme (terminal by default, or vscode, kanagawa, kaolin, gruvbox, everforest, flexoki), mode (auto/dark/light), syntax colours,
 file watching, the diff minimap (off by default), colorblind-safe diff mode
 (symbols/underlines instead of washes) and active pane (border/dim/wash). The last one marks the pane
@@ -185,7 +187,6 @@ $XDG_CONFIG_HOME/git-diff/config.toml   # or ~/.config/git-diff/config.toml
 ```
 
 ```toml
-layout = "flat"
 diff_layout = "split"
 color = "auto"
 syntax = true
@@ -198,7 +199,7 @@ focus = "dim"
 ```
 
 `--config PATH` uses another file, `--no-config` ignores the file and writes
-nothing, and `--layout`/`--color`/`--no-syntax` still work as
+nothing, and `--color`/`--no-syntax` still work as
 one-off overrides (a flag never rewrites the file). A broken or half-written
 file is not fatal: it becomes one warning line in the footer and the defaults
 load.
@@ -319,12 +320,6 @@ with their conflict markers still inside — `Enter` on one opens the resolver.
 The repository is watched, so edits made in your editor refresh the list, and an
 open diff keeps its cursor, search and line selection. If the watch cannot be set
 up (inotify limits on a huge worktree), the header says so and `r` refreshes.
-
-`t` switches the list between flat and tree. The tree groups every section by
-directory; `enter` on a directory folds it (the row keeps the count of what is
-hidden), and `Space`, `x` or `m` on it act on every file beneath — stage the
-folder, discard the folder, mark it. Files show just their name under their
-folder; the flat list keeps the full path.
 
 The diff pane is a copy of the VS Code diff editor, because that is the shape
 already in your fingers: the whole file (`-U100000`, so no hunks are folded

@@ -10,10 +10,10 @@ use ratatui::layout::Rect;
 use ratatui::style::Modifier;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Clear, Paragraph, Widget};
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::config::{self, Setting};
-use crate::term::theme::Theme;
 
 /// Wide enough for a label, a value and a hint; narrow enough to leave the
 /// screen readable around it.
@@ -45,9 +45,12 @@ pub fn visible_indices(query: &str, config: &config::Config) -> Vec<usize> {
         .collect()
 }
 
-pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: usize) {
+pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, selected: usize) {
+    let theme = app.theme;
     // A border above and below, one row per setting, and one for the hint.
-    let height = (Setting::ALL.len() as u16 + 4).min(area.height).max(6);
+    // Never grow taller than the terminal: short frames clip instead of
+    // drawing outside the buffer.
+    let height = (Setting::ALL.len() as u16 + 4).min(area.height);
     let width = WIDTH.min(area.width);
     let popup = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
@@ -71,6 +74,10 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: u
         .style(theme.panel);
     let inner = block.inner(popup);
     block.render(popup, frame.buffer_mut());
+    app.mouse_hits.push((
+        Rect { height: 1, ..popup },
+        crate::app::MouseAction::CloseOverlay,
+    ));
 
     if inner.height == 0 || inner.width < 4 {
         return;
@@ -111,9 +118,39 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: u
             .style(theme.panel),
         );
     }
-    for index in visible.into_iter().skip(first).take(rows) {
+    for (offset, index) in visible.into_iter().skip(first).take(rows).enumerate() {
         let setting = &Setting::ALL[index];
         let is_selected = index == selected;
+        let row_y = inner.y + offset as u16;
+        let value_x = inner.x + 2 + label_width as u16;
+        let forward_width = (value_width as u16).div_ceil(2);
+        app.mouse_hits.push((
+            Rect {
+                x: inner.x,
+                y: row_y,
+                width: inner.width,
+                height: 1,
+            },
+            crate::app::MouseAction::SettingRow(index),
+        ));
+        app.mouse_hits.push((
+            Rect {
+                x: value_x,
+                y: row_y,
+                width: forward_width,
+                height: 1,
+            },
+            crate::app::MouseAction::SettingValue(index, false),
+        ));
+        app.mouse_hits.push((
+            Rect {
+                x: value_x + forward_width,
+                y: row_y,
+                width: (value_width as u16).saturating_sub(forward_width),
+                height: 1,
+            },
+            crate::app::MouseAction::SettingValue(index, true),
+        ));
         let line = Line::from(vec![
             Span::styled(
                 format!("{} ", if is_selected { "›" } else { " " }),
@@ -172,6 +209,20 @@ pub fn draw(frame: &mut Frame, app: &App, theme: &Theme, area: Rect, selected: u
     } else {
         " space or ←/→ change · j/k move · / search · esc closes · ? keys".to_owned()
     };
+    let footer_y = inner.y + (lines.len() as u16).min(inner.height.saturating_sub(1));
+    if let Some(byte) = footer.find("/ search") {
+        let x = inner.x + footer[..byte].width() as u16;
+        let width = "/ search".width() as u16;
+        app.mouse_hits.push((
+            Rect {
+                x,
+                y: footer_y,
+                width: width.min((inner.x + inner.width).saturating_sub(x)),
+                height: 1,
+            },
+            crate::app::MouseAction::StartOverlaySearch,
+        ));
+    }
     lines.push(Line::from(Span::styled(footer, theme.dim)).style(theme.panel));
 
     Paragraph::new(lines)

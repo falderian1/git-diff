@@ -79,31 +79,25 @@ check "empty repo shows untracked" grep -q 'a.txt' "$work/o"
 set +e
 "$bin" --bogus >"$work/o" 2>"$work/e"; rc_bogus=$?
 "$bin" --keys j "$work/empty" >"$work/o2" 2>"$work/e2"; rc_keys=$?
-"$bin" --frame --layout grid "$work/empty" >"$work/o3" 2>"$work/e3"; rc_layout=$?
 "$bin" --frame --color rainbow "$work/empty" >"$work/o4" 2>"$work/e4"; rc_color=$?
 "$bin" --no-config "$work/empty" </dev/null >"$work/o5" 2>"$work/e5"; rc_tty=$?
 set -e
 check "unknown flag exits 2" test "$rc_bogus" -eq 2
 check "--keys without --frame rejected" test "$rc_keys" -eq 2
-check "invalid layout rejected" test "$rc_layout" -eq 2
 check "invalid color rejected" test "$rc_color" -eq 2
 check "non-tty without --frame exits 1" test "$rc_tty" -eq 1
 check "non-tty diagnostic" grep -q 'needs an interactive terminal' "$work/e5"
 
-printf 'layout = "tree"\nthis is not toml [[[\n' >"$work/bad.toml"
-printf 'layout = "tree"\n' >"$work/good.toml"
+printf 'diff_layout = "sideways"\nthis is not toml [[[\n' >"$work/bad.toml"
+printf 'diff_layout = "inline"\n' >"$work/good.toml"
 GIT_DIFF_CONFIG="$work/bad.toml" "$bin" --frame --color never "$work/empty" \
     >"$work/o" 2>"$work/e"
 check "--frame ignores settings (no warning)" sh -c '! grep -q "not valid settings" "$1"' sh "$work/o"
 "$bin" --frame --no-config --color never "$work/empty" >"$work/o" 2>"$work/e"
 check "--no-config hides config warning" sh -c '! grep -q "not valid settings" "$1"' sh "$work/o"
 
-"$bin" --frame --no-config --color never --layout tree "$work/empty" \
-    >"$work/o" 2>"$work/e"
-check "--layout tree accepted" grep -q 'SOURCE CONTROL' "$work/o"
-"$bin" --frame --no-config --color never --layout flat "$work/empty" \
-    >"$work/o" 2>"$work/e"
-check "--layout flat accepted" grep -q 'UNTRACKED' "$work/o"
+"$bin" --frame --no-config --color never "$work/empty" >"$work/o" 2>"$work/e"
+check "--frame renders" grep -q 'SOURCE CONTROL' "$work/o"
 check "--frame width is 120" sh -c '[ "$(wc -L < "$1")" -le 120 ]' sh "$work/o"
 
 # --- --keys side effects ----------------------------------------------------

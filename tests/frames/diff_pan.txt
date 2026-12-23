@@ -7,8 +7,8 @@
                                 ▌1- short                                 │▌1+ ghijabcdefghijabcdefghijabcdefghijabcde
 
  ✓ Commit                    │⌄
- CHANGES  1               + ⋯
-   wide.txt         +1 -1 + × M
+ CHANGES  1               [+]
+   wide.txt     +1 -1 [+] [×] M
 
 
 
@@ -37,4 +37,4 @@
 
 
  j/k move  space stage  c commi
-wide.txt   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  W ws  T wrap  | layout  / fi
+wide.txt   q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  | l

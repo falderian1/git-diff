@@ -8,6 +8,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::history::relative;
@@ -39,7 +40,9 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     // ctrl-d and cursor clamping know how far a page is.
     app.stash_height = body.height as usize;
     let stash = &app.stash;
-    draw_header(frame, stash, theme, header);
+    let mut header_hits = Vec::new();
+    draw_header(frame, stash, theme, header, &mut header_hits);
+    app.mouse_hits.extend(header_hits);
 
     if let Some(error) = &stash.error {
         let message = Paragraph::new(vec![
@@ -73,7 +76,13 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(Paragraph::new(lines), body);
 }
 
-fn draw_header(frame: &mut Frame, stash: &Stash, theme: &Theme, area: Rect) {
+fn draw_header(
+    frame: &mut Frame,
+    stash: &Stash,
+    theme: &Theme,
+    area: Rect,
+    hits: &mut Vec<(Rect, crate::app::MouseAction)>,
+) {
     let mut spans = vec![Span::styled(
         format!(
             " stash  {} entr{}",
@@ -93,6 +102,21 @@ fn draw_header(frame: &mut Frame, stash: &Stash, theme: &Theme, area: Rect) {
         "  / filter  enter peek  a apply  p pop  d drop  u undo  r refresh  esc back",
         theme.dim,
     ));
+    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+    if let Some(byte) = text.find("/ filter") {
+        let x = area.x + text[..byte].width() as u16;
+        let phrase = "/ filter";
+        let width = phrase.width() as u16;
+        hits.push((
+            Rect {
+                x,
+                y: area.y,
+                width: width.min((area.x + area.width).saturating_sub(x)),
+                height: 1,
+            },
+            crate::app::MouseAction::StartFilter,
+        ));
+    }
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }
 
@@ -175,6 +199,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
         let theme_owned = app.theme;
         let style = app.config.focus;
         let minimap = app.config.minimap;
+        let mut hits = Vec::new();
         diffpane::draw_patch(
             frame,
             peek_mut(app),
@@ -183,6 +208,11 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
             "  this stash has no textual changes",
             true,
             minimap,
+            &mut hits,
+        );
+        app.mouse_hits.extend(
+            hits.into_iter()
+                .map(|(rect, row)| (rect, crate::app::MouseAction::PeekDiffRow(row))),
         );
         focus_treatment(frame, area, true, style, &theme_owned);
         return;
@@ -224,7 +254,17 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
         )));
     }
     let room = list_area.height.saturating_sub(1) as usize;
+    let mut file_hits = Vec::new();
     for (index, file) in peek.files.iter().enumerate().skip(peek.offset).take(room) {
+        file_hits.push((
+            Rect {
+                x: list_area.x,
+                y: list_area.y + lines.len() as u16,
+                width: list_area.width,
+                height: 1,
+            },
+            index,
+        ));
         let selected = index == peek.selected;
         let mut spans = vec![Span::styled(
             format!(
@@ -259,6 +299,7 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme_owned = app.theme;
     let on_patch = app.focus == crate::app::Focus::Diff;
     let minimap = app.config.minimap;
+    let mut diff_hits = Vec::new();
     diffpane::draw_patch(
         frame,
         peek_mut(app),
@@ -267,6 +308,17 @@ fn draw_peek(frame: &mut Frame, app: &mut App, area: Rect) {
         "  this stash has no textual changes",
         on_patch,
         minimap,
+        &mut diff_hits,
+    );
+    app.mouse_hits.extend(
+        file_hits
+            .into_iter()
+            .map(|(rect, row)| (rect, crate::app::MouseAction::PeekFileRow(row))),
+    );
+    app.mouse_hits.extend(
+        diff_hits
+            .into_iter()
+            .map(|(rect, row)| (rect, crate::app::MouseAction::PeekDiffRow(row))),
     );
     focus_treatment(frame, list, on_files, style, &theme_owned);
     focus_treatment(frame, patch, on_patch, style, &theme_owned);

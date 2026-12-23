@@ -3,17 +3,6 @@ use std::path::PathBuf;
 use clap::{Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
 
-/// How the worktree is grouped for display.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Layout {
-    /// One flat list, grouped by stage (staged / changes / conflicts / untracked).
-    Flat,
-    /// Directory hierarchy: folders fold, and staging a folder stages what is
-    /// under it.
-    Tree,
-}
-
 /// How the pane that owns the keys is marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -65,10 +54,6 @@ pub struct Cli {
     /// those prefixed with `ctrl-` (e.g. `j,j,space,ctrl-c`).
     #[arg(long, value_name = "KEYS", requires = "frame")]
     pub keys: Option<String>,
-
-    /// Initial layout, overriding the settings file.
-    #[arg(long, value_enum, value_name = "LAYOUT")]
-    pub layout: Option<Layout>,
 
     /// Colour policy, overriding the settings file.
     #[arg(long, value_enum, value_name = "WHEN")]

@@ -80,6 +80,169 @@ pub struct Segment {
     pub bold: bool,
 }
 
+/// The nine syntax colours a theme resolves to. Derived from the chosen UI
+/// scheme so syntax highlighting changes with the family and mode instead of
+/// painting the same Gruvbox hues on every theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyntaxPalette {
+    pub dark: bool,
+    /// Terminal theme: emit ANSI 16 slots instead of fixed RGB hues so syntax
+    /// follows the terminal's own palette.
+    pub ansi16: bool,
+    pub colors: [Rgb; 9],
+}
+
+impl SyntaxPalette {
+    /// The historical Gruvbox palette, kept as the default for callers that
+    /// only care about dark/light (tests, perf harness).
+    pub fn gruvbox(dark: bool) -> Self {
+        const DARK: [Rgb; 9] = [
+            Rgb {
+                r: 0xfb,
+                g: 0x49,
+                b: 0x34,
+            },
+            Rgb {
+                r: 0xfa,
+                g: 0xbd,
+                b: 0x2f,
+            },
+            Rgb {
+                r: 0xb8,
+                g: 0xbb,
+                b: 0x26,
+            },
+            Rgb {
+                r: 0x83,
+                g: 0xa5,
+                b: 0x98,
+            },
+            Rgb {
+                r: 0x8e,
+                g: 0xc0,
+                b: 0x7c,
+            },
+            Rgb {
+                r: 0xd3,
+                g: 0x86,
+                b: 0x9b,
+            },
+            Rgb {
+                r: 0xfe,
+                g: 0x80,
+                b: 0x19,
+            },
+            Rgb {
+                r: 0xeb,
+                g: 0xdb,
+                b: 0xb2,
+            },
+            Rgb {
+                r: 0x92,
+                g: 0x83,
+                b: 0x74,
+            },
+        ];
+        const LIGHT: [Rgb; 9] = [
+            Rgb {
+                r: 0x9d,
+                g: 0x00,
+                b: 0x06,
+            },
+            Rgb {
+                r: 0xb5,
+                g: 0x76,
+                b: 0x14,
+            },
+            Rgb {
+                r: 0x79,
+                g: 0x74,
+                b: 0x0e,
+            },
+            Rgb {
+                r: 0x07,
+                g: 0x66,
+                b: 0x78,
+            },
+            Rgb {
+                r: 0x42,
+                g: 0x7b,
+                b: 0x58,
+            },
+            Rgb {
+                r: 0x8f,
+                g: 0x3f,
+                b: 0x71,
+            },
+            Rgb {
+                r: 0xaf,
+                g: 0x3a,
+                b: 0x03,
+            },
+            Rgb {
+                r: 0x3c,
+                g: 0x38,
+                b: 0x36,
+            },
+            Rgb {
+                r: 0x92,
+                g: 0x83,
+                b: 0x74,
+            },
+        ];
+        Self {
+            dark,
+            ansi16: false,
+            colors: if dark { DARK } else { LIGHT },
+        }
+    }
+
+    /// ANSI-slot palette for the Terminal theme: exact xterm base colours so
+    /// role mapping lands on stable slots (red/yellow/green/cyan/...).
+    pub fn terminal() -> Self {
+        const COLORS: [Rgb; 9] = [
+            Rgb { r: 128, g: 0, b: 0 },
+            Rgb {
+                r: 128,
+                g: 128,
+                b: 0,
+            },
+            Rgb { r: 0, g: 128, b: 0 },
+            Rgb {
+                r: 0,
+                g: 128,
+                b: 128,
+            },
+            Rgb { r: 0, g: 128, b: 0 },
+            Rgb {
+                r: 128,
+                g: 0,
+                b: 128,
+            },
+            Rgb {
+                r: 128,
+                g: 128,
+                b: 0,
+            },
+            Rgb {
+                r: 192,
+                g: 192,
+                b: 192,
+            },
+            Rgb {
+                r: 128,
+                g: 128,
+                b: 128,
+            },
+        ];
+        Self {
+            dark: true,
+            ansi16: true,
+            colors: COLORS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rgb {
     pub r: u8,
@@ -204,14 +367,24 @@ impl PatchStyles {
     /// read with full context; use [`Self::with_source`] when a richer source
     /// is available.
     pub fn new(patch: &FilePatch, dark: bool) -> Self {
-        Self::with_source(patch, &SyntaxSource::from_patch(patch), dark)
+        Self::with_palette(
+            patch,
+            &SyntaxSource::from_patch(patch),
+            SyntaxPalette::gruvbox(dark),
+        )
     }
 
-    /// Build the line streams for `patch` from `source`. Cheap: no parsing
-    /// happens here.
+    /// Build the line streams for `patch` from `source` using the historical
+    /// Gruvbox dark/light palette.
     pub fn with_source(patch: &FilePatch, source: &SyntaxSource, dark: bool) -> Self {
+        Self::with_palette(patch, source, SyntaxPalette::gruvbox(dark))
+    }
+
+    /// Build the line streams for `patch` from `source` using the active theme's
+    /// syntax palette.
+    pub fn with_palette(patch: &FilePatch, source: &SyntaxSource, palette: SyntaxPalette) -> Self {
         Self {
-            state: RefCell::new(make_state(patch, source, dark)),
+            state: RefCell::new(make_state(patch, source, palette)),
         }
     }
 
@@ -236,8 +409,8 @@ impl PatchStyles {
 }
 
 #[cfg(feature = "syntax")]
-fn make_state(patch: &FilePatch, source: &SyntaxSource, dark: bool) -> Option<State> {
-    State::new(patch, source, dark)
+fn make_state(patch: &FilePatch, source: &SyntaxSource, palette: SyntaxPalette) -> Option<State> {
+    State::new(patch, source, palette)
 }
 
 #[cfg(not(feature = "syntax"))]
@@ -248,7 +421,11 @@ impl State {
 }
 
 #[cfg(not(feature = "syntax"))]
-fn make_state(_patch: &FilePatch, _source: &SyntaxSource, _dark: bool) -> Option<State> {
+fn make_state(
+    _patch: &FilePatch,
+    _source: &SyntaxSource,
+    _palette: SyntaxPalette,
+) -> Option<State> {
     None
 }
 
@@ -256,108 +433,72 @@ fn make_state(_patch: &FilePatch, _source: &SyntaxSource, _dark: bool) -> Option
 mod imp {
     use super::{
         Arc, CHECKPOINT_EVERY, MAX_LINE_LEN, MAX_REPLAY, OnceLock, Rgb, Segment, Source,
-        SyntaxSource, TRUST_AFTER,
+        SyntaxPalette, SyntaxSource, TRUST_AFTER,
     };
     use crate::diff::unified::{FilePatch, Line};
     use syntect::highlighting::{Color, FontStyle, Highlighter, Theme, ThemeSet};
     use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
 
-    /// Fold every foreground colour in a syntect theme onto the terminal
-    /// palette the rest of the UI draws from. Dark+ hues are classified to
-    /// their Gruvbox role (red keywords, yellow types, green functions and
-    /// strings, grey comments, magenta numbers, blue variables); anything
-    /// unknown snaps to the nearest palette cell.
-    fn terminalize(theme: &mut Theme, dark: bool) {
-        const DARK: [(u8, u8, u8); 9] = [
-            (0xfb, 0x49, 0x34),
-            (0xfa, 0xbd, 0x2f),
-            (0xb8, 0xbb, 0x26),
-            (0x83, 0xa5, 0x98),
-            (0x8e, 0xc0, 0x7c),
-            (0xd3, 0x86, 0x9b),
-            (0xfe, 0x80, 0x19),
-            (0xeb, 0xdb, 0xb2),
-            (0x92, 0x83, 0x74),
-        ];
-        const LIGHT: [(u8, u8, u8); 9] = [
-            (0x9d, 0x00, 0x06),
-            (0xb5, 0x76, 0x14),
-            (0x79, 0x74, 0x0e),
-            (0x07, 0x66, 0x78),
-            (0x42, 0x7b, 0x58),
-            (0x8f, 0x3f, 0x71),
-            (0xaf, 0x3a, 0x03),
-            (0x3c, 0x38, 0x36),
-            (0x92, 0x83, 0x74),
-        ];
-        const ROLES: [((u8, u8, u8), usize); 20] = [
-            ((0x56, 0x9c, 0xd6), 0), // keyword blue -> red
-            ((0xc5, 0x86, 0xc0), 0), // control flow -> red
-            ((0x00, 0x00, 0xff), 0),
-            ((0x4e, 0xc9, 0xb0), 1), // type teal -> yellow
-            ((0x26, 0x7f, 0x99), 1),
-            ((0xdc, 0xdc, 0xaa), 2), // function yellow -> green
-            ((0xd7, 0xba, 0x7d), 2),
-            ((0xce, 0x91, 0x78), 2), // string orange -> green
-            ((0xa3, 0x15, 0x15), 2),
-            ((0x6a, 0x99, 0x55), 8), // comment green -> grey
-            ((0x00, 0x80, 0x00), 8),
-            ((0xb5, 0xce, 0xa8), 5), // number green -> magenta
-            ((0x09, 0x86, 0x58), 5),
-            ((0x9c, 0xdc, 0xfe), 3), // variable blue -> blue
-            ((0x00, 0x10, 0x80), 3),
-            ((0x4f, 0xc1, 0xff), 3),
-            ((0xd4, 0xd4, 0xd4), 7), // plain -> ink
-            ((0x00, 0x00, 0x00), 7),
-            ((0xff, 0xff, 0xff), 7),
-            ((0x80, 0x80, 0x80), 8),
-        ];
-        let map = |fg: Color| -> Color {
-            let palette: &[(u8, u8, u8)] = if dark { &DARK } else { &LIGHT };
-            let target = if dark {
-                ROLES
-                    .iter()
-                    .find(|(src, _)| *src == (fg.r, fg.g, fg.b))
-                    .map(|(_, role)| *palette.get(*role).unwrap_or(&palette[7]))
-            } else {
-                None
-            }
-            .unwrap_or_else(|| {
-                // Nearest palette cell by RGB distance.
-                let mut best = palette[7];
-                let mut best_d = u32::MAX;
-                for &p in palette {
-                    let dr = fg.r as i32 - p.0 as i32;
-                    let dg = fg.g as i32 - p.1 as i32;
-                    let db = fg.b as i32 - p.2 as i32;
-                    let d = (dr * dr + dg * dg + db * db) as u32;
-                    if d < best_d {
-                        best_d = d;
-                        best = p;
-                    }
-                }
-                best
-            });
-            Color {
-                r: target.0,
-                g: target.1,
-                b: target.2,
-                a: 0xff,
-            }
-        };
-        for scope in &mut theme.scopes {
-            if let Some(fg) = scope.style.foreground {
-                scope.style.foreground = Some(map(fg));
+    /// Fold every foreground colour in a syntect theme onto the active
+    /// theme's nine syntax roles. Dark+ hues are classified to their role
+    /// (keywords/deletions red, types/modifications amber, functions/strings
+    /// green, variables/renames aqua, numbers/conflicts magenta, comments
+    /// muted, plain text ink); anything unknown snaps to the nearest.
+    const ROLES: [((u8, u8, u8), usize); 20] = [
+        ((0x56, 0x9c, 0xd6), 0), // keyword blue -> red
+        ((0xc5, 0x86, 0xc0), 0), // control flow -> red
+        ((0x00, 0x00, 0xff), 0),
+        ((0x4e, 0xc9, 0xb0), 1), // type teal -> amber
+        ((0x26, 0x7f, 0x99), 1),
+        ((0xdc, 0xdc, 0xaa), 2), // function yellow -> green
+        ((0xd7, 0xba, 0x7d), 2),
+        ((0xce, 0x91, 0x78), 2), // string orange -> green
+        ((0xa3, 0x15, 0x15), 2),
+        ((0x6a, 0x99, 0x55), 8), // comment green -> muted
+        ((0x00, 0x80, 0x00), 8),
+        ((0xb5, 0xce, 0xa8), 5), // number green -> magenta
+        ((0x09, 0x86, 0x58), 5),
+        ((0x9c, 0xdc, 0xfe), 3), // variable blue -> blue
+        ((0x00, 0x10, 0x80), 3),
+        ((0x4f, 0xc1, 0xff), 3),
+        ((0xd4, 0xd4, 0xd4), 7), // plain -> ink
+        ((0x00, 0x00, 0x00), 7),
+        ((0xff, 0xff, 0xff), 7),
+        ((0x80, 0x80, 0x80), 8),
+    ];
+
+    fn nearest(palette: &SyntaxPalette, fg: Color) -> Rgb {
+        let mut best = palette.colors[7];
+        let mut best_d = u32::MAX;
+        for &p in &palette.colors {
+            let dr = fg.r as i32 - p.r as i32;
+            let dg = fg.g as i32 - p.g as i32;
+            let db = fg.b as i32 - p.b as i32;
+            let d = (dr * dr + dg * dg + db * db) as u32;
+            if d < best_d {
+                best_d = d;
+                best = p;
             }
         }
-        if let Some(fg) = theme.settings.foreground {
-            theme.settings.foreground = Some(map(fg));
+        best
+    }
+
+    fn map_color(fg: Color, palette: &SyntaxPalette) -> Rgb {
+        if palette.dark
+            && let Some(role) = ROLES
+                .iter()
+                .find(|(src, _)| *src == (fg.r, fg.g, fg.b))
+                .map(|(_, role)| *role)
+        {
+            return palette.colors[role];
         }
+        nearest(palette, fg)
     }
 
     pub struct State {
         syntax_set: &'static SyntaxSet,
         theme: &'static Theme,
+        palette: SyntaxPalette,
         old: SideState,
         new: SideState,
     }
@@ -395,14 +536,19 @@ mod imp {
     }
 
     impl State {
-        pub fn new(patch: &FilePatch, source: &SyntaxSource, dark: bool) -> Option<Self> {
+        pub fn new(
+            patch: &FilePatch,
+            source: &SyntaxSource,
+            palette: SyntaxPalette,
+        ) -> Option<Self> {
             let syntax_set = syntax_set();
-            let theme = theme(dark);
+            let theme = theme(palette.dark);
             let syntax = resolve_syntax(syntax_set, patch);
 
             Some(Self {
                 syntax_set,
                 theme,
+                palette,
                 old: SideState::new(patch, source.old.as_deref(), syntax, |line| line.old_no),
                 new: SideState::new(patch, source.new.as_deref(), syntax, |line| line.new_no),
             })
@@ -411,11 +557,12 @@ mod imp {
         /// Parse everything up to the requested line, if it is not cached yet.
         pub fn prepare(&mut self, source: Source, hunk: usize, index: usize) {
             let highlighter = Highlighter::new(self.theme);
+            let palette = self.palette;
             let side = match source {
                 Source::Old => &mut self.old,
                 Source::New => &mut self.new,
             };
-            side.prepare(&highlighter, self.syntax_set, hunk, index);
+            side.prepare(&highlighter, self.syntax_set, hunk, index, palette);
         }
 
         pub fn line(&self, source: Source, hunk: usize, index: usize) -> &[Segment] {
@@ -465,6 +612,7 @@ mod imp {
             syntax_set: &SyntaxSet,
             hunk: usize,
             index: usize,
+            palette: SyntaxPalette,
         ) {
             let Some(Some(flat)) = self.map.get(hunk).and_then(|row| row.get(index)).copied()
             else {
@@ -477,6 +625,7 @@ mod imp {
             self.stream.fold(
                 highlighter,
                 syntax_set,
+                palette,
                 &self.texts,
                 &mut self.results,
                 flat,
@@ -551,6 +700,7 @@ mod imp {
             &mut self,
             highlighter: &Highlighter<'_>,
             syntax_set: &SyntaxSet,
+            palette: SyntaxPalette,
             texts: &[Arc<str>],
             results: &mut [Option<Vec<Segment>>],
             upto: usize,
@@ -560,6 +710,7 @@ mod imp {
                 let segments = paint(
                     highlighter,
                     syntax_set,
+                    palette,
                     &mut self.parser,
                     &mut self.stack,
                     text,
@@ -604,6 +755,7 @@ mod imp {
     fn paint(
         highlighter: &Highlighter<'_>,
         syntax_set: &SyntaxSet,
+        palette: SyntaxPalette,
         parser: &mut ParseState,
         stack: &mut ScopeStack,
         text: &str,
@@ -624,13 +776,20 @@ mod imp {
         for (offset, op) in &ops {
             let at = (*offset).min(text.len());
             if at > region_start {
-                push(highlighter, stack, &mut segments, region_start, at);
+                push(highlighter, palette, stack, &mut segments, region_start, at);
                 region_start = at;
             }
             let _ = stack.apply(op);
         }
         if region_start < text.len() {
-            push(highlighter, stack, &mut segments, region_start, text.len());
+            push(
+                highlighter,
+                palette,
+                stack,
+                &mut segments,
+                region_start,
+                text.len(),
+            );
         }
         trim_trailing_newline(&mut segments, text.trim_end_matches('\n').len());
         segments
@@ -640,17 +799,14 @@ mod imp {
     /// merging with the previous segment when the colour repeats.
     fn push(
         highlighter: &Highlighter<'_>,
+        palette: SyntaxPalette,
         stack: &ScopeStack,
         segments: &mut Vec<Segment>,
         start: usize,
         end: usize,
     ) {
         let style = highlighter.style_for_stack(stack.as_slice());
-        let color = Some(Rgb {
-            r: style.foreground.r,
-            g: style.foreground.g,
-            b: style.foreground.b,
-        });
+        let color = Some(map_color(style.foreground, &palette));
         let bold = style.font_style.contains(FontStyle::BOLD);
         if let Some(last) = segments.last_mut()
             && last.end == start
@@ -695,9 +851,8 @@ mod imp {
         static SET: OnceLock<ThemeSet> = OnceLock::new();
         SET.get_or_init(|| {
             let mut reader = std::io::Cursor::new(include_str!("../assets/dark-plus.tmTheme"));
-            let mut theme =
+            let theme =
                 ThemeSet::load_from_reader(&mut reader).expect("bundled Dark+ theme must parse");
-            terminalize(&mut theme, true);
             let mut set = ThemeSet::new();
             set.themes.insert("Dark+".to_owned(), theme);
             set
@@ -706,13 +861,7 @@ mod imp {
 
     fn light_theme_set() -> &'static ThemeSet {
         static SET: OnceLock<ThemeSet> = OnceLock::new();
-        SET.get_or_init(|| {
-            let mut set = ThemeSet::load_defaults();
-            if let Some(theme) = set.themes.get_mut("InspiredGitHub") {
-                terminalize(theme, false);
-            }
-            set
-        })
+        SET.get_or_init(ThemeSet::load_defaults)
     }
 
     fn theme(dark: bool) -> &'static Theme {

@@ -15,7 +15,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use git_diff::app::App;
-use git_diff::cli::{Cli, ColorMode, Layout};
+use git_diff::cli::{Cli, ColorMode};
 use git_diff::diff::Layout as DiffLayout;
 use git_diff::diff::view;
 use git_diff::git::Repo;
@@ -125,7 +125,6 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
         path: fixture.root.clone(),
         frame: true,
         keys: None,
-        layout: Some(Layout::Flat),
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,

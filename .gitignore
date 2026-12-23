@@ -11,3 +11,6 @@
 *.pkg.tar.xz
 
 .slim/deepwork/
+
+# Local design mockups
+/docs/gui-designs/

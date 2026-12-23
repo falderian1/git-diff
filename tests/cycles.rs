@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
-use git_diff::app::{App, Focus, Place};
-use git_diff::cli::{Cli, ColorMode, Layout};
+use git_diff::app::{App, Focus, MouseAction, Place};
+use git_diff::cli::{Cli, ColorMode};
 use git_diff::git::Repo;
 use git_diff::ui;
 use ratatui::Terminal;
@@ -54,7 +54,6 @@ impl Fixture {
             path: self.root.clone(),
             frame: true,
             keys: None,
-            layout: Some(Layout::Flat),
             color: Some(ColorMode::Never),
             no_syntax: true,
             config: None,
@@ -1041,7 +1040,6 @@ fn settings_cycle_forward_and_back() {
         path: fixture.root.clone(),
         frame: true,
         keys: None,
-        layout: None,
         color: Some(ColorMode::Never),
         no_syntax: true,
         config: None,
@@ -1051,11 +1049,11 @@ fn settings_cycle_forward_and_back() {
     let mut h = Harness::new(App::new(repo, &cli).expect("app"), 100, 30);
 
     h.key(KeyCode::F(1));
-    h.expect_text("file list").expect_text("flat");
+    h.expect_text("diff pane").expect_text("split");
     h.key(KeyCode::Char('l'));
-    h.expect_text("tree");
+    h.expect_text("inline");
     h.key(KeyCode::Char('h'));
-    h.expect_text("flat");
+    h.expect_text("split");
     h.key(KeyCode::Esc);
     assert!(h.app.overlay.is_none());
 }
@@ -1116,7 +1114,6 @@ fn a_saved_session_restores_selection_filter_and_open_diff() {
         path: fixture.root.clone(),
         frame: false,
         keys: None,
-        layout: Some(Layout::Flat),
         color: Some(ColorMode::Never),
         no_syntax: true,
         config: Some(config),
@@ -1221,6 +1218,7 @@ fn section_and_row_actions_take_clicks() {
         .find(|(_, group)| *group == Group::Changes)
         .copied()
         .expect("a Changes section action");
+    assert_eq!(area.width, 4, "section staging buttons are four cells wide");
     h.mouse_at(
         area.x,
         area.y,
@@ -1231,14 +1229,36 @@ fn section_and_row_actions_take_clicks() {
         "the section action staged alpha.txt"
     );
 
-    // The selected row's `+` toggles it back out of the index.
+    // Put the cursor on the staged alpha row, then click its `+` to unstage it.
+    let position = h
+        .app
+        .rows
+        .iter()
+        .enumerate()
+        .find_map(|(position, row)| match row {
+            git_diff::app::Row::Entry { index, .. } => (h.app.snapshot.entries[*index].path
+                == "alpha.txt"
+                && h.app.group_at(position) == Some(Group::Staged))
+            .then_some(position),
+            _ => None,
+        })
+        .expect("alpha.txt in the staged section");
+    h.app.selected = position;
+    h.redraw();
     let area = h.app.hit_row_stage.expect("a row stage glyph");
+    assert_eq!(area.width, 3, "row staging button is three cells wide");
+    assert_eq!(
+        h.app.hit_row_discard.expect("discard glyph").width,
+        3,
+        "discard button is three cells wide"
+    );
+    // Click the far edge of the enlarged button, not just its first cell.
     h.mouse_at(
-        area.x,
+        area.x + area.width - 1,
         area.y,
         crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
     );
-    assert_eq!(h.app.counts.staged, 1, "the row action unstaged the row");
+    assert_eq!(h.app.counts.staged, 1, "the row action unstaged alpha.txt");
 
     // The `×` asks first, like the `x` key.
     let area = h.app.hit_row_discard.expect("a row discard glyph");
@@ -1250,4 +1270,968 @@ fn section_and_row_actions_take_clicks() {
     h.expect_text("y yes");
     h.key(KeyCode::Char('n'));
     assert!(h.app.overlay.is_none(), "cancelled discard keeps the file");
+}
+
+fn hit_point(h: &Harness, wanted: impl Fn(MouseAction) -> bool) -> (u16, u16) {
+    let (area, _) = h
+        .app
+        .mouse_hits
+        .iter()
+        .find(|(_, action)| wanted(*action))
+        .copied()
+        .expect("mouse target should be recorded");
+    (area.x + area.width.saturating_sub(1), area.y)
+}
+
+#[test]
+fn staging_a_change_keeps_the_cursor_in_the_next_unstaged_file() {
+    let fixture = Fixture::new();
+    write(&fixture.root, "src/gamma.rs", "fn main() { let x = 1; }\n");
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.key(KeyCode::Down);
+    assert_eq!(h.selected_path(), Some("alpha.txt"));
+    assert_eq!(
+        h.app.group_at(h.app.selected),
+        Some(git_diff::app::Group::Changes)
+    );
+    h.key(KeyCode::Char(' '));
+    assert_eq!(h.app.counts.staged, 2);
+    assert_eq!(
+        h.app.group_at(h.app.selected),
+        Some(git_diff::app::Group::Changes),
+        "the cursor must stay in Changes"
+    );
+    assert_eq!(h.selected_path(), Some("src/gamma.rs"));
+}
+
+#[test]
+fn clicking_a_diff_line_moves_the_cursor() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.key(KeyCode::Enter);
+    let (row, x, y) = h
+        .app
+        .mouse_hits
+        .iter()
+        .find_map(|(area, action)| match action {
+            MouseAction::DiffRow(row) if *row > 0 => Some((*row, area.x + 1, area.y)),
+            _ => None,
+        })
+        .expect("a visible diff row");
+    h.mouse_at(
+        x,
+        y,
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+    );
+    assert_eq!(h.app.focus, Focus::Diff);
+    assert_eq!(h.app.diff.as_ref().expect("diff").row, row);
+}
+
+#[test]
+fn palette_rows_take_clicks_and_double_click_runs() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.key(KeyCode::Char(':'));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Palette { .. })
+    ));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::OverlayRow(1)));
+    h.mouse_at(
+        x,
+        y,
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+    );
+    h.mouse_at(
+        x,
+        y,
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+    );
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.place, Place::History);
+}
+
+#[test]
+fn settings_values_take_clicks_and_help_wheel_scrolls() {
+    use git_diff::config::Setting;
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.key(KeyCode::F(1));
+    let index = Setting::ALL
+        .iter()
+        .position(|setting| *setting == Setting::Theme)
+        .expect("theme setting");
+    let before = h.app.config.theme;
+    let (x, y) = hit_point(
+        &h,
+        |action| matches!(action, MouseAction::SettingValue(row, true) if row == index),
+    );
+    h.mouse_at(
+        x,
+        y,
+        crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+    );
+    assert_ne!(h.app.config.theme, before);
+    h.key(KeyCode::Esc);
+
+    h.key(KeyCode::F(2));
+    let before = match h.app.overlay {
+        Some(git_diff::app::Overlay::Help { offset }) => offset,
+        _ => panic!("help should be open"),
+    };
+    h.mouse_at(50, 15, crossterm::event::MouseEventKind::ScrollDown);
+    let after = match h.app.overlay {
+        Some(git_diff::app::Overlay::Help { offset }) => offset,
+        _ => panic!("help should still be open"),
+    };
+    assert!(
+        after > before,
+        "wheel should scroll help: {before} -> {after}"
+    );
+}
+
+#[test]
+fn confirm_buttons_and_composer_fields_take_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+
+    // `x` asks before discarding; the footer No button cancels.
+    h.key(KeyCode::Char('x'));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ConfirmNo));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.notice.as_deref(), Some("cancelled"));
+
+    // Clicking the Commit button opens the composer; clicking the fields
+    // changes which one gets typing, and the button submits the commit.
+    h.key(KeyCode::Esc);
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::CommitButton));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Composer(_))
+    ));
+    let (x, y) = hit_point(&h, |action| {
+        matches!(
+            action,
+            MouseAction::ComposerField(git_diff::ui::commit::Field::Subject)
+        )
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    h.text_keys("msg");
+    let (x, y) = hit_point(&h, |action| {
+        matches!(
+            action,
+            MouseAction::ComposerField(git_diff::ui::commit::Field::Body)
+        )
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    h.text_keys("body");
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::CommitButton));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.counts.staged, 0, "the click submitted the commit");
+}
+
+#[test]
+fn confirm_yes_button_runs_the_pending_action() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.key(KeyCode::Char('x'));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ConfirmYes));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+    assert_ne!(h.app.notice.as_deref(), Some("cancelled"));
+    assert!(
+        h.app
+            .jobs
+            .log()
+            .iter()
+            .any(|job| job.label.starts_with("discard")),
+        "the yes button must run the pending discard"
+    );
+}
+
+#[test]
+fn modal_overlays_block_clicks_to_the_screen_behind() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+
+    // Docked composer: clicking a background file row must not select it.
+    h.key(KeyCode::Char('c'));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Composer(_))
+    ));
+    let before = h.app.selected;
+    let (area, line) = h
+        .app
+        .hit_lists
+        .iter()
+        .flat_map(|hit| hit.rows.iter().map(move |(line, _)| (hit.area, *line)))
+        .find(|(_, line)| *line > 0)
+        .expect("a background row");
+    h.mouse_at(
+        area.x + 1,
+        area.y + line,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert_eq!(h.app.selected, before);
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Composer(_))
+    ));
+    h.key(KeyCode::Esc);
+
+    // Settings: clicking outside the popup closes it instead of acting behind.
+    h.key(KeyCode::F(1));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Settings { .. })
+    ));
+    h.mouse_at(1, 1, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+}
+
+#[test]
+fn staging_the_last_changes_file_still_leaves_cursor_on_an_entry() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.root.join("notes.txt")).expect("remove untracked");
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.key(KeyCode::Down);
+    assert_eq!(h.selected_path(), Some("alpha.txt"));
+    h.key(KeyCode::Char(' '));
+    assert_eq!(h.app.counts.staged, 2);
+    assert!(
+        h.app.selected_entry().is_some(),
+        "cursor must land on a file"
+    );
+    assert_ne!(h.selected_path(), Some("alpha.txt"));
+    assert!(
+        matches!(
+            h.app.selected_entry(),
+            Some(entry) if entry.staged()
+        ),
+        "with Changes empty the cursor remains on the staged neighbours"
+    );
+}
+
+#[test]
+fn sidebar_edge_controls_win_over_the_divider_drag() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    let area = h.app.hit_refresh.expect("refresh glyph");
+    h.mouse_at(
+        area.x + area.width.saturating_sub(1),
+        area.y,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert!(
+        !h.app.sidebar_dragging,
+        "a click on the refresh glyph must not start a divider drag"
+    );
+}
+
+#[test]
+fn branch_section_tabs_and_history_inspector_files_take_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new_with_remote();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('3'));
+    let (x, y) = hit_point(&h, |action| {
+        matches!(
+            action,
+            MouseAction::BranchSection(git_diff::branches::Section::Remotes)
+        )
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert_eq!(h.app.branches.section, git_diff::branches::Section::Remotes);
+
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('2')).key(KeyCode::Enter);
+    assert!(h.app.history.inspector.is_some());
+    let (x, y) = hit_point(&h, |action| {
+        matches!(action, MouseAction::InspectorFileRow(1))
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    let inspector = h.app.history.inspector.as_ref().expect("inspector");
+    assert_eq!(inspector.selected, 1);
+    assert_eq!(h.app.focus, Focus::Worktree);
+    let expected = inspector.detail.as_ref().expect("detail").files[1]
+        .path
+        .clone();
+    assert_eq!(
+        h.app
+            .history
+            .inspector
+            .as_ref()
+            .and_then(|i| i.patch.as_ref())
+            .map(|p| p.path.as_str()),
+        Some(expected.as_str())
+    );
+}
+
+#[test]
+fn prompt_buttons_and_scope_double_click_work() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('3')).key(KeyCode::Char('n'));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Prompt(_))
+    ));
+    h.text_keys("topic");
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ConfirmYes));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+    h.expect_text("topic");
+
+    h.key(KeyCode::Char('n'));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ConfirmNo));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+
+    h.key(KeyCode::Char('4')).key(KeyCode::Char('s'));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::OverlayRow(0)));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.app.stash.entries.len(), 1, "double click chose the scope");
+}
+
+#[test]
+fn reset_menu_commit_menu_and_stash_peek_rows_take_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('2')).key(KeyCode::Char('x'));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Reset(_))
+    ));
+    let (x, y) = hit_point(&h, |action| {
+        matches!(action, MouseAction::OverlayActivate(0))
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Confirm(_))
+    ));
+    h.key(KeyCode::Esc);
+
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::CommitMenu));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::CommitMenu { .. })
+    ));
+    let (area, _) = h.app.hit_commit_items[0];
+    h.mouse_at(area.x + 1, area.y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Composer(_))
+    ));
+    h.key(KeyCode::Esc);
+
+    h.key(KeyCode::Char('4'))
+        .key(KeyCode::Char('s'))
+        .key(KeyCode::Enter)
+        .key(KeyCode::Enter);
+    assert!(h.app.stash.peek.is_some());
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::PeekFileRow(_)));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(
+        h.app
+            .stash
+            .peek
+            .as_ref()
+            .and_then(|peek| peek.patch.as_ref())
+            .is_some()
+    );
+    let (x, y, row) = h
+        .app
+        .mouse_hits
+        .iter()
+        .find_map(|(area, action)| match action {
+            MouseAction::PeekDiffRow(row) if *row > 0 => Some((area.x + 1, area.y, *row)),
+            _ => None,
+        })
+        .expect("a peek diff row");
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert_eq!(
+        h.app
+            .stash
+            .peek
+            .as_ref()
+            .and_then(|peek| peek.patch.as_ref())
+            .expect("patch")
+            .row,
+        row
+    );
+}
+
+#[test]
+fn merge_blocks_and_settings_wheel_take_input() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new_conflict_two_blocks();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('5'));
+    assert!(h.app.resolver.is_some());
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::MergeBlock(1)));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").selected, 1);
+    h.mouse_at(60, 20, MouseEventKind::ScrollUp);
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").selected, 0);
+
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::F(1));
+    let before = match h.app.overlay {
+        Some(git_diff::app::Overlay::Settings { selected }) => selected,
+        _ => panic!("settings open"),
+    };
+    h.mouse_at(60, 20, MouseEventKind::ScrollDown);
+    let after = match h.app.overlay {
+        Some(git_diff::app::Overlay::Settings { selected }) => selected,
+        _ => panic!("settings open"),
+    };
+    assert_ne!(after, before, "wheel moves the settings selection");
+}
+
+#[test]
+fn sidebar_drag_still_resizes_from_the_divider() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    let editor = h.app.hit_diff.expect("editor pane");
+    let width = editor.x;
+    let y = editor.y + 1;
+    h.mouse_at(
+        width.saturating_sub(1),
+        y,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert!(h.app.sidebar_dragging, "divider press starts a drag");
+    h.mouse_at(width + 6, y, MouseEventKind::Drag(MouseButton::Left));
+    assert!(
+        h.app
+            .config
+            .sidebar_width
+            .is_some_and(|configured| configured > width),
+        "drag widened the sidebar"
+    );
+    h.mouse_at(width + 6, y, MouseEventKind::Up(MouseButton::Left));
+    assert!(!h.app.sidebar_dragging, "release ends the drag");
+}
+
+#[test]
+fn typed_confirm_buttons_and_escape_paths_work_on_narrow_screens() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    write(&fixture.root, "extra.txt", "extra\n");
+    let mut h = Harness::new(fixture.app(), 12, 10);
+    h.app.marked = vec![
+        git_diff::app::Mark {
+            path: "notes.txt".to_owned(),
+            group: git_diff::app::Group::Untracked,
+        },
+        git_diff::app::Mark {
+            path: "extra.txt".to_owned(),
+            group: git_diff::app::Group::Untracked,
+        },
+    ];
+    h.key(KeyCode::Char('D'));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Confirm(
+            git_diff::app::Confirm::Typed { .. }
+        ))
+    ));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ConfirmYes));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Confirm(
+            git_diff::app::Confirm::Typed { .. }
+        ))
+    ));
+    assert!(
+        h.app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("type delete exactly")),
+        "wrong typed input must explain the refusal"
+    );
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ConfirmNo));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+}
+
+#[test]
+fn hidden_rows_jump_and_repos_accept_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.key(KeyCode::Down).key(KeyCode::Char('W'));
+    h.key(KeyCode::F(4));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Hidden { .. })
+    ));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::OverlayRow(0)));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(
+        h.app
+            .hidden
+            .as_ref()
+            .is_some_and(|list| list.entries.is_empty()),
+        "double click restores the hidden path"
+    );
+    h.key(KeyCode::Esc);
+
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.ctrl('p');
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Jump { .. })
+    ));
+    let target = git_diff::ui::jump::filtered(&h.app, "")
+        .first()
+        .and_then(|entry| match &entry.target {
+            git_diff::ui::jump::Target::File(path) => Some(path.clone()),
+            _ => None,
+        })
+        .expect("a file target");
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::OverlayRow(0)));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+    assert_eq!(h.selected_path(), Some(target.as_str()));
+
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.app.recent_repos = vec![fixture.root.clone()];
+    h.ctrl('o');
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Repos { .. })
+    ));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::OverlayRow(0)));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+}
+
+#[test]
+fn wrapped_diff_rows_take_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Enter).key(KeyCode::Char('T'));
+    assert!(h.app.diff.as_ref().expect("diff").wrap_lines);
+    let (x, y, row) = h
+        .app
+        .mouse_hits
+        .iter()
+        .find_map(|(area, action)| match action {
+            MouseAction::DiffRow(row) if *row > 0 => Some((area.x + 1, area.y, *row)),
+            _ => None,
+        })
+        .expect("a visible wrapped diff row");
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert_eq!(h.app.diff.as_ref().expect("diff").row, row);
+}
+
+#[test]
+fn fullscreen_composer_footer_controls_take_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('c'));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Composer(_))
+    ));
+    // Move away from Changes to paint the full-screen composer variant.
+    h.app.place = Place::History;
+    h.redraw();
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ComposerSignoff));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Composer(ref composer)) if composer.signoff
+    ));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ComposerCancel));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+}
+
+#[test]
+fn tiny_terminal_renders_overlays_without_panicking() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 12, 4);
+    for key in [
+        KeyCode::F(1),
+        KeyCode::Esc,
+        KeyCode::F(2),
+        KeyCode::Esc,
+        KeyCode::Char(':'),
+        KeyCode::Esc,
+        KeyCode::F(3),
+        KeyCode::Esc,
+        KeyCode::F(4),
+        KeyCode::Esc,
+        KeyCode::Char('3'),
+        KeyCode::Char('n'),
+        KeyCode::Esc,
+        KeyCode::Char('4'),
+        KeyCode::Char('s'),
+        KeyCode::Esc,
+        KeyCode::Char('5'),
+    ] {
+        h.key(key);
+    }
+}
+
+#[test]
+fn clicking_a_section_header_does_not_select_it() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    let before = h.app.selected;
+    let mut found = None;
+    for hit in &h.app.hit_lists {
+        for (line, index) in &hit.rows {
+            if matches!(h.app.rows[*index], git_diff::app::Row::Header { .. }) {
+                found = Some((hit.area, *line));
+                break;
+            }
+        }
+        if found.is_some() {
+            break;
+        }
+    }
+    let (area, line) = found.expect("a header row hit");
+    h.mouse_at(
+        area.x + 1,
+        area.y + line,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert_eq!(
+        h.app.selected, before,
+        "header click must not select header"
+    );
+    assert!(h.app.selected_entry().is_some());
+}
+
+#[test]
+fn clicking_a_file_queues_its_diff_preview() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    let (area, line) = h
+        .app
+        .hit_lists
+        .iter()
+        .flat_map(|hit| {
+            hit.rows
+                .iter()
+                .map(move |(line, index)| (hit.area, *line, *index))
+        })
+        .find(|(_, _, index)| {
+            matches!(
+                &h.app.snapshot.entries[match h.app.rows[*index] {
+                    git_diff::app::Row::Entry { index, .. } => index,
+                    _ => return false,
+                }]
+                .path,
+                p if p == "alpha.txt"
+            )
+        })
+        .map(|(area, line, _)| (area, line))
+        .expect("alpha row");
+    h.mouse_at(
+        area.x + 2,
+        area.y + line,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert_eq!(h.selected_path(), Some("alpha.txt"));
+    assert_eq!(
+        h.app.diff.as_ref().map(|diff| diff.path.as_str()),
+        Some("alpha.txt"),
+        "clicking a file must preview its diff"
+    );
+}
+
+#[test]
+fn docked_composer_cancel_signoff_and_diff_footer_clicks_work() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 180, 40);
+    h.key(KeyCode::Char('c'));
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ComposerSignoff));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Composer(ref composer)) if composer.signoff
+    ));
+    assert!(
+        !h.app
+            .mouse_hits
+            .iter()
+            .any(|(_, action)| matches!(action, MouseAction::CommitMenu)),
+        "the chevron is intentionally gone while composing"
+    );
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::ComposerCancel));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.overlay.is_none());
+
+    // Diff footer controls: fold, wrap, search, and line selection by drag.
+    h.key(KeyCode::Down).key(KeyCode::Enter);
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::DiffFold));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(!h.app.diff.as_ref().expect("diff").context_folded);
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::DiffWrap));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.diff.as_ref().expect("diff").wrap_lines);
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::StartSearch));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.diff.as_ref().expect("diff").searching);
+    h.key(KeyCode::Esc);
+
+    let rows: Vec<(u16, u16, usize)> = h
+        .app
+        .mouse_hits
+        .iter()
+        .filter_map(|(area, action)| match action {
+            MouseAction::DiffRow(row) => Some((area.x + 1, area.y, *row)),
+            _ => None,
+        })
+        .take(3)
+        .collect();
+    assert!(rows.len() >= 2, "need at least two diff rows");
+    let (x0, y0, row0) = rows[0];
+    let (x1, y1, row1) = rows[rows.len() - 1];
+    h.mouse_at(x0, y0, MouseEventKind::Down(MouseButton::Left));
+    h.mouse_at(x1, y1, MouseEventKind::Drag(MouseButton::Left));
+    h.mouse_at(x1, y1, MouseEventKind::Up(MouseButton::Left));
+    assert_eq!(
+        h.app.diff.as_ref().expect("diff").visual,
+        Some(row0.min(row1))
+    );
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::DiffStage));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(
+        h.app.counts.changes == 0 || h.app.notice.is_some(),
+        "clicking stage must invoke the hunk/line stage path"
+    );
+}
+
+#[test]
+fn marked_rows_do_not_steal_row_icon_clicks_and_edge_click_is_not_drag() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    // Mark alpha (Changes), then click beta's selected-row stage glyph in Staged.
+    h.key(KeyCode::Down)
+        .key(KeyCode::Char('m'))
+        .key(KeyCode::Up);
+    assert_eq!(h.app.marked.len(), 1);
+    let area = h.app.hit_row_stage.expect("stage glyph");
+    h.mouse_at(
+        area.x + area.width - 1,
+        area.y,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert_eq!(h.app.counts.staged, 0, "clicking beta must unstage beta");
+    assert!(
+        h.app
+            .snapshot
+            .entries
+            .iter()
+            .any(|entry| entry.path == "alpha.txt" && !entry.staged() && entry.unstaged()),
+        "the unrelated marked alpha row must stay unstaged"
+    );
+
+    // Clicking the last cell of a file row near the divider selects the row, not drag.
+    let (list_area, line) = h
+        .app
+        .hit_lists
+        .iter()
+        .flat_map(|hit| {
+            hit.rows
+                .iter()
+                .map(|(line, index)| (hit.area, *line, *index))
+        })
+        .find(|(_, _, index)| {
+            matches!(
+                h.app.rows.get(*index),
+                Some(git_diff::app::Row::Entry { .. })
+            )
+        })
+        .map(|(area, line, _)| (area, line))
+        .expect("a file row");
+    h.mouse_at(
+        list_area.x + list_area.width - 1,
+        list_area.y + line,
+        MouseEventKind::Down(MouseButton::Left),
+    );
+    assert!(
+        !h.app.sidebar_dragging,
+        "row edge must win over divider drag"
+    );
+}
+
+#[test]
+fn place_footer_actions_and_search_inputs_take_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    // Changes filter footer.
+    let (x, y) = hit_point(&h, |action| matches!(action, MouseAction::StartFilter));
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.filtering);
+    h.key(KeyCode::Esc);
+
+    // Branches new-branch footer action opens the prompt.
+    h.key(KeyCode::Char('3'));
+    let (x, y) = hit_point(&h, |action| {
+        matches!(
+            action,
+            MouseAction::PlaceAction(git_diff::app::PlaceAction::BranchNew)
+        )
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Prompt(_))
+    ));
+    h.key(KeyCode::Esc);
+
+    // Stash footer action opens the stash scope menu.
+    h.key(KeyCode::Char('4'));
+    let (x, y) = hit_point(&h, |action| {
+        matches!(
+            action,
+            MouseAction::PlaceAction(git_diff::app::PlaceAction::StashNew)
+        )
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Scope(_))
+    ));
+    h.key(KeyCode::Esc);
+
+    // History message filter action opens the prompt.
+    h.key(KeyCode::Char('2'));
+    let (x, y) = hit_point(&h, |action| {
+        matches!(
+            action,
+            MouseAction::PlaceAction(git_diff::app::PlaceAction::HistoryMessage)
+        )
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Prompt(_))
+    ));
+    h.key(KeyCode::Esc);
+
+    // Settings and Help search footers.
+    h.key(KeyCode::F(1));
+    let (x, y) = hit_point(&h, |action| {
+        matches!(action, MouseAction::StartOverlaySearch)
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.settings_searching);
+    h.key(KeyCode::Esc).key(KeyCode::Esc);
+    h.key(KeyCode::F(2));
+    let (x, y) = hit_point(&h, |action| {
+        matches!(action, MouseAction::StartOverlaySearch)
+    });
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    assert!(h.app.help_searching);
+}
+
+#[test]
+fn hidden_overlay_scrolls_and_frames_popups_inside_short_terminals() {
+    use git_diff::git::write::Hidden;
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 100, 30);
+    h.resize(100, 10);
+    h.key(KeyCode::F(4));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Hidden { .. })
+    ));
+    h.app.hidden = Some(git_diff::app::HiddenList {
+        entries: (0..12)
+            .map(|index| Hidden {
+                path: format!("hidden-{index}.txt"),
+                skip: false,
+            })
+            .collect(),
+        selected: 0,
+    });
+    h.redraw();
+    for _ in 0..10 {
+        h.key(KeyCode::Char('j'));
+    }
+    let screen = h.screen();
+    assert!(
+        screen.contains("hidden-10.txt"),
+        "selected row visible:\n{screen}"
+    );
+    assert!(!screen.contains("hidden-0.txt"), "list scrolled:\n{screen}");
+
+    // Tiny terminal: settings and repos popups stay within the frame.
+    h.key(KeyCode::Esc);
+    h.resize(12, 4);
+    h.key(KeyCode::F(1));
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Settings { .. })
+    ));
+    h.key(KeyCode::Esc);
+    h.app.recent_repos = vec![fixture.root.clone()];
+    h.ctrl('o');
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Repos { .. })
+    ));
+}
+
+#[test]
+fn merge_controls_take_clicks() {
+    use crossterm::event::{MouseButton, MouseEventKind};
+    let fixture = Fixture::new_conflict();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('5'));
+    let target = git_diff::merge::Choice::Theirs;
+    let (x, y) = hit_point(
+        &h,
+        |action| matches!(action, MouseAction::MergeChoice(choice) if choice == target),
+    );
+    h.mouse_at(x, y, MouseEventKind::Down(MouseButton::Left));
+    let resolver = h.app.resolver.as_ref().expect("resolver");
+    let chosen = resolver
+        .blocks()
+        .iter()
+        .find_map(|block| match block {
+            git_diff::merge::Block::Conflict(conflict) => Some(conflict.choice),
+            _ => None,
+        })
+        .expect("a conflict");
+    assert_eq!(chosen, target);
 }

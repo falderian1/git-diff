@@ -17,7 +17,7 @@ use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
 use crate::cli::ColorMode;
-use crate::syntax::Rgb;
+use crate::syntax::{Rgb, SyntaxPalette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorDepth {
@@ -231,6 +231,9 @@ pub struct Theme {
     pub input_bg: Style,
     pub button_bg: Style,
     pub badge_bg: Style,
+    /// The nine colours syntax highlighting maps onto, derived from the same
+    /// family and mode as the UI chrome.
+    pub syntax_palette: SyntaxPalette,
 }
 
 #[derive(Clone, Copy)]
@@ -266,6 +269,33 @@ struct Scheme {
     badge_bg: u32,
 }
 
+impl Scheme {
+    /// Roles: keyword/red, type/amber, function/green, variable/aqua,
+    /// untracked/green2, number/magenta, accent, ink, muted comment.
+    fn syntax_palette(&self, dark: bool) -> SyntaxPalette {
+        let rgb = |hex: u32| Rgb {
+            r: ((hex >> 16) & 0xff) as u8,
+            g: ((hex >> 8) & 0xff) as u8,
+            b: (hex & 0xff) as u8,
+        };
+        SyntaxPalette {
+            dark,
+            ansi16: false,
+            colors: [
+                rgb(self.deleted),
+                rgb(self.modified),
+                rgb(self.added),
+                rgb(self.renamed),
+                rgb(self.untracked),
+                rgb(self.conflict),
+                rgb(self.accent),
+                rgb(self.path),
+                rgb(self.dim),
+            ],
+        }
+    }
+}
+
 const VSCODE_DARK: Scheme = Scheme {
     added: 0x73c991,
     modified: 0xe2c08d,
@@ -275,7 +305,7 @@ const VSCODE_DARK: Scheme = Scheme {
     conflict: 0xc586c0,
     branch: 0x4ec9b0,
     dim: 0x858585,
-    faint: 0xa0a0a0,
+    faint: 0x6e6e6e,
     path: 0xd4d4d4,
     selected: 0x264f78,
     add_bg: 0x2b3a2f,
@@ -339,7 +369,7 @@ const KANAGAWA_DARK: Scheme = Scheme {
     conflict: 0x957fb8,
     branch: 0x7fb4ca,
     dim: 0x727169,
-    faint: 0x9a9a8f,
+    faint: 0x5e5d57,
     path: 0xdcd7ba,
     selected: 0x2d4f67,
     add_bg: 0x20342e,
@@ -403,7 +433,7 @@ const KAOLIN_DARK: Scheme = Scheme {
     conflict: 0xc678dd,
     branch: 0x61afef,
     dim: 0x8a8178,
-    faint: 0xb0a79b,
+    faint: 0x6b625a,
     path: 0xe8e0d5,
     selected: 0x3a454d,
     add_bg: 0x263425,
@@ -531,7 +561,7 @@ const EVERFOREST_DARK: Scheme = Scheme {
     conflict: 0xd699b6,
     branch: 0x83c092,
     dim: 0x859289,
-    faint: 0x9da9a0,
+    faint: 0x69756d,
     path: 0xd3c6aa,
     selected: 0x475258,
     add_bg: 0x2f4338,
@@ -595,7 +625,7 @@ const FLEXOKI_DARK: Scheme = Scheme {
     conflict: 0x8b7ec8,
     branch: 0x3aa99f,
     dim: 0x9f9d96,
-    faint: 0xb7b5ac,
+    faint: 0x7a7873,
     path: 0xcecdc3,
     selected: 0x403e3c,
     add_bg: 0x1d2a1c,
@@ -657,12 +687,16 @@ impl Theme {
     /// (so the line keeps its diff colour), and indexed terminals get the
     /// nearest cell they have rather than an escape sequence they would ignore.
     pub fn syntax(&self, rgb: Rgb) -> Option<Color> {
+        if self.depth == ColorDepth::Mono {
+            return None;
+        }
+        if self.syntax_palette.ansi16 {
+            return Some(nearest_ansi16(rgb));
+        }
         match self.depth {
             ColorDepth::Mono => None,
             ColorDepth::TrueColor => Some(Color::Rgb(rgb.r, rgb.g, rgb.b)),
-            ColorDepth::Ansi256 => Some(Color::Indexed(
-                16 + 36 * cube(rgb.r) + 6 * cube(rgb.g) + cube(rgb.b),
-            )),
+            ColorDepth::Ansi256 => Some(Color::Indexed(ansi256(rgb))),
             ColorDepth::Ansi16 => Some(nearest_ansi16(rgb)),
         }
     }
@@ -682,38 +716,37 @@ impl Theme {
             return theme;
         }
         let mode = mode.resolve();
+        let dark = mode != ThemeMode::Light;
         match family {
             ThemeFamily::Terminal => theme.terminalize(),
-            ThemeFamily::Vscode => theme.apply_scheme(if mode == ThemeMode::Light {
-                &VSCODE_LIGHT
-            } else {
-                &VSCODE_DARK
-            }),
-            ThemeFamily::Kanagawa => theme.apply_scheme(if mode == ThemeMode::Light {
-                &KANAGAWA_LIGHT
-            } else {
-                &KANAGAWA_DARK
-            }),
-            ThemeFamily::Kaolin => theme.apply_scheme(if mode == ThemeMode::Light {
-                &KAOLIN_LIGHT
-            } else {
-                &KAOLIN_DARK
-            }),
-            ThemeFamily::Gruvbox => theme.apply_scheme(if mode == ThemeMode::Light {
-                &GRUVBOX_LIGHT
-            } else {
-                &GRUVBOX_DARK
-            }),
-            ThemeFamily::Everforest => theme.apply_scheme(if mode == ThemeMode::Light {
-                &EVERFOREST_LIGHT
-            } else {
-                &EVERFOREST_DARK
-            }),
-            ThemeFamily::Flexoki => theme.apply_scheme(if mode == ThemeMode::Light {
-                &FLEXOKI_LIGHT
-            } else {
-                &FLEXOKI_DARK
-            }),
+            ThemeFamily::Vscode => {
+                theme.apply_scheme(if dark { &VSCODE_DARK } else { &VSCODE_LIGHT }, dark)
+            }
+            ThemeFamily::Kanagawa => theme.apply_scheme(
+                if dark {
+                    &KANAGAWA_DARK
+                } else {
+                    &KANAGAWA_LIGHT
+                },
+                dark,
+            ),
+            ThemeFamily::Kaolin => {
+                theme.apply_scheme(if dark { &KAOLIN_DARK } else { &KAOLIN_LIGHT }, dark)
+            }
+            ThemeFamily::Gruvbox => {
+                theme.apply_scheme(if dark { &GRUVBOX_DARK } else { &GRUVBOX_LIGHT }, dark)
+            }
+            ThemeFamily::Everforest => theme.apply_scheme(
+                if dark {
+                    &EVERFOREST_DARK
+                } else {
+                    &EVERFOREST_LIGHT
+                },
+                dark,
+            ),
+            ThemeFamily::Flexoki => {
+                theme.apply_scheme(if dark { &FLEXOKI_DARK } else { &FLEXOKI_LIGHT }, dark)
+            }
         }
         theme
     }
@@ -726,9 +759,9 @@ impl Theme {
         if self.depth == ColorDepth::Mono {
             return;
         }
-        // UI accents use the terminal's own ANSI slots, while syntax keeps the
-        // detected colour depth: snapping every token to one of 16 slots turned
-        // comments and keywords into a random red/green/blue jumble.
+        // UI accents use the terminal's own ANSI slots, and syntax is mapped to
+        // those same slots so it follows the terminal palette instead of using
+        // a fixed Gruvbox palette.
         let fg = |color: Color| Style::default().fg(color);
         self.added = fg(Color::Green);
         self.modified = fg(Color::Yellow);
@@ -782,11 +815,12 @@ impl Theme {
             .fg(Color::Black)
             .bg(Color::Yellow)
             .add_modifier(Modifier::BOLD);
+        self.syntax_palette = SyntaxPalette::terminal();
     }
 
     /// Apply one family's RGB scheme, quantising each colour to the terminal's
     /// actual depth (truecolor, 256-colour cube, ANSI-16 or mono fallback).
-    fn apply_scheme(&mut self, scheme: &Scheme) {
+    fn apply_scheme(&mut self, scheme: &Scheme, dark: bool) {
         if self.depth == ColorDepth::Mono {
             return;
         }
@@ -821,9 +855,11 @@ impl Theme {
         self.faint = fg(scheme.faint);
         self.path = fg(scheme.path);
         self.selected = Style::default()
+            .fg(color(scheme.path))
             .bg(color(scheme.selected))
             .add_modifier(Modifier::BOLD);
         self.group = Style::default().add_modifier(Modifier::BOLD);
+        self.syntax_palette = scheme.syntax_palette(dark);
         self.add_bg = tint(scheme.add_bg);
         self.del_bg = tint(scheme.del_bg);
         self.add_word = emphasis(scheme.add_word);
@@ -1120,6 +1156,7 @@ impl Theme {
                     Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
                 }
             },
+            syntax_palette: SyntaxPalette::gruvbox(true),
         }
     }
 
@@ -1137,12 +1174,46 @@ impl Theme {
     }
 }
 
-/// The 6×6×6 colour cube of the 256-colour palette.
-fn cube(value: u8) -> u8 {
-    match value {
-        0..=47 => 0,
-        48..=114 => 1,
-        _ => (value - 35) / 40,
+/// Quantize an RGB colour into the full xterm 256 palette: the 6×6×6 cube
+/// plus the 24-step grayscale ramp (232-255). Using the cube alone turns
+/// muted dark surfaces into saturated colours such as #5f5f00.
+fn ansi256(rgb: Rgb) -> u8 {
+    const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let nearest_level = |value: u8| -> usize {
+        LEVELS
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, level)| (i32::from(value) - i32::from(**level)).abs())
+            .map(|(index, _)| index)
+            .unwrap_or(0)
+    };
+    let dist = |a: u8, b: u8, c: u8, p: (u8, u8, u8)| -> i32 {
+        let dr = i32::from(a) - i32::from(p.0);
+        let dg = i32::from(b) - i32::from(p.1);
+        let db = i32::from(c) - i32::from(p.2);
+        dr * dr + dg * dg + db * db
+    };
+    let (ri, gi, bi) = (
+        nearest_level(rgb.r),
+        nearest_level(rgb.g),
+        nearest_level(rgb.b),
+    );
+    let cube_index = 16 + 36 * ri + 6 * gi + bi;
+    let cube_distance = dist(rgb.r, rgb.g, rgb.b, (LEVELS[ri], LEVELS[gi], LEVELS[bi]));
+    let mut best_gray = 232u8;
+    let mut best_distance = i32::MAX;
+    for step in 0..24u8 {
+        let value = 8 + 10 * step;
+        let distance = dist(rgb.r, rgb.g, rgb.b, (value, value, value));
+        if distance < best_distance {
+            best_distance = distance;
+            best_gray = 232 + step;
+        }
+    }
+    if best_distance < cube_distance {
+        best_gray
+    } else {
+        cube_index as u8
     }
 }
 
@@ -1155,9 +1226,7 @@ fn scheme_color(depth: ColorDepth, hex: u32) -> Color {
     match depth {
         ColorDepth::Mono => Color::Reset,
         ColorDepth::TrueColor => Color::Rgb(rgb.r, rgb.g, rgb.b),
-        ColorDepth::Ansi256 => {
-            Color::Indexed(16 + 36 * cube(rgb.r) + 6 * cube(rgb.g) + cube(rgb.b))
-        }
+        ColorDepth::Ansi256 => Color::Indexed(ansi256(rgb)),
         ColorDepth::Ansi16 => nearest_ansi16(rgb),
     }
 }
@@ -1288,14 +1357,35 @@ mod tests {
         assert!(theme.del_bg.bg.is_some());
         assert!(theme.add_word.bg.is_some());
         assert!(theme.del_word.bg.is_some());
-        // Syntax keeps the terminal's detected colour depth instead of being
-        // crushed into 16 slots.
+        // Terminal syntax follows the terminal's ANSI slots rather than fixed
+        // RGB hues, so it matches the UI palette.
         let syntax = theme.syntax(Rgb {
             r: 0x73,
             g: 0xc9,
             b: 0x91,
         });
-        assert_eq!(syntax, Some(Color::Rgb(0x73, 0xc9, 0x91)));
+        assert!(matches!(syntax, Some(Color::Indexed(index)) if index < 16));
+    }
+
+    #[test]
+    fn ansi256_uses_the_grayscale_ramp_for_muted_darks() {
+        assert_eq!(
+            scheme_color(ColorDepth::Ansi256, 0x28_2828),
+            Color::Indexed(235)
+        );
+        assert_eq!(
+            scheme_color(ColorDepth::Ansi256, 0x32_302f),
+            Color::Indexed(236)
+        );
+        assert_eq!(
+            scheme_color(ColorDepth::Ansi256, 0x2d_353b),
+            Color::Indexed(236)
+        );
+        // Saturated accents still use the colour cube.
+        assert_eq!(
+            scheme_color(ColorDepth::Ansi256, 0xfb_4934),
+            Color::Indexed(203)
+        );
     }
 
     #[test]
@@ -1304,6 +1394,44 @@ mod tests {
         // `Always` must ignore NO_COLOR; it may still resolve to Ansi16 on a
         // dumb TERM, which is fine — the point is that it never returns Mono.
         assert_ne!(detect(ColorMode::Always), ColorDepth::Mono);
+    }
+
+    #[test]
+    fn syntax_palette_follows_family_mode_and_selected_foreground() {
+        let vscode = Theme::with_theme(ColorDepth::TrueColor, ThemeFamily::Vscode, ThemeMode::Dark);
+        let flexoki =
+            Theme::with_theme(ColorDepth::TrueColor, ThemeFamily::Flexoki, ThemeMode::Dark);
+        let light = Theme::with_theme(ColorDepth::TrueColor, ThemeFamily::Vscode, ThemeMode::Light);
+        assert_ne!(vscode.syntax_palette, flexoki.syntax_palette);
+        assert!(vscode.syntax_palette.dark);
+        assert!(!light.syntax_palette.dark);
+        assert_ne!(vscode.syntax_palette, light.syntax_palette);
+        assert_eq!(vscode.selected.fg, Some(Color::Rgb(0xd4, 0xd4, 0xd4)));
+    }
+
+    #[test]
+    fn dark_faint_is_dimmer_than_dim() {
+        fn luminance(style: Style) -> u32 {
+            let Some(Color::Rgb(r, g, b)) = style.fg else {
+                return 0;
+            };
+            u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114
+        }
+        for family in [
+            ThemeFamily::Vscode,
+            ThemeFamily::Kanagawa,
+            ThemeFamily::Kaolin,
+            ThemeFamily::Gruvbox,
+            ThemeFamily::Everforest,
+            ThemeFamily::Flexoki,
+        ] {
+            let theme = Theme::with_theme(ColorDepth::TrueColor, family, ThemeMode::Dark);
+            assert!(
+                luminance(theme.faint) < luminance(theme.dim),
+                "{} faint should be below dim",
+                family.name()
+            );
+        }
     }
 
     #[test]

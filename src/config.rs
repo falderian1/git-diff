@@ -1,6 +1,6 @@
 //! Settings that survive a restart.
 //!
-//! There are ten of them and they are all on one screen (` , `), because a
+//! There are nine of them and they are all on one screen (` , `), because a
 //! terminal app that needs a config file edited by hand to change a colour is a
 //! bad terminal app. The file is:
 //!
@@ -12,14 +12,14 @@
 //! A missing file is not an error — that is what a fresh install looks like.
 //! A *broken* file is not fatal either: it becomes a warning in the footer plus
 //! the defaults, because refusing to start over a typo would be worse than
-//! ignoring the typo. Flags win over the file, so a one-off `--layout tree`
+//! ignoring the typo. Flags win over the file, so a one-off `--color always`
 //! never rewrites what you chose.
 
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::cli::{Cli, ColorMode, FocusStyle, Layout};
+use crate::cli::{Cli, ColorMode, FocusStyle};
 use crate::diff::view::Layout as DiffLayout;
 use crate::term::theme::{ThemeFamily, ThemeMode};
 
@@ -36,8 +36,6 @@ pub enum LegacyPalette {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Flat list or directory tree in the changes pane.
-    pub layout: Layout,
     /// Diff pane: side by side, like the editor, or inline.
     pub diff_layout: DiffLayout,
     /// Auto (honour `NO_COLOR`), always, or never.
@@ -69,7 +67,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            layout: Layout::Flat,
             diff_layout: DiffLayout::Split,
             color: ColorMode::Auto,
             theme: ThemeFamily::Terminal,
@@ -88,9 +85,6 @@ impl Default for Config {
 impl Config {
     /// Overlay the command line: what the user typed beats what the file says.
     pub fn merge(mut self, cli: &Cli) -> Self {
-        if let Some(layout) = cli.layout {
-            self.layout = layout;
-        }
         if let Some(color) = cli.color {
             self.color = color;
         }
@@ -122,7 +116,6 @@ impl Config {
 /// One row of the settings screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
-    Layout,
     DiffLayout,
     Color,
     Theme,
@@ -135,8 +128,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 10] = [
-        Setting::Layout,
+    pub const ALL: [Setting; 9] = [
         Setting::DiffLayout,
         Setting::Color,
         Setting::Theme,
@@ -150,7 +142,6 @@ impl Setting {
 
     pub fn label(self) -> &'static str {
         match self {
-            Setting::Layout => "file list",
             Setting::DiffLayout => "diff pane",
             Setting::Color => "colour",
             Setting::Theme => "theme",
@@ -166,7 +157,6 @@ impl Setting {
     /// One word, for a bar that has to fit six settings on a line.
     pub fn short(self) -> &'static str {
         match self {
-            Setting::Layout => "list",
             Setting::DiffLayout => "diff",
             Setting::Color => "colour",
             Setting::Theme => "theme",
@@ -181,7 +171,6 @@ impl Setting {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Setting::Layout => "one flat list, or folders that fold",
             Setting::DiffLayout => "side by side, or inline",
             Setting::Color => "auto follows NO_COLOR and TERM",
             Setting::Theme => "vscode, kanagawa, kaolin, gruvbox, everforest, flexoki, terminal",
@@ -196,10 +185,6 @@ impl Setting {
 
     pub fn value(self, config: &Config) -> &'static str {
         match self {
-            Setting::Layout => match config.layout {
-                Layout::Flat => "flat",
-                Layout::Tree => "tree",
-            },
             Setting::DiffLayout => match config.diff_layout {
                 DiffLayout::Split => "split",
                 DiffLayout::Inline => "inline",
@@ -231,12 +216,6 @@ impl Setting {
     /// Move to the next value, wrapping. `true` when anything changed.
     pub fn next(self, config: &mut Config) -> bool {
         match self {
-            Setting::Layout => {
-                config.layout = match config.layout {
-                    Layout::Flat => Layout::Tree,
-                    Layout::Tree => Layout::Flat,
-                }
-            }
             Setting::DiffLayout => config.diff_layout = config.diff_layout.next(),
             Setting::Color => {
                 config.color = match config.color {
@@ -382,7 +361,6 @@ mod tests {
     fn defaults_round_trip_through_a_file() {
         let path = temp("round-trip");
         let config = Config {
-            layout: Layout::Tree,
             diff_layout: DiffLayout::Inline,
             color: ColorMode::Never,
             syntax: false,
@@ -405,7 +383,7 @@ mod tests {
     #[test]
     fn a_broken_file_warns_once_and_falls_back() {
         let path = temp("broken");
-        std::fs::write(&path, "layout = \"sideways\"\n").expect("write");
+        std::fs::write(&path, "diff_layout = \"sideways\"\n").expect("write");
         let (config, warning) = load(Some(&path));
         assert_eq!(config, Config::default());
         let warning = warning.expect("a broken file should say so");
@@ -422,10 +400,12 @@ mod tests {
     #[test]
     fn unknown_keys_are_ignored_so_an_old_build_can_read_a_new_file() {
         let path = temp("unknown");
+        // `layout` is a removed tree/flat switch: old files carrying it must
+        // still load cleanly, with the default flat behaviour.
         std::fs::write(&path, "layout = \"tree\"\nfrom_the_future = 1\n").expect("write");
         let (config, warning) = load(Some(&path));
         assert_eq!(warning, None);
-        assert_eq!(config.layout, Layout::Tree);
+        assert_eq!(config, Config::default());
     }
 
     #[test]
@@ -438,11 +418,6 @@ mod tests {
         assert_eq!(Setting::Color.value(&config), "never");
         Setting::Color.next(&mut config);
         assert_eq!(Setting::Color.value(&config), "auto");
-
-        Setting::Layout.next(&mut config);
-        assert_eq!(Setting::Layout.value(&config), "tree");
-        Setting::Layout.previous(&mut config);
-        assert_eq!(Setting::Layout.value(&config), "flat");
 
         Setting::DiffLayout.next(&mut config);
         assert_eq!(Setting::DiffLayout.value(&config), "inline");

@@ -25,7 +25,6 @@
                       │   e         open the file in $EDITOR                                     │
                       │   B         blame the file                                               │
                       │   c / a     commit / amend                                               │
-                      │   t         tree or flat list                                            │
                       │   Ctrl+Z    undo the last commit                                         │
                       │   Ctrl+K    cancel queued writes                                         │
                       │   r         refresh                                                      │
@@ -35,5 +34,6 @@
                       │   ?, F2     this help                                                    │
                       │   :         command palette (type a name, Enter to run)                  │
                       │   Ctrl+P    fuzzy jump: files · commits · refs · commands                │
-                      │   j/k scroll  ·  1/9  ·  / search  ·  y copy  ·  ? or esc closes         │
+                      │   Ctrl+O    switch between recently opened repositories                  │
+                      │   j/k scroll  ·  1/8  ·  / search  ·  y copy  ·  ? or esc closes         │
                       └──────────────────────────────────────────────────────────────────────────┘

@@ -7,17 +7,16 @@
                                  2  name = "demo"
                                 ▌3- version = "0.1.0"
  ✓ Commit         3 files +2 │⌄  3+ version = "0.2.0"
- STAGED CHANGES  3        − ⋯    4  edition = "2021"
-   Cargo.toml          +1 + × M  5  license = "MIT"
+ STAGED CHANGES  3        [−]    4  edition = "2021"
+   Cargo.toml      +1 [+] [×] M  5  license = "MIT"
   README.md               +1 M   6  description = "demo crate"
   core.rs src  <- src/lib.rs R    ⋯ 3 unchanged lines 7–9 — f shows the whole file
                         ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
- CHANGES  2             │   file list       flat       one flat list, or folders that fold     │
-  Cargo.toml           +│ › diff pane       inline     side by side, or inline                 │
-                        │   colour          never      auto follows NO_COLOR and TERM          │
+ CHANGES  2             │ › diff pane       inline     side by side, or inline                 │
+  Cargo.toml           +│   colour          never      auto follows NO_COLOR and TERM          │
                         │   theme           terminal   vscode, kanagawa, kaolin, gruvbox, eve… │
-  notes.txt             │   mode            auto       dark, light, or auto from COLORFGBG     │
-                        │   syntax colours  on         highlight code, lazily parsed           │
+                        │   mode            auto       dark, light, or auto from COLORFGBG     │
+  notes.txt             │   syntax colours  on         highlight code, lazily parsed           │
                         │   watch files     on         refresh when files change               │
                         │   minimap         off        one-column change-tick ruler at the ri… │
                         │   colorblind      off        symbols and underlines instead of colo… │
@@ -36,5 +35,6 @@
 
 
 
+
  j/k move  space stage  c commi
-Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  W ws  T wrap  | layout  /
+Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  |

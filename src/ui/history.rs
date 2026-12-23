@@ -455,7 +455,6 @@ pub(crate) fn truncate(text: &str, width: usize) -> String {
 
 pub(crate) fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     app.history_height = area.height.saturating_sub(1) as usize;
-    let theme = app.theme;
     let header_area = Rect { height: 1, ..area };
     let body = Rect {
         y: area.y + 1,
@@ -466,18 +465,26 @@ pub(crate) fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     // second, nothing else.
     let focused = app.focus == crate::app::Focus::Inspector;
     if app.zoomed {
-        let Some(inspector) = app.history.inspector.as_mut() else {
-            return;
-        };
-        draw_inspector_header(frame, inspector, &theme, header_area, focused);
-        diffpane::draw_patch(
-            frame,
-            inspector.patch.as_mut(),
-            &theme,
-            body,
-            "No file selected.",
-            focused,
-            app.config.minimap,
+        let mut hits = Vec::new();
+        {
+            let Some(inspector) = app.history.inspector.as_mut() else {
+                return;
+            };
+            draw_inspector_header(frame, inspector, &app.theme, header_area, focused);
+            diffpane::draw_patch(
+                frame,
+                inspector.patch.as_mut(),
+                &app.theme,
+                body,
+                "No file selected.",
+                focused,
+                app.config.minimap,
+                &mut hits,
+            );
+        }
+        app.mouse_hits.extend(
+            hits.into_iter()
+                .map(|(rect, row)| (rect, crate::app::MouseAction::InspectorDiffRow(row))),
         );
         return;
     }
@@ -500,22 +507,44 @@ pub(crate) fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
     // The seam samples the patch, so it must be drawn before the inspector is
     // borrowed mutably for its own columns.
     divider(frame, columns[1], on_files, app);
-    let Some(inspector) = app.history.inspector.as_mut() else {
-        return;
-    };
-    draw_inspector_header(frame, inspector, &theme, header_area, true);
-    draw_inspector_side(frame, inspector, &theme, files_area, on_files);
-    diffpane::draw_patch(
-        frame,
-        inspector.patch.as_mut(),
-        &theme,
-        patch_area,
-        "No file selected.",
-        focused,
-        app.config.minimap,
+    let mut diff_hits = Vec::new();
+    let mut file_hits = Vec::new();
+    {
+        let Some(inspector) = app.history.inspector.as_mut() else {
+            return;
+        };
+        draw_inspector_header(frame, inspector, &app.theme, header_area, true);
+        draw_inspector_side(
+            frame,
+            inspector,
+            &app.theme,
+            files_area,
+            on_files,
+            &mut file_hits,
+        );
+        diffpane::draw_patch(
+            frame,
+            inspector.patch.as_mut(),
+            &app.theme,
+            patch_area,
+            "No file selected.",
+            focused,
+            app.config.minimap,
+            &mut diff_hits,
+        );
+    }
+    app.mouse_hits.extend(
+        diff_hits
+            .into_iter()
+            .map(|(rect, row)| (rect, crate::app::MouseAction::InspectorDiffRow(row))),
     );
-    focus_treatment(frame, columns[0], on_files, style, &theme);
-    focus_treatment(frame, columns[2], !on_files, style, &theme);
+    app.mouse_hits.extend(
+        file_hits
+            .into_iter()
+            .map(|(rect, row)| (rect, crate::app::MouseAction::InspectorFileRow(row))),
+    );
+    focus_treatment(frame, columns[0], on_files, style, &app.theme);
+    focus_treatment(frame, columns[2], !on_files, style, &app.theme);
 }
 
 fn draw_inspector_header(
@@ -556,6 +585,7 @@ fn draw_inspector_side(
     theme: &Theme,
     area: Rect,
     focused: bool,
+    hits: &mut Vec<(Rect, usize)>,
 ) {
     let [strip, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     let mut title = vec![Span::styled(if focused { "▌ " } else { "  " }, theme.title)];
@@ -640,6 +670,16 @@ fn draw_inspector_side(
         .offset
         .min(detail.files.len().saturating_sub(visible));
     for (index, file) in detail.files.iter().enumerate().skip(start).take(visible) {
+        let line_y = area.y + lines.len() as u16;
+        hits.push((
+            Rect {
+                x: area.x,
+                y: line_y,
+                width: area.width,
+                height: 1,
+            },
+            index,
+        ));
         let selected = index == inspector.selected;
         let flag = if file.binary {
             "B"

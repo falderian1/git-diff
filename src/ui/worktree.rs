@@ -12,6 +12,18 @@ use crate::git::numstat::Stat;
 use crate::git::status::Kind;
 use crate::term::theme::Theme;
 
+/// The selected row's staging buttons. Kept here so the visible glyphs and
+/// the click targets in `layout::record_action_hits` cannot drift apart.
+pub const ROW_ACTIONS: &str = "[+] [×] ";
+/// Columns from the sidebar's right edge to the start of each 3-cell button.
+pub const ROW_STAGE_FROM_RIGHT: u16 = 9;
+pub const ROW_DISCARD_FROM_RIGHT: u16 = 5;
+pub const ROW_ACTION_WIDTH: u16 = 3;
+/// Section-header staging controls (`[−]` unstage, `[+]` stage) are four cells.
+pub const SECTION_UNSTAGE_ACTION: &str = "[−] ";
+pub const SECTION_STAGE_ACTION: &str = "[+] ";
+pub const SECTION_ACTION_WIDTH: u16 = 4;
+
 /// The VS Code-style single list: no strip row of its own — the sidebar head
 /// (title, branch, commit box) is drawn by the layout above this list, the
 /// way the SCM panel carries its own header. Filter and mark state still
@@ -275,8 +287,8 @@ fn list_lines(
                         Span::styled(format!(" {shown} "), theme.dim.patch(theme.chip_bg)),
                     ];
                     let action = match group {
-                        Group::Staged => "− ⋯ ",
-                        Group::Changes => "+ ⋯ ",
+                        Group::Staged => SECTION_UNSTAGE_ACTION,
+                        Group::Changes => SECTION_STAGE_ACTION,
                         _ => "",
                     };
                     let right = if action.is_empty() {
@@ -298,43 +310,7 @@ fn list_lines(
                 row_lines.push(lines.len());
                 lines.push(with_cursor(spans, right, false, theme, width, vscode));
             }
-            Row::Dir {
-                group,
-                path,
-                depth,
-                count,
-                open,
-            } => {
-                // Directories are what the tree exists for: the arrow says
-                // whether it is folded, and the count says what folding hides.
-                let marked = app
-                    .marked
-                    .iter()
-                    .any(|mark| mark.group == *group && mark.path.starts_with(&format!("{path}/")));
-                let name = path.rsplit('/').next().unwrap_or(path);
-                let mut spans = vec![
-                    if marked {
-                        Span::styled("* ", theme.title)
-                    } else {
-                        Span::raw("  ")
-                    },
-                    Span::raw("  ".repeat(*depth)),
-                    Span::styled(if *open { "▾ " } else { "▸ " }, theme.dim),
-                    Span::styled(format!("{name}/"), theme.group),
-                    Span::styled(format!(" {count}"), theme.dim),
-                ];
-                if !marked && app.marked.iter().any(|mark| mark.group == *group) {
-                    spans.push(Span::styled(" ", theme.dim));
-                }
-                let right = if vscode {
-                    Vec::new()
-                } else {
-                    counts(app.stat_of(path, *group, true), theme)
-                };
-                row_lines.push(lines.len());
-                lines.push(with_cursor(spans, right, selected, theme, width, vscode));
-            }
-            Row::Entry { index, depth } => {
+            Row::Entry { index } => {
                 let entry = &app.snapshot.entries[*index];
                 let indicator = entry.indicator();
                 // A one-character mark column: the list highlight is invisible
@@ -347,24 +323,12 @@ fn list_lines(
                     .marked
                     .iter()
                     .any(|mark| mark.path == entry.path && Some(mark.group) == group);
-                // In the tree the directory above already names the path, so
-                // only the leaf is drawn, indented under its folder. Flat keeps
-                // the whole path, which is what makes a rename readable there.
-                let name = match app.layout {
-                    crate::cli::Layout::Flat => entry.path.clone(),
-                    crate::cli::Layout::Tree => entry
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .unwrap_or(&entry.path)
-                        .to_owned(),
-                };
                 let mut spans = if vscode {
                     // VS Code's row, without the icon/extension chip: the
-                    // mark prefix, indentation, bright basename, directory dim
-                    // after it and the status letter at the edge. Line counts
-                    // leave the row (the editor head carries them); the mark
-                    // prefix stays so a marked file is visible in a text dump.
+                    // mark prefix, bright basename, directory dim after it and
+                    // the status letter at the edge. Line counts leave the row
+                    // (the editor head carries them); the mark prefix stays so
+                    // a marked file is visible in a text dump.
                     let leaf = entry
                         .path
                         .rsplit('/')
@@ -377,11 +341,9 @@ fn list_lines(
                         } else {
                             Span::raw("  ")
                         },
-                        Span::raw("  ".repeat(*depth)),
                         Span::styled(leaf.clone(), theme.path),
                     ];
-                    if app.layout == crate::cli::Layout::Flat
-                        && let Some(dir) = entry.path.rsplit_once('/').map(|(dir, _)| dir)
+                    if let Some(dir) = entry.path.rsplit_once('/').map(|(dir, _)| dir)
                         && !dir.is_empty()
                     {
                         spans.push(Span::styled(format!(" {dir}"), theme.dim));
@@ -394,10 +356,9 @@ fn list_lines(
                         } else {
                             Span::raw("  ")
                         },
-                        Span::raw("  ".repeat(*depth)),
                         Span::styled(indicator.to_string(), theme.for_status(indicator)),
                         Span::raw(" "),
-                        Span::styled(name.clone(), theme.path),
+                        Span::styled(entry.path.clone(), theme.path),
                     ]
                 };
 
@@ -415,9 +376,9 @@ fn list_lines(
                     // `+3 −1` beside a file in an editor's SCM view; hover
                     // actions stay at the tail so their click targets do not
                     // move. The selected row is the hovered one.
-                    let mut right = counts(app.stat_of(&entry.path, side, false), theme);
+                    let mut right = counts(app.stat_of(&entry.path, side), theme);
                     if selected {
-                        right.push(Span::styled("+ × ", theme.dim));
+                        right.push(Span::styled(ROW_ACTIONS, theme.dim));
                     }
                     right.push(Span::styled(
                         indicator.to_string(),
@@ -425,7 +386,7 @@ fn list_lines(
                     ));
                     right
                 } else {
-                    counts(app.stat_of(&entry.path, side, false), theme)
+                    counts(app.stat_of(&entry.path, side), theme)
                 };
                 row_lines.push(lines.len());
                 lines.push(with_cursor(spans, right, selected, theme, width, vscode));

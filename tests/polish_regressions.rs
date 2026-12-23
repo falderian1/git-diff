@@ -6,7 +6,7 @@ use std::process::Command;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use git_diff::app::{App, Place, Resolver};
-use git_diff::cli::{Cli, ColorMode, Layout};
+use git_diff::cli::{Cli, ColorMode};
 use git_diff::git::Repo;
 use git_diff::merge::Choice;
 
@@ -69,7 +69,6 @@ impl Fixture {
             path: self.root.clone(),
             frame: true,
             keys: keys.map(str::to_owned),
-            layout: Some(Layout::Flat),
             color: Some(ColorMode::Never),
             no_syntax: true,
             config,
@@ -195,7 +194,7 @@ fn frame_ignores_the_settings_file() {
     let f = Fixture::new();
     let dir = tempfile::tempdir().expect("config dir");
     let config = dir.path().join("config.toml");
-    fs::write(&config, "layout = \"sideways\"\n").expect("broken settings");
+    fs::write(&config, "diff_layout = \"sideways\"\n").expect("broken settings");
     let cli = f.cli(None, Some(config), false);
     let frame =
         git_diff::render_frame(&cli, Repo::discover(&f.root).expect("repo")).expect("frame");
@@ -385,7 +384,6 @@ fn composer_highlights_the_active_field_before_typing() {
         path: f.root.clone(),
         frame: false,
         keys: None,
-        layout: Some(Layout::Flat),
         color: Some(ColorMode::Always),
         no_syntax: true,
         config: None,

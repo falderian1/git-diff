@@ -10,7 +10,7 @@ use std::process::Command;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use git_diff::app::App;
-use git_diff::cli::{Cli, ColorMode, Layout};
+use git_diff::cli::{Cli, ColorMode};
 
 struct Fixture {
     _temp: tempfile::TempDir,
@@ -53,15 +53,10 @@ impl Fixture {
     }
 
     fn frame(&self, keys: &str) -> String {
-        self.frame_with(keys, None)
-    }
-
-    fn frame_with(&self, keys: &str, layout: Option<Layout>) -> String {
         let cli = Cli {
             path: self.root.clone(),
             frame: true,
             keys: Some(keys.to_owned()),
-            layout,
             color: Some(ColorMode::Never),
             no_syntax: true,
             config: None,
@@ -79,7 +74,6 @@ impl Fixture {
             path: self.root.clone(),
             frame: true,
             keys: None,
-            layout: None,
             color: Some(ColorMode::Never),
             no_syntax: true,
             config: None,
@@ -151,60 +145,6 @@ fn a_failed_stage_keeps_the_marks() {
 }
 
 #[test]
-fn folding_a_directory_keeps_the_cursor_in_its_section() {
-    let fixture = Fixture::new();
-    fs::create_dir_all(fixture.root.join("src")).expect("src dir");
-    fs::write(fixture.root.join("src/a.txt"), "one\n").expect("tracked file");
-    git(&fixture.root, &["add", "src/a.txt"]);
-    git(&fixture.root, &["commit", "-m", "add a"]);
-    // MM: staged and unstaged copies of the same path, so both sections have
-    // a `src/` row. Folding the Changes one must not jump to Staged.
-    fs::write(fixture.root.join("src/a.txt"), "two\n").expect("worktree edit");
-    git(&fixture.root, &["add", "src/a.txt"]);
-    fs::write(fixture.root.join("src/a.txt"), "three\n").expect("second edit");
-
-    let frame = fixture.frame_with("t,G,k,enter", None);
-    assert!(
-        frame.contains("▸ src/") || frame.contains("▾ src/"),
-        "the directory row should still be on screen:\n{frame}"
-    );
-    // The cursor must stay on the Changes section's row; a path-only restore
-    // would leave it on Staged's `src/` and the next Enter would fold that.
-    // Staged comes first and stays open; the Changes directory is folded.
-    let mut lines = frame
-        .lines()
-        .skip_while(|line| !line.contains("CHANGES") || line.contains("STAGED CHANGES"))
-        .skip(1);
-    let changes_row = lines.find(|line| line.contains("src/")).unwrap_or_default();
-    assert!(
-        changes_row.contains('▸'),
-        "the cursor should remain in the Changes section and fold its src/:\n{frame}"
-    );
-}
-
-#[test]
-fn directory_marks_respect_the_name_filter() {
-    let fixture = Fixture::new();
-    fs::create_dir_all(fixture.root.join("docs")).expect("docs dir");
-    fs::write(fixture.root.join("docs/a.txt"), "a\n").expect("visible file");
-    fs::write(fixture.root.join("docs/b.txt"), "b\n").expect("hidden file");
-    fs::write(fixture.root.join("top.txt"), "top\n").expect("top file");
-
-    // Filter to `a`, mark the visible docs directory, then stage. The hidden
-    // docs/b.txt must not be picked up by the directory action.
-    let frame = fixture.frame_with("t,/,a,enter,m,space", None);
-    let status = git_out(&fixture.root, &["status", "--porcelain"]);
-    assert!(
-        status.contains("A  docs/a.txt"),
-        "the visible file should be staged:\n{status}\n{frame}"
-    );
-    assert!(
-        status.contains("?? docs/b.txt"),
-        "the filtered-out file must not be staged:\n{status}\n{frame}"
-    );
-}
-
-#[test]
 fn a_palette_command_runs_while_a_diff_search_is_open() {
     let fixture = Fixture::new();
     fs::write(fixture.root.join("notes.txt"), "notes\n").expect("untracked file");
@@ -266,19 +206,6 @@ fn mark_anchor_follows_its_file_through_a_quiet_refresh() {
         other => panic!("anchor should stay on a file row: {other:?}"),
     };
     assert_eq!(anchor_path, "z.txt", "the anchor must still mark z.txt");
-}
-
-#[test]
-fn uppercase_directories_sort_case_insensitively() {
-    let fixture = Fixture::new();
-    for dir in ["Zed", "alpha"] {
-        fs::create_dir_all(fixture.root.join(dir)).expect("dir");
-        fs::write(fixture.root.join(dir).join("one.rs"), "pub fn one() {}\n").expect("file");
-    }
-    let frame = fixture.frame_with("", Some(Layout::Tree));
-    let alpha = frame.find("alpha").expect("alpha row");
-    let zed = frame.find("Zed").expect("Zed row");
-    assert!(alpha < zed, "alpha/ must sort before Zed/:\n{frame}");
 }
 
 fn git_out(cwd: &Path, args: &[&str]) -> String {

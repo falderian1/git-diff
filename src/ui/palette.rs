@@ -72,11 +72,6 @@ pub const COMMANDS: &[Command] = &[
         keys: &["r"],
     },
     Command {
-        label: "toggle file tree",
-        shown: "t",
-        keys: &["1", "t"],
-    },
-    Command {
         label: "filter files by path",
         shown: "/",
         keys: &["1", "/"],
@@ -155,8 +150,8 @@ pub fn matches(query: &str, command: &Command) -> bool {
         .all(|wanted| chars.any(|have| have == wanted))
 }
 
-pub fn draw(frame: &mut Frame, app: &App, query: &str, selected: usize, area: Rect) {
-    let theme = &app.theme;
+pub fn draw(frame: &mut Frame, app: &mut App, query: &str, selected: usize, area: Rect) {
+    let theme = app.theme;
     let width = area.width.saturating_sub(6).min(68);
     let height = area.height.saturating_sub(6).min(18);
     let panel = Rect {
@@ -171,6 +166,10 @@ pub fn draw(frame: &mut Frame, app: &App, query: &str, selected: usize, area: Re
         .title(Span::styled(" command  ·  esc closes ", theme.path));
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
+    app.mouse_hits.push((
+        Rect { height: 1, ..panel },
+        crate::app::MouseAction::CloseOverlay,
+    ));
 
     let found: Vec<&Command> = COMMANDS
         .iter()
@@ -185,7 +184,8 @@ pub fn draw(frame: &mut Frame, app: &App, query: &str, selected: usize, area: Re
         Span::styled("_", theme.dim),
     ]));
     for (offset, command) in found.iter().skip(start).take(shown).enumerate() {
-        let style = if start + offset == selected {
+        let index = start + offset;
+        let style = if index == selected {
             theme.selected
         } else {
             theme.dim
@@ -195,6 +195,15 @@ pub fn draw(frame: &mut Frame, app: &App, query: &str, selected: usize, area: Re
             Span::styled(label, style),
             Span::styled(command.shown.to_owned(), theme.path),
         ]));
+        app.mouse_hits.push((
+            Rect {
+                x: inner.x,
+                y: inner.y + 1 + offset as u16,
+                width: inner.width,
+                height: 1,
+            },
+            crate::app::MouseAction::OverlayRow(index),
+        ));
     }
     frame.render_widget(Paragraph::new(lines), inner);
 

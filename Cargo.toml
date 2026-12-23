@@ -17,6 +17,13 @@ unicode-width = "0.2"
 unicode-segmentation = "1"
 # Signal handlers for terminal restoration (SIGTERM/SIGHUP)
 libc = "0.2"
+# GUI (optional native desktop shell)
+eframe = { version = "0.36", optional = true, default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "wayland",
+    "x11",
+] }
 # CLI
 clap = { version = "4.6", features = ["derive"] }
 # Diff
@@ -36,6 +43,12 @@ two-face = { version = "0.5", optional = true }
 [features]
 default = ["syntax"]
 syntax = ["dep:syntect", "dep:two-face"]
+gui = ["dep:eframe"]
+
+[[bin]]
+name = "git-diff-gui"
+path = "src/bin/git-diff-gui.rs"
+required-features = ["gui"]
 
 [dev-dependencies]
 tempfile = "3"

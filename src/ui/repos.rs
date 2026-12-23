@@ -25,12 +25,12 @@ fn parent(path: &std::path::Path) -> String {
         .unwrap_or_default()
 }
 
-pub fn draw(frame: &mut Frame, app: &App, selected: usize, area: Rect) {
-    let theme = &app.theme;
+pub fn draw(frame: &mut Frame, app: &mut App, selected: usize, area: Rect) {
+    let theme = app.theme;
     let width = area.width.saturating_sub(8).min(78);
     let height = (app.recent_repos.len() as u16 + 5)
-        .min(area.height.saturating_sub(4))
-        .max(7);
+        .min(area.height.saturating_sub(4).max(3))
+        .min(area.height);
     let panel = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
@@ -51,6 +51,10 @@ pub fn draw(frame: &mut Frame, app: &App, selected: usize, area: Rect) {
     if inner.height == 0 || inner.width < 4 {
         return;
     }
+    app.mouse_hits.push((
+        Rect { height: 1, ..panel },
+        crate::app::MouseAction::CloseOverlay,
+    ));
 
     let current = std::fs::canonicalize(app.repo.workdir()).ok();
     let rows = inner.height.saturating_sub(2) as usize;
@@ -101,6 +105,15 @@ pub fn draw(frame: &mut Frame, app: &App, selected: usize, area: Rect) {
             ));
         }
         lines.push(Line::from(spans).style(theme.panel));
+        app.mouse_hits.push((
+            Rect {
+                x: inner.x,
+                y: inner.y + (index - start) as u16,
+                width: inner.width,
+                height: 1,
+            },
+            crate::app::MouseAction::OverlayRow(index),
+        ));
     }
     frame.render_widget(Paragraph::new(lines).style(theme.panel), inner);
 

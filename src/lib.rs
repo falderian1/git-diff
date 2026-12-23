@@ -10,13 +10,14 @@ pub mod config;
 pub mod diff;
 pub mod editor;
 pub mod git;
+#[cfg(feature = "gui")]
+pub mod gui;
 pub mod history;
 pub mod merge;
 pub mod session;
 pub mod stash;
 pub mod syntax;
 pub mod term;
-pub mod tree;
 pub mod ui;
 
 use std::error::Error;

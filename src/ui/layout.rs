@@ -182,12 +182,13 @@ fn record_action_hits(app: &mut App, list: Rect) {
         let y = hit.area.y + dy;
         match &app.rows[*row_index] {
             Row::Header { group, .. } if matches!(group, Group::Staged | Group::Changes) => {
-                let x = hit.area.x + hit.area.width.saturating_sub(4);
+                let width = crate::ui::worktree::SECTION_ACTION_WIDTH.min(hit.area.width);
+                let x = hit.area.x + hit.area.width.saturating_sub(width);
                 app.hit_section_actions.push((
                     Rect {
                         x,
                         y,
-                        width: 4.min(hit.area.width),
+                        width,
                         height: 1,
                     },
                     *group,
@@ -195,16 +196,25 @@ fn record_action_hits(app: &mut App, list: Rect) {
             }
             Row::Entry { .. } if *row_index == app.selected => {
                 let w = hit.area.width;
+                let icon_width = crate::ui::worktree::ROW_ACTION_WIDTH;
+                let stage_x = hit
+                    .area
+                    .x
+                    .saturating_add(w.saturating_sub(crate::ui::worktree::ROW_STAGE_FROM_RIGHT));
+                let discard_x = hit
+                    .area
+                    .x
+                    .saturating_add(w.saturating_sub(crate::ui::worktree::ROW_DISCARD_FROM_RIGHT));
                 app.hit_row_stage = Some(Rect {
-                    x: hit.area.x + w.saturating_sub(5),
+                    x: stage_x,
                     y,
-                    width: 2.min(w),
+                    width: icon_width.min(w),
                     height: 1,
                 });
                 app.hit_row_discard = Some(Rect {
-                    x: hit.area.x + w.saturating_sub(3),
+                    x: discard_x,
                     y,
-                    width: 2.min(w),
+                    width: icon_width.min(w),
                     height: 1,
                 });
             }
@@ -498,18 +508,50 @@ fn draw_header_rule(frame: &mut Frame, area: Rect, app: &App) {
 
 /// One quiet strip at the bottom of the sidebar, the terminal spelling of the
 /// key hints the VS Code study puts under its file list.
-fn draw_sidebar_hints(frame: &mut Frame, area: Rect, app: &App) {
-    let theme = &app.theme;
+fn draw_sidebar_hints(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = app.theme;
     if area.height == 0 || area.width == 0 {
         return;
     }
     frame.buffer_mut().set_style(area, theme.sidebar_bg);
-    let text = " j/k move  space stage  c commit";
+    let composer = match &app.overlay {
+        Some(Overlay::Composer(composer)) => Some(composer.signoff),
+        _ => None,
+    };
+    let text = match composer {
+        Some(signoff) => format!(
+            " esc cancel  signoff: {}",
+            if signoff { "on" } else { "off" }
+        ),
+        None => " j/k move  space stage  c commit".to_owned(),
+    };
     let clipped: String = text.chars().take(area.width as usize).collect();
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(clipped, theme.faint))),
         area,
     );
+    if composer.is_some() {
+        for (phrase, action) in [
+            ("esc cancel", crate::app::MouseAction::ComposerCancel),
+            ("signoff:", crate::app::MouseAction::ComposerSignoff),
+        ] {
+            if let Some(offset) = text.find(phrase) {
+                let x = area.x.saturating_add(offset as u16);
+                if x < area.x + area.width {
+                    let width = (phrase.len() as u16) + if phrase == "signoff:" { 3 } else { 0 };
+                    app.mouse_hits.push((
+                        Rect {
+                            x,
+                            y: area.y,
+                            width: width.min(area.x + area.width - x),
+                            height: 1,
+                        },
+                        action,
+                    ));
+                }
+            }
+        }
+    }
 }
 
 /// The SOURCE CONTROL head: title with its refresh glyph, the branch with
@@ -736,6 +778,20 @@ fn draw_sidebar_head(frame: &mut Frame, area: Rect, app: &mut App) {
                     )));
                 }
                 frame.render_widget(Paragraph::new(lines), msg);
+                app.mouse_hits.push((
+                    Rect { height: 1, ..msg },
+                    crate::app::MouseAction::ComposerField(crate::ui::commit::Field::Subject),
+                ));
+                if msg.height > 1 {
+                    app.mouse_hits.push((
+                        Rect {
+                            y: msg.y + 1,
+                            height: msg.height - 1,
+                            ..msg
+                        },
+                        crate::app::MouseAction::ComposerField(crate::ui::commit::Field::Body),
+                    ));
+                }
             }
             None => {
                 emit_row(
@@ -750,6 +806,10 @@ fn draw_sidebar_head(frame: &mut Frame, area: Rect, app: &mut App) {
                         theme.faint.patch(theme.input_bg),
                     )],
                 );
+                app.mouse_hits.push((
+                    Rect { height: 1, ..msg },
+                    crate::app::MouseAction::ComposerSubmit,
+                ));
             }
         }
     }
@@ -763,9 +823,11 @@ fn draw_sidebar_head(frame: &mut Frame, area: Rect, app: &mut App) {
             _ => "✓ Commit",
         };
         let summary = staged_summary(app);
+        let composing = composer.is_some();
         let mut spans = vec![Span::styled(format!(" {label}"), theme.button_bg)];
         let used = spans[0].content.width();
-        let room = (button.width as usize).saturating_sub(used + 2);
+        let reserve = if composing { 0 } else { 2 };
+        let room = (button.width as usize).saturating_sub(used + reserve);
         if !summary.is_empty() && summary.width() + 2 <= room {
             let pad = room - summary.width() - 1;
             spans.push(Span::styled(" ".repeat(pad), theme.button_bg));
@@ -776,14 +838,38 @@ fn draw_sidebar_head(frame: &mut Frame, area: Rect, app: &mut App) {
         } else {
             spans.push(Span::styled(" ".repeat(room), theme.button_bg));
         }
-        spans.push(Span::styled("│⌄", theme.button_bg));
+        if !composing {
+            spans.push(Span::styled("│⌄", theme.button_bg));
+        }
         frame.render_widget(Paragraph::new(Line::from(spans)), button);
-        app.hit_commit_menu = Some(Rect {
-            x: button.x + button.width.saturating_sub(4),
-            y: button.y,
-            width: 4.min(button.width),
-            height: 1,
-        });
+        if composing {
+            app.hit_commit_menu = None;
+            app.mouse_hits
+                .push((button, crate::app::MouseAction::CommitButton));
+        } else {
+            let menu_width = 4.min(button.width);
+            let menu_area = Rect {
+                x: button.x + button.width.saturating_sub(4),
+                y: button.y,
+                width: menu_width,
+                height: 1,
+            };
+            app.hit_commit_menu = Some(menu_area);
+            if !matches!(app.overlay, Some(Overlay::CommitMenu { .. })) {
+                let main_width = button.width.saturating_sub(menu_width);
+                if main_width > 0 {
+                    app.mouse_hits.push((
+                        Rect {
+                            width: main_width,
+                            ..button
+                        },
+                        crate::app::MouseAction::CommitButton,
+                    ));
+                }
+                app.mouse_hits
+                    .push((menu_area, crate::app::MouseAction::CommitMenu));
+            }
+        }
     }
 }
 
@@ -917,6 +1003,8 @@ fn draw_commit_menu(frame: &mut Frame, app: &mut App, area: Rect, selected: usiz
 }
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
+    app.restyle_diffs();
+    app.mouse_hits.clear();
     let area = frame.area();
     app.screen_height = area.height as usize;
     app.screen_width = area.width as usize;
@@ -962,6 +1050,73 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 app.jobs.busy(),
                 &staged_summary(app),
             );
+            let inner = Rect {
+                x: composer_area.x + 1,
+                y: composer_area.y + 1,
+                width: composer_area.width.saturating_sub(2),
+                height: composer_area.height.saturating_sub(2),
+            };
+            if inner.width > 0 && inner.height > 0 {
+                app.mouse_hits.push((
+                    Rect { height: 1, ..inner },
+                    crate::app::MouseAction::ComposerField(crate::ui::commit::Field::Subject),
+                ));
+                let footer_y = inner.y + inner.height.saturating_sub(1);
+                let body_top = inner.y.saturating_add(2);
+                let body_height = footer_y.saturating_sub(body_top);
+                if body_height > 0 {
+                    app.mouse_hits.push((
+                        Rect {
+                            y: body_top,
+                            height: body_height,
+                            ..inner
+                        },
+                        crate::app::MouseAction::ComposerField(crate::ui::commit::Field::Body),
+                    ));
+                }
+                let hints = "ctrl+enter commit  f5 works too  esc cancel  ctrl+s signoff";
+                let signoff = if composer.signoff { "on" } else { "off" };
+                let amend = if composer.amend { "yes" } else { "no" };
+                let signoff_text = format!("signoff: {signoff}");
+                let amend_text = format!("amend: {amend}");
+                let base_x = inner.x + 1;
+                let signoff_x = base_x;
+                let hints_x = base_x + signoff_text.len() as u16 + 2 + amend_text.len() as u16 + 2;
+                let hit = |x: u16, offset: usize, len: usize| Rect {
+                    x: x.saturating_add(offset as u16),
+                    y: footer_y,
+                    width: len as u16,
+                    height: 1,
+                };
+                app.mouse_hits.push((
+                    hit(signoff_x, 0, signoff_text.len()),
+                    crate::app::MouseAction::ComposerSignoff,
+                ));
+                if let Some(offset) = hints.find("ctrl+enter commit") {
+                    app.mouse_hits.push((
+                        hit(hints_x, offset, "ctrl+enter commit".len()),
+                        crate::app::MouseAction::ComposerSubmit,
+                    ));
+                }
+                if let Some(offset) = hints.find("f5 works too") {
+                    app.mouse_hits.push((
+                        hit(hints_x, offset, "f5 works too".len()),
+                        crate::app::MouseAction::ComposerSubmit,
+                    ));
+                }
+                if let Some(offset) = hints.find("esc cancel") {
+                    app.mouse_hits.push((
+                        hit(hints_x, offset, "esc cancel".len()),
+                        crate::app::MouseAction::ComposerCancel,
+                    ));
+                }
+                if let Some(offset) = hints.find("ctrl+s signoff") {
+                    app.mouse_hits.push((
+                        hit(hints_x, offset, "ctrl+s signoff".len()),
+                        crate::app::MouseAction::ComposerSignoff,
+                    ));
+                }
+            }
             if let (Some(notice), Some(notice_area)) = (&app.notice, notice_area) {
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(notice.clone(), app.theme.modified))),
@@ -987,11 +1142,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             return;
         }
         Some(Overlay::Palette { query, selected }) => {
-            palette::draw(frame, app, query, *selected, area);
+            let query = query.clone();
+            let selected = *selected;
+            palette::draw(frame, app, &query, selected, area);
             return;
         }
         Some(Overlay::Jump { query, selected }) => {
-            jump::draw(frame, app, query, *selected, area);
+            let query = query.clone();
+            let selected = *selected;
+            jump::draw(frame, app, &query, selected, area);
             return;
         }
         Some(Overlay::Repos { selected }) => {
@@ -1134,7 +1293,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
         }
         Place::Merge => match &app.resolver {
-            Some(resolver) => merge::draw(frame, resolver, &app.theme, work),
+            Some(resolver) => merge::draw(frame, resolver, &app.theme, work, &mut app.mouse_hits),
             None => {
                 // No conflicts to resolve is a normal, good state — say so
                 // instead of showing an empty three-column shell.
@@ -1147,8 +1306,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         },
     }
 
-    frame.buffer_mut().set_style(chunks[4], app.theme.chip_bg);
-    frame.render_widget(Paragraph::new(footer_line(app)), chunks[4]);
+    draw_footer(frame, app, chunks[4]);
 
     let commit_menu = match &app.overlay {
         Some(Overlay::CommitMenu { selected }) => Some(*selected),
@@ -1159,7 +1317,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     }
 
     if let Some(selected) = settings_bar {
-        settings::draw(frame, app, &app.theme, area, selected);
+        app.mouse_hits.clear();
+        settings::draw(frame, app, area, selected);
     }
 }
 
@@ -1182,8 +1341,8 @@ fn push_row_hits(app: &mut App, area: Rect, place: Place, offset: usize, count: 
     }
 }
 
-fn draw_prompt(frame: &mut Frame, app: &App, area: Rect) {
-    let theme = &app.theme;
+fn draw_prompt(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let Some(Overlay::Prompt(prompt)) = &app.overlay else {
         return;
     };
@@ -1203,10 +1362,35 @@ fn draw_prompt(frame: &mut Frame, app: &App, area: Rect) {
         Line::from(Span::styled(" enter apply  esc cancel", theme.dim)),
     ];
     frame.render_widget(Paragraph::new(lines), area);
+    app.mouse_hits.push((
+        Rect { height: 1, ..area },
+        crate::app::MouseAction::CloseOverlay,
+    ));
+    let submit_width = 14u16.min(area.width);
+    app.mouse_hits.push((
+        Rect {
+            x: area.x,
+            y: area.y + 5,
+            width: submit_width,
+            height: 1,
+        },
+        crate::app::MouseAction::ConfirmYes,
+    ));
+    if area.width > submit_width {
+        app.mouse_hits.push((
+            Rect {
+                x: area.x + submit_width,
+                y: area.y + 5,
+                width: area.width - submit_width,
+                height: 1,
+            },
+            crate::app::MouseAction::ConfirmNo,
+        ));
+    }
 }
 
-fn draw_reset(frame: &mut Frame, app: &App, area: Rect) {
-    let theme = &app.theme;
+fn draw_reset(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let Some(Overlay::Reset(menu)) = &app.overlay else {
         return;
     };
@@ -1239,11 +1423,31 @@ fn draw_reset(frame: &mut Frame, app: &App, area: Rect) {
         )),
     ];
     frame.render_widget(Paragraph::new(lines), area);
+    for (index, y) in [3u16, 4, 5].into_iter().enumerate() {
+        app.mouse_hits.push((
+            Rect {
+                x: area.x,
+                y: area.y + y,
+                width: area.width,
+                height: 1,
+            },
+            crate::app::MouseAction::OverlayActivate(index),
+        ));
+    }
+    app.mouse_hits.push((
+        Rect {
+            x: area.x,
+            y: area.y + 7,
+            width: area.width,
+            height: 1,
+        },
+        crate::app::MouseAction::CloseOverlay,
+    ));
 }
 
 /// The write log, newest last: the same order a terminal history reads.
-fn draw_scope(frame: &mut Frame, app: &App, area: Rect) {
-    let theme = &app.theme;
+fn draw_scope(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let Some(Overlay::Scope(menu)) = &app.overlay else {
         return;
     };
@@ -1283,11 +1487,31 @@ fn draw_scope(frame: &mut Frame, app: &App, area: Rect) {
         )),
     ];
     frame.render_widget(Paragraph::new(lines), area);
+    for (index, y) in [3u16, 4, 5].into_iter().enumerate() {
+        app.mouse_hits.push((
+            Rect {
+                x: area.x,
+                y: area.y + y,
+                width: area.width,
+                height: 1,
+            },
+            crate::app::MouseAction::OverlayRow(index),
+        ));
+    }
+    app.mouse_hits.push((
+        Rect {
+            x: area.x,
+            y: area.y + 7,
+            width: area.width,
+            height: 1,
+        },
+        crate::app::MouseAction::CloseOverlay,
+    ));
 }
 
 /// `git blame`, one row per file line: who wrote it, and when.
-fn draw_blame(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
-    let theme = &app.theme;
+fn draw_blame(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
+    let theme = app.theme;
     let mut lines = vec![Line::from(vec![
         Span::styled(" blame ", theme.title),
         Span::styled(app.blame_path.clone(), Style::default()),
@@ -1313,11 +1537,15 @@ fn draw_blame(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
         ]));
     }
     frame.render_widget(Paragraph::new(lines), area);
+    app.mouse_hits.push((
+        Rect { height: 1, ..area },
+        crate::app::MouseAction::CloseOverlay,
+    ));
 }
 
 /// The files git has been told to ignore, and the key that brings one back.
-fn draw_hidden(frame: &mut Frame, app: &App, area: Rect, selected: usize) {
-    let theme = &app.theme;
+fn draw_hidden(frame: &mut Frame, app: &mut App, area: Rect, selected: usize) {
+    let theme = app.theme;
     let mut lines = vec![
         Line::from(Span::styled(
             "Hidden from status — space shows again  esc closes",
@@ -1328,17 +1556,27 @@ fn draw_hidden(frame: &mut Frame, app: &App, area: Rect, selected: usize) {
     let Some(list) = &app.hidden else {
         lines.push(Line::from(Span::styled("  Nothing is hidden.", theme.dim)));
         frame.render_widget(Paragraph::new(lines), area);
+        app.mouse_hits.push((
+            Rect { height: 1, ..area },
+            crate::app::MouseAction::CloseOverlay,
+        ));
         return;
     };
     if list.entries.is_empty() {
         lines.push(Line::from(Span::styled("  Nothing is hidden.", theme.dim)));
     }
-    for (index, entry) in list.entries.iter().enumerate() {
-        let cursor = if index == selected.min(list.entries.len() - 1) {
-            "▌"
-        } else {
-            " "
-        };
+    let body = area.height.saturating_sub(2) as usize;
+    let total = list.entries.len();
+    let selected = selected.min(total.saturating_sub(1));
+    let start = if body == 0 {
+        0
+    } else {
+        selected.saturating_sub(body.saturating_sub(1))
+    };
+    app.hidden_offset = start;
+    app.hidden_height = body.max(1);
+    for (index, entry) in list.entries.iter().enumerate().skip(start).take(body) {
+        let cursor = if index == selected { "▌" } else { " " };
         let (flag, style) = if entry.skip {
             ("S", theme.renamed)
         } else {
@@ -1358,10 +1596,25 @@ fn draw_hidden(frame: &mut Frame, app: &App, area: Rect, selected: usize) {
         ]));
     }
     frame.render_widget(Paragraph::new(lines), area);
+    app.mouse_hits.push((
+        Rect { height: 1, ..area },
+        crate::app::MouseAction::CloseOverlay,
+    ));
+    for visible in 0..body.min(total.saturating_sub(start)) {
+        app.mouse_hits.push((
+            Rect {
+                x: area.x,
+                y: area.y + 2 + visible as u16,
+                width: area.width,
+                height: 1,
+            },
+            crate::app::MouseAction::OverlayRow(start + visible),
+        ));
+    }
 }
 
-fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
-    let theme = &app.theme;
+fn draw_jobs(frame: &mut Frame, app: &mut App, area: Rect) {
+    let theme = app.theme;
     let mut lines = vec![Line::from(Span::styled(
         "Job log — esc close  ctrl-k cancel queued",
         theme.dim,
@@ -1401,6 +1654,281 @@ fn draw_jobs(frame: &mut Frame, app: &App, area: Rect) {
     let overflow = lines.len().saturating_sub(room + 1);
     let lines: Vec<Line<'static>> = lines.into_iter().skip(overflow).collect();
     frame.render_widget(Paragraph::new(lines), area);
+    app.mouse_hits.push((
+        Rect { height: 1, ..area },
+        crate::app::MouseAction::CloseOverlay,
+    ));
+}
+
+/// The bottom status bar, plus explicit mouse buttons while a confirmation is
+/// up so yes/no (or enter/cancel for typed confirms) can be clicked.
+fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
+    frame.buffer_mut().set_style(area, app.theme.chip_bg);
+    if let Some(Overlay::Confirm(confirm)) = &app.overlay {
+        // Confirmation is modal: only its buttons are mouse targets while it is
+        // up, so a stray click on the list behind cannot run a second action.
+        app.mouse_hits.clear();
+        let narrow = area.width < 16;
+        let (prompt, yes, no) = match confirm {
+            Confirm::YesNo { hint, .. } => (
+                hint.clone(),
+                if narrow { " y " } else { " y yes " },
+                if narrow { " n " } else { " n no " },
+            ),
+            Confirm::Typed {
+                pending,
+                expected,
+                typed,
+            } => (
+                format!(
+                    "{} · type {expected} then enter · typed: {typed}",
+                    pending.describe()
+                ),
+                if narrow { " ok " } else { " enter " },
+                if narrow { " x " } else { " cancel " },
+            ),
+        };
+        let prompt = match &app.notice {
+            Some(notice) => format!("{prompt}  ·  {notice}"),
+            None => prompt,
+        };
+        let buttons_width = (yes.len() + no.len() + 1) as u16;
+        let prompt_width = area.width.saturating_sub(buttons_width + 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                prompt,
+                Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+            ))),
+            Rect {
+                width: prompt_width,
+                ..area
+            },
+        );
+        let yes_x = area.x + prompt_width + 1;
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                yes,
+                app.theme.selected.add_modifier(Modifier::BOLD),
+            ))),
+            Rect {
+                x: yes_x,
+                width: yes.len() as u16,
+                height: 1,
+                ..area
+            },
+        );
+        app.mouse_hits.push((
+            Rect {
+                x: yes_x,
+                y: area.y,
+                width: yes.len() as u16,
+                height: 1,
+            },
+            crate::app::MouseAction::ConfirmYes,
+        ));
+        let no_x = yes_x + yes.len() as u16;
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                no,
+                app.theme.dim.patch(app.theme.chip_bg),
+            ))),
+            Rect {
+                x: no_x,
+                width: no.len() as u16,
+                height: 1,
+                ..area
+            },
+        );
+        app.mouse_hits.push((
+            Rect {
+                x: no_x,
+                y: area.y,
+                width: no.len() as u16,
+                height: 1,
+            },
+            crate::app::MouseAction::ConfirmNo,
+        ));
+        return;
+    }
+    let line = footer_line(app);
+    let plain: String = line
+        .spans
+        .iter()
+        .map(|span| span.content.as_ref())
+        .collect();
+    frame.render_widget(Paragraph::new(line), area);
+    if app.overlay.is_none() {
+        register_footer_hits(app, area, &plain);
+    }
+}
+
+/// Turn the visible footer key hints into click targets for the current place.
+/// Only phrases that name an action get a hit rect, so clicking blank status
+/// text does nothing.
+fn register_footer_hits(app: &mut App, area: ratatui::layout::Rect, text: &str) {
+    use crate::app::{MouseAction, PlaceAction};
+    let mut pending: Vec<(Rect, MouseAction)> = Vec::new();
+    let find = |phrase: &str| -> Option<(u16, u16)> {
+        let byte = text.find(phrase)?;
+        let x = area.x + text[..byte].width() as u16;
+        let width = phrase.width() as u16;
+        Some((x, width.min((area.x + area.width).saturating_sub(x))))
+    };
+    let add = |pending: &mut Vec<(Rect, MouseAction)>, phrase: &str, action: MouseAction| {
+        if let Some((x, width)) = find(phrase)
+            && width > 0
+        {
+            pending.push((
+                Rect {
+                    x,
+                    y: area.y,
+                    width,
+                    height: 1,
+                },
+                action,
+            ));
+        }
+    };
+    match app.place {
+        Place::Changes => match app.focus {
+            Focus::Diff => {
+                add(&mut pending, "space stage hunk", MouseAction::DiffStage);
+                add(&mut pending, "d discard", MouseAction::DiffDiscard);
+                add(&mut pending, "v lines", MouseAction::DiffToggleVisual);
+                add(&mut pending, "f fold", MouseAction::DiffFold);
+                add(&mut pending, "T wrap", MouseAction::DiffWrap);
+                add(&mut pending, "| layout", MouseAction::DiffRelayout);
+                add(&mut pending, "/ find", MouseAction::StartSearch);
+                if let Some(x) = text
+                    .find("n/p hunk")
+                    .map(|byte| area.x + text[..byte].width() as u16)
+                {
+                    pending.push((
+                        Rect {
+                            x,
+                            y: area.y,
+                            width: 1.min((area.x + area.width).saturating_sub(x)),
+                            height: 1,
+                        },
+                        MouseAction::DiffNext,
+                    ));
+                    let px = x.saturating_add(2);
+                    pending.push((
+                        Rect {
+                            x: px,
+                            y: area.y,
+                            width: 1.min((area.x + area.width).saturating_sub(px)),
+                            height: 1,
+                        },
+                        MouseAction::DiffPrevious,
+                    ));
+                }
+            }
+            Focus::Worktree => {
+                add(&mut pending, "/ filter", MouseAction::StartFilter);
+            }
+            Focus::Inspector => {}
+        },
+        Place::History | Place::Graph => {
+            add(
+                &mut pending,
+                "enter inspect",
+                MouseAction::PlaceAction(PlaceAction::HistoryInspect),
+            );
+            add(
+                &mut pending,
+                "a author",
+                MouseAction::PlaceAction(PlaceAction::HistoryAuthor),
+            );
+            add(
+                &mut pending,
+                "/ message",
+                MouseAction::PlaceAction(PlaceAction::HistoryMessage),
+            );
+            add(
+                &mut pending,
+                "p path",
+                MouseAction::PlaceAction(PlaceAction::HistoryPath),
+            );
+            add(
+                &mut pending,
+                "c pick",
+                MouseAction::PlaceAction(PlaceAction::HistoryCherryPick),
+            );
+            add(
+                &mut pending,
+                "v revert",
+                MouseAction::PlaceAction(PlaceAction::HistoryRevert),
+            );
+            add(
+                &mut pending,
+                "x reset",
+                MouseAction::PlaceAction(PlaceAction::HistoryReset),
+            );
+            add(
+                &mut pending,
+                "y sha",
+                MouseAction::PlaceAction(PlaceAction::HistoryCopySha),
+            );
+            if let Some(byte) = text.find("b/t branch/tag") {
+                let base = area.x + text[..byte].width() as u16;
+                for (offset, action) in [
+                    (0u16, PlaceAction::HistoryBranch),
+                    (2u16, PlaceAction::HistoryTag),
+                ] {
+                    let x = base.saturating_add(offset);
+                    pending.push((
+                        Rect {
+                            x,
+                            y: area.y,
+                            width: 1.min((area.x + area.width).saturating_sub(x)),
+                            height: 1,
+                        },
+                        MouseAction::PlaceAction(action),
+                    ));
+                }
+            }
+            add(&mut pending, "| layout", MouseAction::DiffRelayout);
+            add(&mut pending, "/ find", MouseAction::StartSearch);
+        }
+        Place::Branches => {
+            for (phrase, action) in [
+                ("enter checkout", PlaceAction::BranchCheckout),
+                ("enter new branch from it", PlaceAction::BranchCheckout),
+                ("enter explains", PlaceAction::BranchCheckout),
+                ("n new", PlaceAction::BranchNew),
+                ("n add", PlaceAction::BranchNew),
+                ("R rename", PlaceAction::BranchRename),
+                ("d delete", PlaceAction::BranchDelete),
+                ("d remove", PlaceAction::BranchDelete),
+                ("u undo", PlaceAction::BranchUndo),
+                ("U upstream", PlaceAction::BranchUpstream),
+                ("U url", PlaceAction::BranchRemoteUrl),
+                ("p push", PlaceAction::BranchPush),
+                ("f fetch", PlaceAction::BranchFetch),
+                ("l pull", PlaceAction::BranchPull),
+                ("P prune", PlaceAction::BranchPrune),
+            ] {
+                add(&mut pending, phrase, MouseAction::PlaceAction(action));
+            }
+        }
+        Place::Stash => {
+            for (phrase, action) in [
+                ("enter peek", PlaceAction::StashPeek),
+                ("s stash", PlaceAction::StashNew),
+                ("a apply", PlaceAction::StashApply),
+                ("p pop", PlaceAction::StashPop),
+                ("d drop", PlaceAction::StashDrop),
+                ("r refresh", PlaceAction::StashRefresh),
+            ] {
+                add(&mut pending, phrase, MouseAction::PlaceAction(action));
+            }
+            add(&mut pending, "| layout", MouseAction::DiffRelayout);
+            add(&mut pending, "/ find", MouseAction::StartSearch);
+        }
+        Place::Merge => {}
+    }
+    app.mouse_hits.extend(pending);
 }
 
 fn footer_line(app: &App) -> Line<'static> {
@@ -1545,7 +2073,7 @@ fn footer_line(app: &App) -> Line<'static> {
 
     let keys = match app.focus {
         Focus::Diff => {
-            "q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  W ws  T wrap  | layout  / find"
+            "q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  | layout  / find"
         }
         Focus::Worktree if app.rows.is_empty() => "q quit  r refresh  c commit (nothing staged)",
         Focus::Worktree => {

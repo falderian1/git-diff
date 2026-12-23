@@ -8,6 +8,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::App;
 use crate::branches::{Branches, Section};
@@ -28,12 +29,22 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
     // The key handler has no terminal, so the renderer records its height.
     app.branches_height = body.height as usize;
     let branches = &app.branches;
-    draw_header(frame, app, branches, theme, header);
+    let mut section_hits = Vec::new();
+    draw_header(frame, app, branches, theme, header, &mut section_hits);
     draw_body(frame, app, branches, theme, body);
+    app.mouse_hits.extend(section_hits);
 }
 
-fn draw_header(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme, area: Rect) {
+fn draw_header(
+    frame: &mut Frame,
+    app: &App,
+    branches: &Branches,
+    theme: &Theme,
+    area: Rect,
+    section_hits: &mut Vec<(Rect, crate::app::MouseAction)>,
+) {
     let mut spans = Vec::new();
+    let mut x = area.x;
     for section in Section::ALL {
         let count = match section {
             Section::Local => branches.refs.branches.len(),
@@ -41,6 +52,17 @@ fn draw_header(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme,
             Section::Tags => branches.refs.tags.len(),
         };
         let label = format!(" {}:{} ", section.title().to_lowercase(), count);
+        let width = label.chars().count() as u16;
+        section_hits.push((
+            Rect {
+                x,
+                y: area.y,
+                width: width.min(area.width.saturating_sub(x.saturating_sub(area.x))),
+                height: 1,
+            },
+            crate::app::MouseAction::BranchSection(section),
+        ));
+        x += width;
         let style = if section == branches.section {
             theme.selected.add_modifier(Modifier::BOLD)
         } else {
@@ -75,6 +97,21 @@ fn draw_header(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme,
             Section::Tags => "  / filter  n new tag  d delete  p push tag  enter explains  ?",
         };
         spans.push(Span::styled(hint, theme.dim));
+    }
+    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+    if let Some(byte) = text.find("/ filter") {
+        let x = area.x + text[..byte].width() as u16;
+        let phrase = "/ filter";
+        let width = phrase.width() as u16;
+        section_hits.push((
+            Rect {
+                x,
+                y: area.y,
+                width: width.min((area.x + area.width).saturating_sub(x)),
+                height: 1,
+            },
+            crate::app::MouseAction::StartFilter,
+        ));
     }
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
 }

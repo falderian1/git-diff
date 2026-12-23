@@ -7,12 +7,12 @@
                                  2  name = "demo"
                                 ▌3- version = "0.1.0"
  ✓ Commit         3 files +2 │⌄  3+ version = "0.2.0"
- STAGED CHANGES  3        − ⋯    4  edition = "2021"
-   Cargo.toml          +1 + × M  5  license = "MIT"
+ STAGED CHANGES  3        [−]    4  edition = "2021"
+   Cargo.toml      +1 [+] [×] M  5  license = "MIT"
   README.md               +1 M   6  description = "demo crate"
   core.rs src  <- src/lib.rs R    ⋯ 3 unchanged lines 7–9 — f shows the whole file
 
- CHANGES  2               + ⋯
+ CHANGES  2               [+]
   Cargo.toml           +1 -1 M
 
 
@@ -37,4 +37,4 @@
 
 
  j/k move  space stage  c commi
-Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  v lines  n/p hunk  f fold  W ws  T wrap  | layout  /
+Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  |

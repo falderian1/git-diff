@@ -2,7 +2,7 @@
 //! `--frame` smoke check depend on them, so they are pinned here.
 
 use clap::Parser;
-use git_diff::cli::{Cli, ColorMode, Layout};
+use git_diff::cli::{Cli, ColorMode};
 
 fn parse(args: &[&str]) -> Cli {
     Cli::try_parse_from(std::iter::once("git-diff").chain(args.iter().copied()))
@@ -10,10 +10,9 @@ fn parse(args: &[&str]) -> Cli {
 }
 
 #[test]
-fn defaults_are_the_current_directory_flat_and_auto_colour() {
+fn defaults_are_the_current_directory_and_auto_colour() {
     let cli = parse(&[]);
     assert_eq!(cli.path, std::path::PathBuf::from("."));
-    assert_eq!(cli.layout, None);
     assert_eq!(cli.color, None);
     assert!(!cli.frame);
     assert!(cli.keys.is_none());
@@ -36,12 +35,6 @@ fn path_and_frame_flags_parse() {
 }
 
 #[test]
-fn tree_layout_is_accepted_now_even_though_it_renders_flat() {
-    // Scripts written against the M1 plan must not fail today.
-    assert_eq!(parse(&["--layout", "tree"]).layout, Some(Layout::Tree));
-}
-
-#[test]
 fn keys_require_frame() {
     // A key replay in interactive mode would have no meaning; reject it instead
     // of silently ignoring the flag.
@@ -50,9 +43,10 @@ fn keys_require_frame() {
 }
 
 #[test]
-fn unknown_layout_is_an_error() {
-    let err = Cli::try_parse_from(["git-diff", "--layout", "grid"]).expect_err("must be rejected");
-    assert_eq!(err.kind(), clap::error::ErrorKind::InvalidValue);
+fn removed_layout_flag_is_rejected() {
+    let err = Cli::try_parse_from(["git-diff", "--layout", "tree"])
+        .expect_err("the obsolete tree layout flag must not parse");
+    assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
 }
 
 #[test]
@@ -89,7 +83,6 @@ fn outside_a_repo_opens_the_last_remembered_repository() {
         path: outside,
         frame: false,
         keys: None,
-        layout: None,
         color: None,
         no_syntax: false,
         config: Some(config.clone()),

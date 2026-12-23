@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use serde::{Deserialize, Serialize};
 
 use crate::branches::{Branches, Section};
-use crate::cli::{Cli, Layout};
+use crate::cli::Cli;
 use crate::config::{self, Config, Setting};
 use crate::diff::patch::HunkSelection;
 use crate::diff::unified::{Change, FilePatch, LineKind};
@@ -31,7 +31,6 @@ use crate::stash::Stash;
 use crate::syntax::{self, PatchStyles};
 use crate::term::input::key_from_token;
 use crate::term::theme::{self, Theme};
-use crate::tree;
 use crate::ui::commit::Composer;
 use crate::ui::palette;
 
@@ -39,7 +38,6 @@ use crate::ui::palette;
 /// cycling key can rebuild the effective config without borrowing the `Cli`.
 #[derive(Debug, Clone, Copy)]
 struct CliOverrides {
-    layout: Option<Layout>,
     color: Option<crate::cli::ColorMode>,
     no_syntax: bool,
 }
@@ -47,7 +45,6 @@ struct CliOverrides {
 impl CliOverrides {
     fn from_cli(cli: &Cli) -> Self {
         Self {
-            layout: cli.layout,
             color: cli.color,
             no_syntax: cli.no_syntax,
         }
@@ -56,9 +53,6 @@ impl CliOverrides {
     /// The same overlay as `Config::merge`, applied to a config that has been
     /// changed through the settings screen.
     fn apply(self, mut config: Config) -> Config {
-        if let Some(layout) = self.layout {
-            config.layout = layout;
-        }
         if let Some(color) = self.color {
             config.color = color;
         }
@@ -111,6 +105,87 @@ pub struct PaneScroll {
 pub struct HitArea {
     pub area: ratatui::layout::Rect,
     pub rows: Vec<(u16, usize)>,
+}
+
+/// One clickable region recorded by the renderer for panels, overlays, diff
+/// lines and merge controls. The draw pass owns the geometry; the app owns
+/// what each hit means, so keyboard and mouse paths stay in sync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MouseAction {
+    CloseOverlay,
+    OverlayRow(usize),
+    OverlayActivate(usize),
+    SettingRow(usize),
+    SettingValue(usize, bool),
+    HiddenRow(usize),
+    HiddenToggle(usize),
+    ConfirmYes,
+    ConfirmNo,
+    ComposerField(crate::ui::commit::Field),
+    ComposerSubmit,
+    ComposerCancel,
+    ComposerSignoff,
+    CommitButton,
+    CommitMenu,
+    BranchSection(crate::branches::Section),
+    InspectorFileRow(usize),
+    PeekFileRow(usize),
+    InspectorDiffRow(usize),
+    PeekDiffRow(usize),
+    MergeBlock(usize),
+    MergeChoice(crate::merge::Choice),
+    MergeSave,
+    MergeStage,
+    MergeContinue,
+    MergeAbort,
+    MergeUndo,
+    MergeAdvance,
+    DiffRow(usize),
+    DiffStage,
+    DiffDiscard,
+    DiffFold,
+    DiffWrap,
+    DiffNext,
+    DiffPrevious,
+    DiffToggleVisual,
+    DiffRelayout,
+    StartFilter,
+    StartSearch,
+    StartOverlaySearch,
+    PlaceAction(PlaceAction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceAction {
+    BranchCheckout,
+    BranchNew,
+    BranchRename,
+    BranchDelete,
+    BranchUndo,
+    BranchUpstream,
+    BranchPush,
+    BranchFetch,
+    BranchPull,
+    BranchPrune,
+    BranchRemoteUrl,
+    StashNew,
+    StashApply,
+    StashPop,
+    StashDrop,
+    StashRefresh,
+    StashPeek,
+    HistoryInspect,
+    HistoryAuthor,
+    HistoryMessage,
+    HistoryPath,
+    HistoryBranch,
+    HistoryTag,
+    HistoryCheckout,
+    HistoryCherryPick,
+    HistoryRevert,
+    HistoryReset,
+    HistoryCopySha,
+    GraphRefresh,
 }
 
 /// One path in one section. The same file can appear twice (staged and
@@ -443,18 +518,8 @@ impl Group {
 pub enum Row {
     /// Section heading with its entry count.
     Header { group: Group, count: usize },
-    /// A directory row, only in the tree layout. Acting on it acts on every
-    /// file beneath, which is the point of grouping them.
-    Dir {
-        group: Group,
-        path: String,
-        depth: usize,
-        count: usize,
-        open: bool,
-    },
-    /// An entry; `index` points into `Snapshot::entries`, `depth` is how far
-    /// the tree layout indents it.
-    Entry { index: usize, depth: usize },
+    /// An entry; `index` points into `Snapshot::entries`.
+    Entry { index: usize },
 }
 
 /// Identity of one conflict block, captured before a resolver is reopened.
@@ -765,6 +830,9 @@ pub struct DiffState {
     /// Full pre/post image used to seed the parser. Kept so a settings change
     /// can rebuild the styles without another git call.
     pub syntax_source: syntax::SyntaxSource,
+    /// Which palette the cached syntax styles were built for (`None` until the
+    /// first themed draw), so a theme switch can rebuild them exactly once.
+    style_state: Option<(syntax::SyntaxPalette, bool)>,
     /// Cursor row inside `model`.
     pub row: usize,
     /// First visible row. Shared by split and aligned because they are one
@@ -833,11 +901,25 @@ impl DiffState {
         }
     }
 
-    /// Throw away the cached syntax pass, or start a new one — what the
-    /// `syntax colours` setting needs when it is flipped.
+    /// Throw away the cached syntax pass, or start a new one. Keeps the last
+    /// palette used; the app calls `apply_style` when the theme changes too.
     pub fn refresh_styles(&mut self, enabled: bool) {
+        let palette = self
+            .style_state
+            .map(|(palette, _)| palette)
+            .unwrap_or_else(|| syntax::SyntaxPalette::gruvbox(true));
+        self.apply_style(enabled, palette);
+    }
+
+    /// Rebuild the syntax styles when either syntax highlighting or the active
+    /// theme palette changed. No-op when neither moved.
+    pub fn apply_style(&mut self, enabled: bool, palette: syntax::SyntaxPalette) {
+        if self.style_state == Some((palette, enabled)) {
+            return;
+        }
+        self.style_state = Some((palette, enabled));
         self.styles = if enabled {
-            PatchStyles::with_source(&self.patch, &self.syntax_source, true)
+            PatchStyles::with_palette(&self.patch, &self.syntax_source, palette)
         } else {
             PatchStyles::default()
         };
@@ -868,7 +950,8 @@ impl DiffState {
         layout: DiffLayout,
     ) -> Self {
         let model = Self::build_model(&patch, layout, true);
-        let styles = PatchStyles::with_source(&patch, &syntax_source, true);
+        let palette = syntax::SyntaxPalette::gruvbox(true);
+        let styles = PatchStyles::with_palette(&patch, &syntax_source, palette);
         let added = patch
             .hunks
             .iter()
@@ -894,6 +977,7 @@ impl DiffState {
             model,
             styles,
             syntax_source,
+            style_state: Some((palette, true)),
             row,
             offset: 0,
             pan: 0,
@@ -1160,6 +1244,9 @@ pub struct App {
     pub hit_commit_items: Vec<(ratatui::layout::Rect, usize)>,
     /// Set by "Commit and Push": the next successful commit pushes.
     pub push_after_commit: bool,
+    /// Click targets recorded by the renderer for overlays, diff rows and
+    /// merge controls. Cleared at the start of every draw pass.
+    pub mouse_hits: Vec<(ratatui::layout::Rect, MouseAction)>,
     /// Where the patch pane was drawn, for click-to-focus.
     pub hit_diff: Option<ratatui::layout::Rect>,
     /// Where each place glyph was drawn on the activity bar.
@@ -1170,11 +1257,6 @@ pub struct App {
     pub hit_refresh: Option<ratatui::layout::Rect>,
     /// Rows of the non-worktree lists, for click-to-select: `(area, place, row)`.
     pub hit_rows: Vec<(ratatui::layout::Rect, Place, usize)>,
-    pub layout: Layout,
-    /// Directories the user closed in the tree layout, keyed by
-    /// `"{group}\u{1f}{path}"` so the same directory can be open in one section
-    /// and closed in another.
-    pub collapsed: std::collections::BTreeSet<String>,
     pub counts: Counts,
     pub rows: Vec<Row>,
     pub selected: usize,
@@ -1282,6 +1364,13 @@ pub struct App {
     /// Double-click memory and divider-drag state for the mouse.
     pub last_click: Option<(u16, u16, std::time::Instant)>,
     pub sidebar_dragging: bool,
+    /// Left-drag selection inside a diff pane.
+    pub diff_dragging: bool,
+    pub diff_drag_anchor: Option<usize>,
+    /// Hidden-files overlay: last scroll offset and visible height, written by
+    /// the renderer so keyboard/wheel selection stays in view.
+    pub hidden_offset: usize,
+    pub hidden_height: usize,
     /// Help overlay search box and its query.
     pub help_query: String,
     pub help_searching: bool,
@@ -1393,12 +1482,12 @@ impl App {
             hit_commit_menu: None,
             hit_commit_items: Vec::new(),
             push_after_commit: false,
+            mouse_hits: Vec::new(),
             hit_diff: None,
             hit_places: Vec::new(),
             hit_settings: None,
             hit_refresh: None,
             hit_rows: Vec::new(),
-            layout: config.layout,
             counts: Counts::default(),
             rows: Vec::new(),
             selected: 0,
@@ -1437,7 +1526,6 @@ impl App {
             no_syntax: !config.syntax,
             diff: None,
             diff_layout: config.diff_layout,
-            collapsed: std::collections::BTreeSet::new(),
             index_stats: std::collections::HashMap::new(),
             worktree_stats: std::collections::HashMap::new(),
             untracked_cache: std::collections::HashMap::new(),
@@ -1457,6 +1545,10 @@ impl App {
             hit_copy: Vec::new(),
             last_click: None,
             sidebar_dragging: false,
+            diff_dragging: false,
+            diff_drag_anchor: None,
+            hidden_offset: 0,
+            hidden_height: 1,
             help_query: String::new(),
             help_searching: false,
             settings_query: String::new(),
@@ -1530,7 +1622,7 @@ impl App {
         if let Some(path) = session.selected_path.as_deref() {
             let found = self.rows.iter().enumerate().find_map(|(position, row)| {
                 let matches = match row {
-                    Row::Entry { index, .. } => {
+                    Row::Entry { index } => {
                         self.snapshot
                             .entries
                             .get(*index)
@@ -1538,16 +1630,6 @@ impl App {
                             && session
                                 .selected_group
                                 .is_none_or(|group| self.group_at(position) == Some(group))
-                    }
-                    Row::Dir {
-                        group: dir_group,
-                        path: dir,
-                        ..
-                    } => {
-                        *dir == path
-                            && session
-                                .selected_group
-                                .is_none_or(|group| *dir_group == group)
                     }
                     Row::Header { .. } => false,
                 };
@@ -1667,36 +1749,17 @@ impl App {
 
     /// The `+n −m` for one row: a file's own count, or everything under a
     /// directory in the same section.
-    pub fn stat_of(&self, path: &str, group: Group, directory: bool) -> Option<Stat> {
+    pub fn stat_of(&self, path: &str, group: Group) -> Option<Stat> {
         let stats = match group {
             Group::Staged => &self.index_stats,
             Group::Changes | Group::Untracked | Group::Conflicts => &self.worktree_stats,
         };
-        if !directory {
-            return stats.get(path).copied().filter(|stat| !stat.is_empty());
-        }
-        let prefix = format!("{path}/");
-        let mut total: Option<Stat> = None;
-        for entry in &self.snapshot.entries {
-            if !belongs(entry, group) || !self.matches_filter(entry) {
-                continue;
-            }
-            if !entry.path.starts_with(&prefix) {
-                continue;
-            }
-            if let Some(stat) = stats
-                .get(&entry.path)
-                .copied()
-                .filter(|stat| !stat.is_empty())
-            {
-                total = Some(total.map_or(stat, |sum: Stat| sum.merge(stat)));
-            }
-        }
-        total
+        stats.get(path).copied().filter(|stat| !stat.is_empty())
     }
 
     pub fn refresh(&mut self) -> Result<(), RepoError> {
         let previous = self.selected_target();
+        let previous_row = self.selected;
         self.snapshot = self.repo.status()?;
         self.operation = self.repo.operation();
         self.refresh_stats();
@@ -1704,26 +1767,23 @@ impl App {
         if let Some((group, path)) = previous {
             let found = self.rows.iter().enumerate().find_map(|(position, row)| {
                 let matches = match row {
-                    Row::Entry { index, .. } => {
+                    Row::Entry { index } => {
                         self.snapshot
                             .entries
                             .get(*index)
                             .is_some_and(|entry| entry.path == path)
                             && self.group_at(position) == Some(group)
                     }
-                    Row::Dir {
-                        group: dir_group,
-                        path: dir,
-                        ..
-                    } => *dir_group == group && *dir == path,
                     Row::Header { .. } => false,
                 };
                 matches.then_some(position)
             });
             if let Some(index) = found {
                 self.selected = index;
-                self.keep_cursor_visible();
+            } else {
+                self.select_near_group(group, previous_row);
             }
+            self.keep_cursor_visible();
         }
         // An open diff may be stale now; re-read it without moving the cursor
         // or the focus, because `r` is a refresh, not a navigation.
@@ -1739,14 +1799,14 @@ impl App {
     /// opened or re-focused, and the cursor stays on a row that still exists.
     pub fn refresh_quiet(&mut self) -> Result<(), RepoError> {
         let previous = self.selected_target();
+        let previous_row = self.selected;
         let previous_mark_anchor = self.mark_anchor.and_then(|anchor| {
             self.rows.get(anchor).and_then(|row| match row {
-                Row::Entry { index, .. } => self
+                Row::Entry { index } => self
                     .snapshot
                     .entries
                     .get(*index)
                     .map(|entry| (self.group_at(anchor), entry.path.clone())),
-                Row::Dir { group, path, .. } => Some((Some(*group), path.clone())),
                 Row::Header { .. } => None,
             })
         });
@@ -1757,41 +1817,38 @@ impl App {
         if let Some((group, path)) = previous {
             let restored = self.rows.iter().enumerate().find_map(|(position, row)| {
                 let matches = match row {
-                    Row::Entry { index, .. } => {
+                    Row::Entry { index } => {
                         self.snapshot
                             .entries
                             .get(*index)
                             .is_some_and(|entry| entry.path == path)
                             && self.group_at(position) == Some(group)
                     }
-                    Row::Dir {
-                        group: dir_group,
-                        path: dir,
-                        ..
-                    } => *dir_group == group && *dir == path,
                     Row::Header { .. } => false,
                 };
                 matches.then_some(position)
             });
             if let Some(index) = restored {
                 self.selected = index;
+            } else {
+                // The row moved between sections (staging, unstaging) or
+                // vanished. Keep the cursor in the same section on the next
+                // surviving row instead of leaving a numeric index pointed at
+                // a header, which `rebuild` would reset to the very top of
+                // Staged.
+                self.select_near_group(group, previous_row);
             }
         }
         self.mark_anchor = previous_mark_anchor.and_then(|(group, path)| {
             self.rows.iter().enumerate().find_map(|(position, row)| {
                 let matches = match row {
-                    Row::Entry { index, .. } => {
+                    Row::Entry { index } => {
                         self.snapshot
                             .entries
                             .get(*index)
                             .is_some_and(|entry| entry.path == path)
                             && group.is_none_or(|group| self.group_at(position) == Some(group))
                     }
-                    Row::Dir {
-                        group: dir_group,
-                        path: dir,
-                        ..
-                    } => group.is_none_or(|group| *dir_group == group) && *dir == path,
                     Row::Header { .. } => false,
                 };
                 matches.then_some(position)
@@ -1809,6 +1866,45 @@ impl App {
         }
         self.queue_preview();
         Ok(())
+    }
+
+    /// Put the cursor on the nearest surviving row of `group` after the old
+    /// selected row vanished: prefer the next row at or below its old slot,
+    /// then the last row in the section, then the nearest selectable row.
+    fn select_near_group(&mut self, group: Group, previous_row: usize) {
+        let candidates: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(position, row)| {
+                !matches!(row, Row::Header { .. }) && self.group_at(*position) == Some(group)
+            })
+            .map(|(position, _)| position)
+            .collect();
+        if let Some(index) = candidates
+            .iter()
+            .copied()
+            .find(|row| *row >= previous_row)
+            .or_else(|| candidates.last().copied())
+        {
+            self.selected = index;
+            return;
+        }
+        let entries: Vec<usize> = self
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| !matches!(row, Row::Header { .. }))
+            .map(|(position, _)| position)
+            .collect();
+        if let Some(index) = entries
+            .iter()
+            .copied()
+            .find(|row| *row >= previous_row)
+            .or_else(|| entries.last().copied())
+        {
+            self.selected = index;
+        }
     }
 
     /// A file whose changes have all been staged no longer has a diff; say so
@@ -2024,8 +2120,8 @@ impl App {
 
     /// Move one setting forward or back, in the file and the live view.
     /// Only `stored` cycles: the effective config is then rebuilt from the
-    /// flags so a one-off `--layout`/`--no-syntax` keeps winning and the value
-    /// shown on the settings screen matches what gets saved.
+    /// flags so a one-off `--no-syntax` keeps winning and the value shown on
+    /// the settings screen matches what gets saved.
     fn cycle_setting(&mut self, index: usize, forward: bool) -> bool {
         let Some(setting) = Setting::ALL.get(index).copied() else {
             return false;
@@ -2039,30 +2135,27 @@ impl App {
         true
     }
 
+    /// Cycle one setting from the desktop GUI, applying and saving it at once.
+    pub fn change_setting(&mut self, setting: Setting, forward: bool) -> bool {
+        let Some(index) = Setting::ALL
+            .iter()
+            .position(|candidate| *candidate == setting)
+        else {
+            return false;
+        };
+        if !self.cycle_setting(index, forward) {
+            return false;
+        }
+        self.apply_settings();
+        true
+    }
+
     /// Push the settings that just changed into the running app. Everything
     /// here is cheap enough to do per keystroke — a layout rebuild is one pass
     /// over the open patch, not a `git` call.
     fn apply_settings(&mut self) {
-        if self.layout != self.config.layout {
-            self.layout = self.config.layout;
-            self.rebuild();
-        }
         if self.diff_layout != self.config.diff_layout {
-            self.diff_layout = self.config.diff_layout;
-            self.history.layout = self.diff_layout;
-            if let Some(diff) = &mut self.diff {
-                diff.relayout(self.diff_layout);
-            }
-            if let Some(inspector) = &mut self.history.inspector
-                && let Some(patch) = &mut inspector.patch
-            {
-                patch.relayout(self.diff_layout);
-            }
-            if let Some(peek) = &mut self.stash.peek
-                && let Some(patch) = &mut peek.patch
-            {
-                patch.relayout(self.diff_layout);
-            }
+            self.set_diff_layout(self.config.diff_layout);
         }
         if self.no_syntax == self.config.syntax {
             self.no_syntax = !self.config.syntax;
@@ -2084,6 +2177,7 @@ impl App {
         self.depth = depth;
         self.theme = Theme::with_theme(depth, self.config.theme, self.config.mode);
         self.theme.colorblind = self.config.colorblind;
+        self.restyle_diffs();
         match (self.config.watch, &self.watch) {
             (true, None) => match Watcher::new(self.repo.workdir()) {
                 Ok(watch) => self.watch = Some(watch),
@@ -2321,6 +2415,14 @@ impl App {
         !self.filter.is_empty()
     }
 
+    /// Apply a worktree file filter from the desktop GUI.
+    pub fn set_filter_text(&mut self, text: &str) {
+        let before = self.selected_target();
+        self.filter = text.to_owned();
+        self.rebuild();
+        self.select_after_filter(before);
+    }
+
     /// Whether a path belongs in the narrowed list.
     pub fn matches_filter(&self, entry: &crate::git::status::Entry) -> bool {
         matches_filter(&self.filter, entry)
@@ -2417,18 +2519,13 @@ impl App {
         if let Some((group, path)) = target
             && let Some(index) = self.rows.iter().enumerate().find_map(|(position, row)| {
                 let matches = match row {
-                    Row::Entry { index, .. } => {
+                    Row::Entry { index } => {
                         self.snapshot
                             .entries
                             .get(*index)
                             .is_some_and(|entry| entry.path == path)
                             && self.group_at(position) == Some(group)
                     }
-                    Row::Dir {
-                        group: dir_group,
-                        path: dir,
-                        ..
-                    } => *dir_group == group && *dir == path,
                     Row::Header { .. } => false,
                 };
                 matches.then_some(position)
@@ -2446,44 +2543,21 @@ impl App {
         for group in Group::ALL {
             // A filter narrows the list itself: a group whose files all fall
             // out of the pattern disappears, and the header counts what is left.
-            let entries: Vec<(usize, String)> = self
+            let entries: Vec<usize> = self
                 .snapshot
                 .entries
                 .iter()
                 .enumerate()
                 .filter(|(_, entry)| belongs(entry, group) && self.matches_filter(entry))
-                .map(|(index, entry)| (index, entry.path.clone()))
+                .map(|(index, _)| index)
                 .collect();
             let count = entries.len();
             if count == 0 {
                 continue;
             }
             rows.push(Row::Header { group, count });
-            if self.layout == Layout::Flat {
-                for (index, _) in &entries {
-                    rows.push(Row::Entry {
-                        index: *index,
-                        depth: 0,
-                    });
-                }
-                continue;
-            }
-            for node in tree::build(&entries, &self.collapsed_in(group)) {
-                rows.push(match node {
-                    tree::Node::Dir {
-                        path,
-                        depth,
-                        count,
-                        open,
-                    } => Row::Dir {
-                        group,
-                        path,
-                        depth,
-                        count,
-                        open,
-                    },
-                    tree::Node::File { index, depth } => Row::Entry { index, depth },
-                });
+            for index in entries {
+                rows.push(Row::Entry { index });
             }
         }
         self.rows = rows;
@@ -2542,43 +2616,9 @@ impl App {
         self.list_offset = self.list_offset.min(self.rows.len().saturating_sub(height));
     }
 
-    /// The collapsed directories of one group, as plain paths: the tree builder
-    /// is group-agnostic, so the group lives in the key.
-    fn collapsed_in(&self, group: Group) -> std::collections::BTreeSet<String> {
-        self.collapsed
-            .iter()
-            .filter_map(|key| key.strip_prefix(&format!("{}\u{1f}", group.title())))
-            .map(str::to_owned)
-            .collect()
-    }
-
-    fn collapse_key(group: Group, path: &str) -> String {
-        format!("{}\u{1f}{path}", group.title())
-    }
-
-    /// Fold or unfold the directory under the cursor, keeping the cursor on it.
-    fn toggle_directory(&mut self) {
-        let Some(Row::Dir { group, path, .. }) = self.rows.get(self.selected).cloned() else {
-            return;
-        };
-        let key = Self::collapse_key(group, &path);
-        if !self.collapsed.remove(&key) {
-            self.collapsed.insert(key);
-        }
-        self.rebuild();
-        if let Some(index) = self
-            .rows
-            .iter()
-            .position(|row| matches!(row, Row::Dir { group: g, path: dir, .. } if *g == group && *dir == path))
-        {
-            self.selected = index;
-            self.keep_cursor_visible();
-        }
-    }
-
     pub fn selected_entry(&self) -> Option<&Entry> {
         match self.rows.get(self.selected) {
-            Some(Row::Entry { index, .. }) => self.snapshot.entries.get(*index),
+            Some(Row::Entry { index }) => self.snapshot.entries.get(*index),
             _ => None,
         }
     }
@@ -2597,10 +2637,6 @@ impl App {
     }
 
     pub fn open_selected(&mut self) {
-        if matches!(self.rows.get(self.selected), Some(Row::Dir { .. })) {
-            self.toggle_directory();
-            return;
-        }
         let Some(path) = self.selected_path().map(str::to_owned) else {
             self.notice = Some("nothing selected".to_owned());
             return;
@@ -2636,9 +2672,7 @@ impl App {
                 let mut state =
                     DiffState::with_source(path, staged, patch, source, self.diff_layout);
                 state.ignore_whitespace = self.ignore_whitespace;
-                if self.no_syntax {
-                    state.styles = syntax::PatchStyles::default();
-                }
+                state.apply_style(!self.no_syntax, self.theme.syntax_palette);
                 self.diff = Some(state);
                 if truncated {
                     self.notice = Some(
@@ -2720,9 +2754,7 @@ impl App {
                 state.context_folded = false;
                 state.model = DiffState::build_model(&state.patch, self.diff_layout, false);
             }
-            if self.no_syntax {
-                state.styles = syntax::PatchStyles::default();
-            }
+            state.apply_style(!self.no_syntax, self.theme.syntax_palette);
             let last = state.model.len().saturating_sub(1);
             state.row = row.min(last);
             // A shorter diff must not leave the view scrolled past its new
@@ -2785,6 +2817,7 @@ impl App {
             let source = syntax::SyntaxSource::from_patch(&patch);
             let mut state =
                 DiffState::with_source(path.clone(), false, patch, source, self.diff_layout);
+            state.apply_style(!self.no_syntax, self.theme.syntax_palette);
             state.set_note(&format!(
                 "{path} is unmerged — press Enter to open the resolver"
             ));
@@ -3367,21 +3400,6 @@ impl App {
                     ));
                 }
             }
-            KeyCode::Char('t') => {
-                self.layout = match self.layout {
-                    Layout::Flat => Layout::Tree,
-                    Layout::Tree => Layout::Flat,
-                };
-                let on = if self.layout == Layout::Tree {
-                    "tree"
-                } else {
-                    "flat"
-                };
-                // Rebuild before saying anything: a notice about a layout that
-                // is not on screen yet reads as a lie in a headless frame.
-                self.rebuild();
-                self.notice = Some(format!("{on} view"));
-            }
             KeyCode::Char(' ') => self.stage_selection(),
             KeyCode::Char('m') => self.toggle_mark(),
             // The patch on the right scrolls without taking the focus: `>`/`<`
@@ -3673,7 +3691,7 @@ impl App {
 
     /// The patch the keys are driving: the worktree diff in Changes, the commit
     /// patch while the history inspector has the keys, the file in a stash peek.
-    fn active_diff_mut(&mut self) -> Option<&mut DiffState> {
+    pub(crate) fn active_diff_mut(&mut self) -> Option<&mut DiffState> {
         match self.place {
             Place::Changes => self.diff.as_mut(),
             Place::History | Place::Graph => self
@@ -3790,25 +3808,22 @@ impl App {
         let row = row.min(self.rows.len() - 1);
         self.rows[..=row].iter().rev().find_map(|row| match row {
             Row::Header { group, .. } => Some(*group),
-            Row::Dir { group, .. } => Some(*group),
             Row::Entry { .. } => None,
         })
     }
 
-    /// The (group, path) the cursor sits on, for entries and directories.
+    /// The (group, path) the cursor sits on.
     fn selected_target(&self) -> Option<(Group, String)> {
         match self.rows.get(self.selected)? {
-            Row::Entry { index, .. } => {
+            Row::Entry { index } => {
                 let entry = self.snapshot.entries.get(*index)?;
                 Some((self.group_at(self.selected)?, entry.path.clone()))
             }
-            Row::Dir { group, path, .. } => Some((*group, path.clone())),
             Row::Header { .. } => None,
         }
     }
 
-    /// Mark or unmark every file the cursor covers. On a directory that is
-    /// everything beneath it, so `m` on `src/` then `space` stages the lot.
+    /// Mark or unmark the file under the cursor.
     pub fn toggle_mark(&mut self) {
         let marks = self.cursor_marks();
         if marks.is_empty() {
@@ -3830,12 +3845,12 @@ impl App {
         }
     }
 
-    /// The (path, group) pairs a row covers: one mark for a file, every
-    /// filtered descendant for a directory, nothing for a header.
+    /// The (path, group) mark a row covers: one for a file, nothing for a
+    /// header.
     fn marks_for_row(&self, row: usize) -> Vec<Mark> {
         let group = self.group_at(row);
         match self.rows.get(row) {
-            Some(Row::Entry { index, .. }) => {
+            Some(Row::Entry { index }) => {
                 let Some(entry) = self.snapshot.entries.get(*index) else {
                     return Vec::new();
                 };
@@ -3845,22 +3860,6 @@ impl App {
                         group,
                     })
                     .into_iter()
-                    .collect()
-            }
-            Some(Row::Dir { group, path, .. }) => {
-                let prefix = format!("{path}/");
-                self.snapshot
-                    .entries
-                    .iter()
-                    .filter(|entry| {
-                        entry.path.starts_with(&prefix)
-                            && belongs(entry, *group)
-                            && self.matches_filter(entry)
-                    })
-                    .map(|entry| Mark {
-                        path: entry.path.clone(),
-                        group: *group,
-                    })
                     .collect()
             }
             _ => Vec::new(),
@@ -5119,6 +5118,59 @@ impl App {
         self.config = self.flags.apply(self.stored);
     }
 
+    /// Switch the diff pane and every open patch between split and inline.
+    pub fn set_diff_layout(&mut self, layout: DiffLayout) {
+        self.diff_layout = layout;
+        self.config.diff_layout = layout;
+        self.history.layout = layout;
+        if let Some(diff) = &mut self.diff {
+            diff.relayout(layout);
+        }
+        if let Some(inspector) = &mut self.history.inspector
+            && let Some(patch) = &mut inspector.patch
+        {
+            patch.relayout(layout);
+        }
+        if let Some(peek) = &mut self.stash.peek
+            && let Some(patch) = &mut peek.patch
+        {
+            patch.relayout(layout);
+        }
+    }
+
+    /// Select and open the first worktree entry, if there is one.
+    pub fn select_first_entry(&mut self) {
+        if let Some(row) = self
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Entry { .. }))
+        {
+            self.selected = row;
+            self.open_selected();
+        }
+    }
+
+    /// Rebuild the cached syntax colours of every open patch for the current
+    /// theme and syntax setting. Cheap when nothing changed: each `DiffState`
+    /// compares the palette first.
+    pub fn restyle_diffs(&mut self) {
+        let enabled = !self.no_syntax;
+        let palette = self.theme.syntax_palette;
+        if let Some(diff) = &mut self.diff {
+            diff.apply_style(enabled, palette);
+        }
+        if let Some(inspector) = &mut self.history.inspector
+            && let Some(patch) = &mut inspector.patch
+        {
+            patch.apply_style(enabled, palette);
+        }
+        if let Some(peek) = &mut self.stash.peek
+            && let Some(patch) = &mut peek.patch
+        {
+            patch.apply_style(enabled, palette);
+        }
+    }
+
     /// Re-read whichever place is on screen after something changed the
     /// repository. Cheap: each place reads only what it shows.
     fn reload_places(&mut self) {
@@ -5886,10 +5938,7 @@ impl App {
     /// handover instead.
     fn open_in_editor(&mut self) {
         let Some(path) = self.selected_path().map(str::to_owned) else {
-            self.notice = Some(match self.rows.get(self.selected) {
-                Some(Row::Dir { .. }) => "a folder is not a file — pick one inside it".to_owned(),
-                _ => "nothing to open".to_owned(),
-            });
+            self.notice = Some("nothing to open".to_owned());
             return;
         };
         let line = self
@@ -6468,14 +6517,29 @@ impl App {
     /// terminal's stand-in for a double click, without a second timer).
     pub fn handle_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
         use crossterm::event::{MouseButton, MouseEventKind};
-        if self.overlay.is_some() && !matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
+        if self.overlay.is_some() {
+            let down = match mouse.kind {
+                MouseEventKind::ScrollDown => Some(true),
+                MouseEventKind::ScrollUp => Some(false),
+                _ => None,
+            };
+            if let Some(down) = down {
+                return self.overlay_wheel(down);
+            }
+            if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                if matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
+                    return self.click(mouse.column, mouse.row);
+                }
+                let now = std::time::Instant::now();
+                let double = self.last_click.is_some_and(|(last_column, last_row, at)| {
+                    last_column == mouse.column
+                        && last_row == mouse.row
+                        && now.duration_since(at) <= std::time::Duration::from_millis(450)
+                });
+                self.last_click = Some((mouse.column, mouse.row, now));
+                return self.click_overlay(mouse.column, mouse.row, double);
+            }
             return false;
-        }
-        // The Commit menu is the one overlay that also takes clicks: its
-        // items are mouse targets, and the wheel stays ignored while open.
-        if matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
-            return matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left))
-                && self.click(mouse.column, mouse.row);
         }
         match mouse.kind {
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
@@ -6561,7 +6625,14 @@ impl App {
                         }
                         true
                     }
-                    Place::Merge => false,
+                    Place::Merge => {
+                        if let Some(resolver) = self.resolver.as_mut() {
+                            resolver.move_selection(if down { 1 } else { -1 });
+                            true
+                        } else {
+                            false
+                        }
+                    }
                 }
             }
             // A sideways wheel (or a horizontal trackpad gesture, which
@@ -6587,10 +6658,93 @@ impl App {
                         && now.duration_since(at) <= std::time::Duration::from_millis(450)
                 });
                 self.last_click = Some((mouse.column, mouse.row, now));
-                if self.try_start_sidebar_drag(mouse.column) {
+                let inside = |area: ratatui::layout::Rect| {
+                    mouse.column >= area.x
+                        && mouse.column < area.x + area.width
+                        && mouse.row >= area.y
+                        && mouse.row < area.y + area.height
+                };
+                let inside_list_row = self.hit_lists.iter().any(|hit| {
+                    if !inside(hit.area) {
+                        return false;
+                    }
+                    let line = mouse.row.saturating_sub(hit.area.y);
+                    hit.rows
+                        .iter()
+                        .rev()
+                        .find(|(offset, _)| *offset <= line)
+                        .is_some_and(|(_, index)| {
+                            matches!(self.rows.get(*index), Some(Row::Entry { .. }))
+                        })
+                });
+                let on_control = inside_list_row
+                    || self.mouse_hits.iter().any(|(area, _)| inside(*area))
+                    || self.hit_copy.iter().any(|(area, _, _)| inside(*area))
+                    || self.hit_places.iter().any(|(area, _)| inside(*area))
+                    || self.hit_rows.iter().any(|(area, _, _)| inside(*area))
+                    || self.hit_tabs.iter().any(|(area, _)| inside(*area))
+                    || self.hit_tab_close.iter().any(|(area, _)| inside(*area))
+                    || self
+                        .hit_section_actions
+                        .iter()
+                        .any(|(area, _)| inside(*area))
+                    || self.hit_settings.is_some_and(inside)
+                    || self.hit_refresh.is_some_and(inside)
+                    || self.hit_commit_menu.is_some_and(inside)
+                    || self.hit_row_stage.is_some_and(inside)
+                    || self.hit_row_discard.is_some_and(inside);
+                if let Some((index, _)) = self.diff_mouse_target(mouse.column, mouse.row) {
+                    self.diff_dragging = true;
+                    self.diff_drag_anchor = Some(index);
+                }
+                if !on_control && self.try_start_sidebar_drag(mouse.column) {
                     return true;
                 }
                 self.click_inner(mouse.column, mouse.row, double)
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.diff_dragging => {
+                if let Some((index, place)) = self.diff_mouse_target(mouse.column, mouse.row) {
+                    let anchor = self.diff_drag_anchor.unwrap_or(index);
+                    match place {
+                        0 => {
+                            if let Some(diff) = self.diff.as_mut() {
+                                let last = diff.model.len().saturating_sub(1);
+                                diff.row = index.min(last);
+                                diff.visual = Some(anchor.min(last));
+                            }
+                        }
+                        1 => {
+                            if let Some(patch) = self
+                                .history
+                                .inspector
+                                .as_mut()
+                                .and_then(|inspector| inspector.patch.as_mut())
+                            {
+                                let last = patch.model.len().saturating_sub(1);
+                                patch.row = index.min(last);
+                                patch.visual = Some(anchor.min(last));
+                            }
+                        }
+                        _ => {
+                            if let Some(patch) = self
+                                .stash
+                                .peek
+                                .as_mut()
+                                .and_then(|peek| peek.patch.as_mut())
+                            {
+                                let last = patch.model.len().saturating_sub(1);
+                                patch.row = index.min(last);
+                                patch.visual = Some(anchor.min(last));
+                            }
+                        }
+                    }
+                }
+                true
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.diff_dragging => {
+                self.diff_dragging = false;
+                self.diff_drag_anchor = None;
+                true
             }
             MouseEventKind::Drag(MouseButton::Left) if self.sidebar_dragging => {
                 self.set_sidebar_width(mouse.column);
@@ -6602,6 +6756,700 @@ impl App {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The diff row and state (0 = Changes, 1 = inspector, 2 = stash peek)
+    /// under a mouse coordinate, from the hit map recorded by the last draw.
+    fn diff_mouse_target(&self, column: u16, row: u16) -> Option<(usize, u8)> {
+        self.mouse_hits.iter().find_map(|(area, action)| {
+            let inside = column >= area.x
+                && column < area.x + area.width
+                && row >= area.y
+                && row < area.y + area.height;
+            if !inside {
+                return None;
+            }
+            match action {
+                MouseAction::DiffRow(index) => Some((*index, 0)),
+                MouseAction::InspectorDiffRow(index) => Some((*index, 1)),
+                MouseAction::PeekDiffRow(index) => Some((*index, 2)),
+                _ => None,
+            }
+        })
+    }
+
+    /// Wheel over an open overlay: scroll the pages, move the highlighted row
+    /// in pickers and settings, or ignore it where there is nothing to scroll.
+    fn overlay_wheel(&mut self, down: bool) -> bool {
+        let step = if down { 3 } else { -3 };
+        match &self.overlay {
+            Some(Overlay::Help { offset }) => {
+                let max = crate::ui::help::max_offset(self, self.screen_height as u16) as isize;
+                let next = (*offset as isize + step).clamp(0, max) as usize;
+                self.set_overlay(Overlay::Help { offset: next });
+                true
+            }
+            Some(Overlay::Blame { offset }) => {
+                let visible = self.screen_height.saturating_sub(1);
+                let max = self
+                    .blame
+                    .as_ref()
+                    .map_or(0, Vec::len)
+                    .saturating_sub(visible);
+                let next = (*offset as isize + step).clamp(0, max as isize) as usize;
+                self.set_overlay(Overlay::Blame { offset: next });
+                true
+            }
+            Some(Overlay::Settings { selected }) => {
+                let visible =
+                    crate::ui::settings::visible_indices(&self.settings_query, &self.config);
+                let selected = *selected;
+                let delta = if down { 1 } else { -1 };
+                let next = visible
+                    .iter()
+                    .position(|index| *index == selected)
+                    .and_then(|position| {
+                        let next = position as isize + delta;
+                        (next >= 0)
+                            .then(|| visible.get(next as usize).copied())
+                            .flatten()
+                    })
+                    .unwrap_or(selected);
+                self.settings_row = next;
+                self.set_overlay(Overlay::Settings { selected: next });
+                true
+            }
+            Some(Overlay::Palette { query, selected }) => {
+                let count = crate::ui::palette::count(query);
+                let next = (*selected as isize + if down { 1 } else { -1 })
+                    .clamp(0, count.saturating_sub(1) as isize) as usize;
+                let query = query.clone();
+                self.set_overlay(Overlay::Palette {
+                    query,
+                    selected: next,
+                });
+                true
+            }
+            Some(Overlay::Jump { query, selected }) => {
+                let count = crate::ui::jump::filtered(self, query).len();
+                let next = (*selected as isize + if down { 1 } else { -1 })
+                    .clamp(0, count.saturating_sub(1) as isize) as usize;
+                let query = query.clone();
+                self.set_overlay(Overlay::Jump {
+                    query,
+                    selected: next,
+                });
+                true
+            }
+            Some(Overlay::Repos { selected }) => {
+                let last = self.recent_repos.len().saturating_sub(1);
+                let next = (*selected as isize + if down { 1 } else { -1 }).clamp(0, last as isize)
+                    as usize;
+                self.set_overlay(Overlay::Repos { selected: next });
+                true
+            }
+            Some(Overlay::Hidden { selected }) => {
+                let last = self
+                    .hidden
+                    .as_ref()
+                    .map_or(0, |list| list.entries.len().saturating_sub(1));
+                let next = (*selected as isize + if down { 1 } else { -1 }).clamp(0, last as isize)
+                    as usize;
+                if let Some(list) = self.hidden.as_mut() {
+                    list.selected = next;
+                }
+                self.set_overlay(Overlay::Hidden { selected: next });
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an action belongs to the currently open overlay. The underlying
+    /// screen is still painted (settings, docked composer, confirmations), so
+    /// clicks may only reach controls that belong to the modal layer.
+    fn mouse_action_allowed(&self, action: MouseAction) -> bool {
+        match &self.overlay {
+            Some(Overlay::Composer(_)) => matches!(
+                action,
+                MouseAction::ComposerField(_)
+                    | MouseAction::ComposerSubmit
+                    | MouseAction::ComposerCancel
+                    | MouseAction::ComposerSignoff
+                    | MouseAction::CommitButton
+            ),
+            Some(Overlay::Confirm(_)) => {
+                matches!(action, MouseAction::ConfirmYes | MouseAction::ConfirmNo)
+            }
+            Some(Overlay::Prompt(_)) => matches!(
+                action,
+                MouseAction::ConfirmYes | MouseAction::ConfirmNo | MouseAction::CloseOverlay
+            ),
+            Some(Overlay::Settings { .. }) => matches!(
+                action,
+                MouseAction::SettingRow(_)
+                    | MouseAction::SettingValue(_, _)
+                    | MouseAction::StartOverlaySearch
+                    | MouseAction::CloseOverlay
+            ),
+            Some(Overlay::Hidden { .. }) => matches!(
+                action,
+                MouseAction::OverlayRow(_)
+                    | MouseAction::HiddenRow(_)
+                    | MouseAction::HiddenToggle(_)
+                    | MouseAction::CloseOverlay
+            ),
+            Some(Overlay::Palette { .. } | Overlay::Jump { .. } | Overlay::Repos { .. }) => {
+                matches!(
+                    action,
+                    MouseAction::OverlayRow(_)
+                        | MouseAction::OverlayActivate(_)
+                        | MouseAction::CloseOverlay
+                )
+            }
+            Some(Overlay::Reset(_)) => matches!(
+                action,
+                MouseAction::OverlayActivate(_) | MouseAction::CloseOverlay
+            ),
+            Some(Overlay::Scope(_)) => matches!(
+                action,
+                MouseAction::OverlayRow(_)
+                    | MouseAction::OverlayActivate(_)
+                    | MouseAction::CloseOverlay
+            ),
+            Some(Overlay::Help { .. }) => matches!(
+                action,
+                MouseAction::StartOverlaySearch | MouseAction::CloseOverlay
+            ),
+            Some(Overlay::Blame { .. } | Overlay::Jobs) => {
+                matches!(action, MouseAction::CloseOverlay)
+            }
+            _ => false,
+        }
+    }
+
+    fn click_overlay(&mut self, column: u16, row: u16, double: bool) -> bool {
+        let action = self
+            .mouse_hits
+            .iter()
+            .rev()
+            .filter(|(_, action)| self.mouse_action_allowed(*action))
+            .find(|(area, _)| {
+                column >= area.x
+                    && column < area.x + area.width
+                    && row >= area.y
+                    && row < area.y + area.height
+            })
+            .map(|(_, action)| *action);
+        let Some(action) = action else {
+            if matches!(
+                self.overlay,
+                Some(
+                    Overlay::Help { .. }
+                        | Overlay::Blame { .. }
+                        | Overlay::Hidden { .. }
+                        | Overlay::Jobs
+                        | Overlay::Palette { .. }
+                        | Overlay::Jump { .. }
+                        | Overlay::Repos { .. }
+                        | Overlay::Settings { .. }
+                        | Overlay::Scope(_)
+                        | Overlay::Reset(_)
+                )
+            ) {
+                return self.perform_mouse(MouseAction::CloseOverlay, false);
+            }
+            return false;
+        };
+        self.perform_mouse(action, double)
+    }
+
+    /// Map a footer/mouse action to the key it mirrors, so keyboard and mouse
+    /// stay one implementation.
+    fn perform_place_action(&mut self, action: PlaceAction) {
+        use PlaceAction::*;
+        let key = match action {
+            BranchCheckout | StashPeek | HistoryInspect => KeyCode::Enter,
+            BranchNew | StashNew => KeyCode::Char('n'),
+            BranchRename => KeyCode::Char('R'),
+            BranchDelete | StashDrop | HistoryReset => KeyCode::Char('d'),
+            BranchUndo => KeyCode::Char('u'),
+            BranchUpstream | BranchRemoteUrl => KeyCode::Char('U'),
+            BranchPush | StashPop | HistoryPath => KeyCode::Char('p'),
+            BranchFetch => KeyCode::Char('f'),
+            BranchPull => KeyCode::Char('l'),
+            BranchPrune => KeyCode::Char('P'),
+            StashApply => KeyCode::Char('a'),
+            StashRefresh | GraphRefresh => KeyCode::Char('r'),
+            HistoryAuthor => KeyCode::Char('a'),
+            HistoryMessage => KeyCode::Char('/'),
+            HistoryBranch => KeyCode::Char('b'),
+            HistoryTag => KeyCode::Char('t'),
+            HistoryCheckout => KeyCode::Char('o'),
+            HistoryCherryPick => KeyCode::Char('c'),
+            HistoryRevert => KeyCode::Char('v'),
+            HistoryCopySha => KeyCode::Char('y'),
+        };
+        // Stash uses `s` for a new stash, shared with History's path filter.
+        if matches!(action, StashNew) {
+            self.handle_key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+            return;
+        }
+        self.handle_key(KeyEvent::new(key, KeyModifiers::NONE));
+    }
+
+    /// Execute one recorded mouse target. `double` upgrades row selection to
+    /// activation for pickers and lists.
+    fn perform_mouse(&mut self, action: MouseAction, double: bool) -> bool {
+        match action {
+            MouseAction::CloseOverlay => {
+                match self.overlay.take() {
+                    Some(Overlay::Confirm(_)) => self.notice = Some("cancelled".to_owned()),
+                    Some(Overlay::Settings { .. }) => {
+                        self.settings_query.clear();
+                        self.settings_searching = false;
+                    }
+                    Some(Overlay::Help { .. }) => {
+                        self.help_query.clear();
+                        self.help_searching = false;
+                    }
+                    _ => {}
+                }
+                true
+            }
+            MouseAction::OverlayRow(index) => {
+                match &self.overlay {
+                    Some(Overlay::Palette { query, .. }) => {
+                        let count = crate::ui::palette::count(query);
+                        let index = index.min(count.saturating_sub(1));
+                        let query = query.clone();
+                        self.set_overlay(Overlay::Palette {
+                            query,
+                            selected: index,
+                        });
+                        if double {
+                            return self.perform_mouse(MouseAction::OverlayActivate(index), true);
+                        }
+                    }
+                    Some(Overlay::Jump { query, .. }) => {
+                        let count = crate::ui::jump::filtered(self, query).len();
+                        let index = index.min(count.saturating_sub(1));
+                        let query = query.clone();
+                        self.set_overlay(Overlay::Jump {
+                            query,
+                            selected: index,
+                        });
+                        if double {
+                            return self.perform_mouse(MouseAction::OverlayActivate(index), true);
+                        }
+                    }
+                    Some(Overlay::Repos { .. }) => {
+                        let index = index.min(self.recent_repos.len().saturating_sub(1));
+                        self.set_overlay(Overlay::Repos { selected: index });
+                        if double {
+                            return self.perform_mouse(MouseAction::OverlayActivate(index), true);
+                        }
+                    }
+                    Some(Overlay::Hidden { .. }) => {
+                        let last = self
+                            .hidden
+                            .as_ref()
+                            .map_or(0, |list| list.entries.len().saturating_sub(1));
+                        let index = index.min(last);
+                        if let Some(list) = self.hidden.as_mut() {
+                            list.selected = index;
+                        }
+                        self.set_overlay(Overlay::Hidden { selected: index });
+                        if double {
+                            return self.perform_mouse(MouseAction::HiddenToggle(index), true);
+                        }
+                    }
+                    Some(Overlay::Settings { .. }) => {
+                        if let Some(setting) = Setting::ALL.get(index).copied() {
+                            self.settings_row = index;
+                            self.set_overlay(Overlay::Settings { selected: index });
+                            if double {
+                                let _ = setting;
+                                self.cycle_setting(index, true);
+                                self.set_overlay(Overlay::Settings { selected: index });
+                                self.apply_settings();
+                            }
+                        }
+                    }
+                    Some(Overlay::Scope(_)) => {
+                        let scope = match index {
+                            0 => Scope::Staged,
+                            1 => Scope::Tracked,
+                            _ => Scope::Untracked,
+                        };
+                        self.set_overlay(Overlay::Scope(ScopeMenu { scope }));
+                        if double {
+                            return self.perform_mouse(MouseAction::OverlayActivate(index), true);
+                        }
+                    }
+                    _ => {}
+                }
+                true
+            }
+            MouseAction::OverlayActivate(index) => {
+                match &self.overlay {
+                    Some(Overlay::Palette { query, .. }) => {
+                        let count = crate::ui::palette::count(query);
+                        let index = index.min(count.saturating_sub(1));
+                        let query = query.clone();
+                        self.set_overlay(Overlay::Palette {
+                            query,
+                            selected: index,
+                        });
+                    }
+                    Some(Overlay::Jump { query, .. }) => {
+                        let count = crate::ui::jump::filtered(self, query).len();
+                        let index = index.min(count.saturating_sub(1));
+                        let query = query.clone();
+                        self.set_overlay(Overlay::Jump {
+                            query,
+                            selected: index,
+                        });
+                    }
+                    Some(Overlay::Repos { .. }) => {
+                        let index = index.min(self.recent_repos.len().saturating_sub(1));
+                        self.set_overlay(Overlay::Repos { selected: index });
+                    }
+                    Some(Overlay::Scope(_)) => {
+                        let scope = match index {
+                            0 => Scope::Staged,
+                            1 => Scope::Tracked,
+                            _ => Scope::Untracked,
+                        };
+                        if let Some(Overlay::Scope(menu)) = self.overlay.as_mut() {
+                            menu.scope = scope;
+                        }
+                    }
+                    Some(Overlay::Reset(menu)) => {
+                        let oid = menu.oid.clone();
+                        match index {
+                            0 => self.request_reset(ResetMode::Soft, oid),
+                            1 => self.request_reset(ResetMode::Mixed, oid),
+                            2 => self.request_reset(ResetMode::Hard, oid),
+                            _ => {}
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+                if matches!(self.overlay, Some(Overlay::Scope(_))) {
+                    self.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                } else if matches!(self.overlay, Some(Overlay::Reset(_))) {
+                } else {
+                    self.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+                }
+                true
+            }
+            MouseAction::SettingRow(index) => {
+                if Setting::ALL.get(index).is_some() {
+                    self.settings_row = index;
+                    self.set_overlay(Overlay::Settings { selected: index });
+                }
+                true
+            }
+            MouseAction::SettingValue(index, forward) => {
+                if self.cycle_setting(index, forward) {
+                    let selected = index;
+                    self.set_overlay(Overlay::Settings { selected });
+                    self.apply_settings();
+                }
+                true
+            }
+            MouseAction::HiddenRow(index) => {
+                let last = self
+                    .hidden
+                    .as_ref()
+                    .map_or(0, |list| list.entries.len().saturating_sub(1));
+                let index = index.min(last);
+                if let Some(list) = self.hidden.as_mut() {
+                    list.selected = index;
+                }
+                self.set_overlay(Overlay::Hidden { selected: index });
+                true
+            }
+            MouseAction::HiddenToggle(index) => {
+                let last = self
+                    .hidden
+                    .as_ref()
+                    .map_or(0, |list| list.entries.len().saturating_sub(1));
+                let index = index.min(last);
+                if let Some(list) = self.hidden.as_mut() {
+                    list.selected = index;
+                }
+                self.set_overlay(Overlay::Hidden { selected: index });
+                self.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
+                true
+            }
+            MouseAction::ConfirmYes => {
+                match self.overlay.take() {
+                    Some(Overlay::Prompt(prompt)) => self.apply_prompt(prompt),
+                    Some(Overlay::Confirm(Confirm::YesNo { pending, .. })) => {
+                        self.run_pending(pending)
+                    }
+                    Some(Overlay::Confirm(Confirm::Typed {
+                        pending,
+                        expected,
+                        typed,
+                    })) => {
+                        if typed == expected {
+                            self.run_pending(pending);
+                        } else {
+                            self.notice = Some(format!("type {expected} exactly, then Enter"));
+                            self.set_overlay(Overlay::Confirm(Confirm::Typed {
+                                pending,
+                                expected,
+                                typed: String::new(),
+                            }));
+                        }
+                    }
+                    other => self.overlay = other,
+                }
+                true
+            }
+            MouseAction::ConfirmNo => {
+                if matches!(self.overlay, Some(Overlay::Prompt(_))) {
+                    self.overlay = None;
+                } else if matches!(self.overlay, Some(Overlay::Confirm(_))) {
+                    self.overlay = None;
+                    self.notice = Some("cancelled".to_owned());
+                }
+                true
+            }
+            MouseAction::ComposerField(field) => {
+                if let Some(Overlay::Composer(composer)) = self.overlay.as_mut() {
+                    composer.field = field;
+                }
+                true
+            }
+            MouseAction::ComposerSubmit | MouseAction::CommitButton => {
+                if matches!(self.overlay, Some(Overlay::Composer(_))) {
+                    self.submit_composer();
+                } else if self.overlay.is_none() {
+                    self.open_composer(false);
+                }
+                true
+            }
+            MouseAction::ComposerCancel => {
+                if matches!(self.overlay, Some(Overlay::Composer(_))) {
+                    self.overlay = None;
+                    self.push_after_commit = false;
+                }
+                true
+            }
+            MouseAction::ComposerSignoff => {
+                if let Some(Overlay::Composer(composer)) = self.overlay.as_mut() {
+                    composer.signoff = !composer.signoff;
+                }
+                true
+            }
+            MouseAction::CommitMenu => {
+                if matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
+                    self.overlay = None;
+                } else if self.overlay.is_none() {
+                    self.open_commit_menu();
+                }
+                true
+            }
+            MouseAction::BranchSection(section) => {
+                self.branches.switch(section);
+                true
+            }
+            MouseAction::InspectorFileRow(index) => {
+                if let Some(inspector) = self.history.inspector.as_mut() {
+                    inspector.selected = index.min(
+                        inspector
+                            .detail
+                            .as_ref()
+                            .map_or(0, |detail| detail.files.len().saturating_sub(1)),
+                    );
+                }
+                self.focus = Focus::Worktree;
+                self.open_inspector_file(false);
+                true
+            }
+            MouseAction::PeekFileRow(index) => {
+                if let Some(peek) = self.stash.peek.as_mut() {
+                    peek.selected = index.min(peek.files.len().saturating_sub(1));
+                }
+                self.focus = Focus::Worktree;
+                self.stash.open_selected_file(self.diff_layout);
+                true
+            }
+            MouseAction::MergeBlock(index) => {
+                if let Some(resolver) = self.resolver.as_mut() {
+                    let count = resolver.conflicts();
+                    if count > 0 {
+                        resolver.selected = index.min(count - 1);
+                    }
+                }
+                true
+            }
+            MouseAction::MergeChoice(choice) => {
+                if let Some(resolver) = self.resolver.as_mut() {
+                    resolver.choose(choice);
+                }
+                true
+            }
+            MouseAction::MergeUndo => {
+                if let Some(resolver) = self.resolver.as_mut() {
+                    resolver.undo();
+                }
+                true
+            }
+            MouseAction::MergeSave => {
+                let repo = &self.repo;
+                if let Some(resolver) = self.resolver.as_mut() {
+                    match resolver.save(repo) {
+                        Ok(()) => self.notice = Some(format!("saved {}", resolver.path)),
+                        Err(err) => self.notice = Some(format!("save failed: {err}")),
+                    }
+                }
+                true
+            }
+            MouseAction::MergeStage => {
+                self.handle_key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::NONE));
+                true
+            }
+            MouseAction::MergeContinue => {
+                self.request_continue();
+                true
+            }
+            MouseAction::MergeAbort => {
+                self.request_abort();
+                true
+            }
+            MouseAction::MergeAdvance => {
+                self.advance_resolver();
+                true
+            }
+            MouseAction::DiffRow(index) => {
+                if self.place == Place::Changes
+                    && let Some(diff) = self.diff.as_mut()
+                {
+                    let last = diff.model.len().saturating_sub(1);
+                    diff.row = index.min(last);
+                    self.focus = Focus::Diff;
+                }
+                true
+            }
+            MouseAction::DiffStage => {
+                if self.diff.as_ref().is_some_and(|diff| diff.visual.is_some()) {
+                    self.stage_visual();
+                } else {
+                    self.stage_hunk();
+                }
+                true
+            }
+            MouseAction::DiffDiscard => {
+                self.discard_visual();
+                true
+            }
+            MouseAction::DiffFold => {
+                self.toggle_diff_fold();
+                true
+            }
+            MouseAction::DiffWrap => {
+                self.toggle_diff_wrap();
+                true
+            }
+            MouseAction::DiffNext => {
+                self.diff_next();
+                true
+            }
+            MouseAction::DiffPrevious => {
+                self.diff_previous_hunk();
+                true
+            }
+            MouseAction::DiffToggleVisual => {
+                self.toggle_visual();
+                true
+            }
+            MouseAction::DiffRelayout => {
+                let layout = self.diff_layout.next();
+                self.diff_layout = layout;
+                self.history.layout = layout;
+                if let Some(inspector) = &mut self.history.inspector
+                    && let Some(patch) = &mut inspector.patch
+                {
+                    patch.relayout(layout);
+                }
+                if let Some(peek) = &mut self.stash.peek
+                    && let Some(patch) = &mut peek.patch
+                {
+                    patch.relayout(layout);
+                }
+                self.reload_diff();
+                true
+            }
+            MouseAction::StartFilter => {
+                match self.place {
+                    Place::Changes if self.focus == Focus::Diff => {
+                        if let Some(diff) = self.diff.as_mut() {
+                            diff.searching = true;
+                            diff.query = Some(String::new());
+                        }
+                    }
+                    Place::Changes | Place::Branches | Place::Stash => self.start_filter(),
+                    _ => {}
+                }
+                true
+            }
+            MouseAction::StartSearch => {
+                if let Some(diff) = self.active_diff_mut() {
+                    diff.searching = true;
+                    diff.query = Some(String::new());
+                }
+                true
+            }
+            MouseAction::StartOverlaySearch => {
+                match self.overlay {
+                    Some(Overlay::Settings { .. }) => {
+                        self.settings_searching = true;
+                        self.settings_query.clear();
+                        self.select_first_setting();
+                        let selected = self.settings_row;
+                        self.set_overlay(Overlay::Settings { selected });
+                    }
+                    Some(Overlay::Help { .. }) => {
+                        self.help_searching = true;
+                        self.help_query.clear();
+                        self.set_overlay(Overlay::Help { offset: 0 });
+                    }
+                    _ => {}
+                }
+                true
+            }
+            MouseAction::PlaceAction(action) => {
+                self.perform_place_action(action);
+                true
+            }
+            MouseAction::InspectorDiffRow(index) => {
+                if let Some(patch) = self
+                    .history
+                    .inspector
+                    .as_mut()
+                    .and_then(|i| i.patch.as_mut())
+                {
+                    let last = patch.model.len().saturating_sub(1);
+                    patch.row = index.min(last);
+                    self.focus = Focus::Inspector;
+                }
+                true
+            }
+            MouseAction::PeekDiffRow(index) => {
+                if let Some(patch) = self.stash.peek.as_mut().and_then(|p| p.patch.as_mut()) {
+                    let last = patch.model.len().saturating_sub(1);
+                    patch.row = index.min(last);
+                    self.focus = Focus::Diff;
+                }
+                true
+            }
         }
     }
 
@@ -6632,6 +7480,32 @@ impl App {
                 && row >= area.y
                 && row < area.y + area.height
         };
+        if matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
+            if let Some((_, index)) = self
+                .hit_commit_items
+                .iter()
+                .find(|(area, _)| inside(*area))
+                .cloned()
+            {
+                self.run_commit_menu_item(index);
+                return true;
+            }
+            if let Some(area) = self.hit_commit_menu
+                && inside(area)
+            {
+                self.overlay = None;
+                return true;
+            }
+            return false;
+        }
+        let recorded = self
+            .mouse_hits
+            .iter()
+            .find(|(area, _)| inside(*area))
+            .map(|(_, action)| *action);
+        if let Some(action) = recorded {
+            return self.perform_mouse(action, double);
+        }
         if let Some((_, text, what)) = self
             .hit_copy
             .iter()
@@ -6721,17 +7595,20 @@ impl App {
             return true;
         }
         // The selected row's hover actions: `+` stages it, `×` discards it
-        // (discard still confirms, like the `x` key).
+        // (discard still confirms, like the `x` key). Act on the clicked row,
+        // never on unrelated marks elsewhere in the list.
         if let Some(area) = self.hit_row_stage
             && inside(area)
         {
-            self.stage_selection();
+            let marks = self.marks_for_row(self.selected);
+            self.stage_marks(marks);
             return true;
         }
         if let Some(area) = self.hit_row_discard
             && inside(area)
         {
-            self.discard_selection();
+            let marks = self.marks_for_row(self.selected);
+            self.discard_marks(marks);
             return true;
         }
         for (area, place, row) in &self.hit_rows {
@@ -6740,10 +7617,16 @@ impl App {
                     Place::Branches => {
                         self.branches.selected = *row;
                         self.branches.ensure_visible(self.branches_height);
+                        if double {
+                            self.checkout_selected();
+                        }
                     }
                     Place::Stash => {
                         self.stash.selected = *row;
                         self.stash.ensure_visible(self.stash_height);
+                        if double {
+                            self.stash.open_peek(&self.repo, self.diff_layout);
+                        }
                     }
                     Place::History | Place::Graph => {
                         self.history.selected = *row;
@@ -6772,12 +7655,19 @@ impl App {
                     .find(|(offset, _)| *offset <= line)
                     .map(|(_, index)| *index);
                 if let Some(index) = row_index {
-                    let already = self.selected == index;
+                    // Headers are labels, not selectable rows: only their
+                    // action glyphs are clickable. Ignoring the rest keeps the
+                    // cursor invariant (always on a file or directory).
+                    if matches!(self.rows.get(index), Some(Row::Header { .. })) {
+                        return false;
+                    }
                     self.selected = index.min(self.rows.len().saturating_sub(1));
                     self.focus = Focus::Worktree;
                     self.keep_cursor_visible();
-                    if already {
+                    if double {
                         self.open_selected();
+                    } else {
+                        self.queue_preview();
                     }
                     return true;
                 }
@@ -6860,7 +7750,6 @@ impl App {
             path: target.clone(),
             frame: self.synchronous,
             keys: None,
-            layout: self.flags.layout,
             color: self.flags.color,
             no_syntax: self.flags.no_syntax,
             config: self.cli_config.clone(),

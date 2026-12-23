@@ -11,6 +11,7 @@ use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use unicode_width::UnicodeWidthStr;
 
 use crate::app::{App, Place};
 use crate::term::theme::Theme;
@@ -42,7 +43,7 @@ const GLOBAL: &[Binding] = &[
     row("Esc", "back one level"),
     row(
         "mouse",
-        "wheel scrolls · ctrl+wheel next change · click picks a row",
+        "wheel scrolls · click picks · click again/double opens · overlays work too",
     ),
 ];
 
@@ -74,7 +75,6 @@ const CHANGES: &[Binding] = &[
     row("e", "open the file in $EDITOR"),
     row("B", "blame the file"),
     row("c / a", "commit / amend"),
-    row("t", "tree or flat list"),
     row("Ctrl+Z", "undo the last commit"),
     row("Ctrl+K", "cancel queued writes"),
     row("r", "refresh"),
@@ -304,8 +304,8 @@ pub fn plain_text(app: &App) -> String {
     out.trim_end().to_owned()
 }
 
-pub fn draw(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
-    let theme = &app.theme;
+pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
+    let theme = app.theme;
     // A margin keeps the list from touching the window edge, where terminals
     // that draw a border of their own would eat the first column.
     let box_area = box_area(area);
@@ -316,8 +316,15 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
         .title(Span::styled(" keys  ·  esc closes ", theme.path));
     let inner = block.inner(box_area);
     frame.render_widget(block, box_area);
+    app.mouse_hits.push((
+        Rect {
+            height: 1,
+            ..box_area
+        },
+        crate::app::MouseAction::CloseOverlay,
+    ));
 
-    let body = lines(app, theme);
+    let body = lines(app, &theme);
     let rows = visible_rows(area.height);
     let max_offset = body.len().saturating_sub(rows);
     let offset = offset.min(max_offset);
@@ -352,14 +359,28 @@ pub fn draw(frame: &mut Frame, app: &App, area: Rect, offset: usize) {
             max_offset + 1
         )
     };
+    let footer_area = Rect {
+        x: inner.x + 1,
+        y: inner.y + inner.height.saturating_sub(1),
+        width: inner.width.saturating_sub(2),
+        height: 1,
+    };
+    if let Some(byte) = scroll.find("/ search") {
+        let x = footer_area.x + scroll[..byte].width() as u16;
+        let width = "/ search".width() as u16;
+        app.mouse_hits.push((
+            Rect {
+                x,
+                y: footer_area.y,
+                width: width.min((footer_area.x + footer_area.width).saturating_sub(x)),
+                height: 1,
+            },
+            crate::app::MouseAction::StartOverlaySearch,
+        ));
+    }
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(scroll, theme.dim))),
-        Rect {
-            x: inner.x + 1,
-            y: inner.y + inner.height.saturating_sub(1),
-            width: inner.width.saturating_sub(2),
-            height: 1,
-        },
+        footer_area,
     );
 }
 
