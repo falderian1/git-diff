@@ -10,8 +10,6 @@ pub mod config;
 pub mod diff;
 pub mod editor;
 pub mod git;
-#[cfg(feature = "gui")]
-pub mod gui;
 pub mod history;
 pub mod merge;
 pub mod session;

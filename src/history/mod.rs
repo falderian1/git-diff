@@ -93,7 +93,86 @@ fn filter_is_empty(filter: &LogFilter) -> bool {
     filter.is_empty() && filter.pickaxe.as_deref().is_none_or(str::is_empty)
 }
 
+/// Result of the first page of `git log`, fetched off the UI thread.
+pub struct HistoryPage {
+    pub commits: Vec<Commit>,
+    pub stats: Vec<(u64, u64)>,
+    pub has_more: bool,
+    pub error: Option<String>,
+}
+
 impl History {
+    /// Read the first page without touching the UI state, so it can run on a
+    /// worker thread.
+    pub fn fetch_page0(repo: &Repo, filter: &LogFilter) -> HistoryPage {
+        match repo.log(0, PAGE_SIZE, filter) {
+            Ok(page) => {
+                let oids: Vec<String> = page
+                    .commits
+                    .iter()
+                    .map(|commit| commit.oid.clone())
+                    .collect();
+                let stats = repo
+                    .commit_stats(&oids)
+                    .unwrap_or_else(|_| vec![(0, 0); page.commits.len()]);
+                HistoryPage {
+                    commits: page.commits,
+                    stats,
+                    has_more: page.has_more,
+                    error: None,
+                }
+            }
+            Err(err) => HistoryPage {
+                commits: Vec::new(),
+                stats: Vec::new(),
+                has_more: false,
+                error: Some(err.to_string()),
+            },
+        }
+    }
+
+    /// Install a first page fetched on a worker thread, keeping the cursor on
+    /// the same commit when it survived.
+    pub fn apply_page0(&mut self, page: HistoryPage, anchor: Option<String>) {
+        self.commits = page.commits;
+        self.stats = page.stats;
+        self.selected = 0;
+        self.offset = 0;
+        self.exhausted = !page.has_more;
+        self.loading = false;
+        self.error = page.error;
+        self.load_error_latch = self.error.is_some();
+        self.rebuild_graph();
+        if let Some(oid) = anchor
+            && let Some(index) = self.commits.iter().position(|commit| commit.oid == oid)
+        {
+            self.selected = index;
+        }
+        self.ensure_visible(1);
+    }
+
+    /// Anchor commit for a reload, captured before the worker starts.
+    pub fn reload_anchor(&self) -> Option<String> {
+        self.selected_commit().map(|commit| commit.oid.clone())
+    }
+
+    /// Forget everything and load the first page again. The cursor stays on the
+    /// same commit when it is still in the list, so a refresh does not move the
+    /// selection out from under the reader.
+    pub fn reload(&mut self, repo: &Repo) {
+        let anchor = self.reload_anchor();
+        self.commits.clear();
+        self.stats.clear();
+        self.selected = 0;
+        self.offset = 0;
+        self.exhausted = false;
+        self.loading = false;
+        self.error = None;
+        self.load_error_latch = false;
+        let page = Self::fetch_page0(repo, &self.filter);
+        self.apply_page0(page, anchor);
+    }
+
     pub fn new() -> Self {
         Self {
             commits: Vec::new(),
@@ -126,28 +205,6 @@ impl History {
 
     pub fn selected_commit(&self) -> Option<&Commit> {
         self.commits.get(self.selected)
-    }
-
-    /// Forget everything and load the first page again. The cursor stays on the
-    /// same commit when it is still in the list, so a refresh does not move the
-    /// selection out from under the reader.
-    pub fn reload(&mut self, repo: &Repo) {
-        let anchor = self.selected_commit().map(|commit| commit.oid.clone());
-        self.commits.clear();
-        self.stats.clear();
-        self.selected = 0;
-        self.offset = 0;
-        self.exhausted = false;
-        self.loading = false;
-        self.error = None;
-        self.load_error_latch = false;
-        self.load_page(repo, 0);
-        if let Some(oid) = anchor
-            && let Some(index) = self.commits.iter().position(|commit| commit.oid == oid)
-        {
-            self.selected = index;
-        }
-        self.ensure_visible(1);
     }
 
     /// Append the next page. Called when the cursor approaches the end of what

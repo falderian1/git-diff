@@ -12,9 +12,7 @@ Rust toolchain to run a TUI.
 | `git-diff-bin` (AUR) | the static musl binary from the GitHub release | no |
 | `git-diff` (AUR) | the same binary, compiled on the user's machine | `rust` as `makedepends`, removable afterwards |
 
-The source package recipes also build `git-diff-gui` and install its
-`git-diff-gui.desktop` launcher plus icon, so `makepkg -sif` from the repository
-root puts both the terminal app and the desktop entry in place.
+The source package recipes build only the terminal `git-diff` binary.
 
 ### Install what is in front of you
 

@@ -56,7 +56,6 @@ pub fn draw(frame: &mut Frame, app: &mut App, selected: usize, area: Rect) {
         crate::app::MouseAction::CloseOverlay,
     ));
 
-    let current = std::fs::canonicalize(app.repo.workdir()).ok();
     let rows = inner.height.saturating_sub(2) as usize;
     let start = selected.saturating_sub(rows.saturating_sub(1));
     let mut lines = Vec::new();
@@ -68,11 +67,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, selected: usize, area: Rect) {
     }
     for (index, path) in app.recent_repos.iter().enumerate().skip(start).take(rows) {
         let active = index == selected;
-        let is_current = current.as_ref().is_some_and(|cur| {
-            std::fs::canonicalize(path)
-                .map(|p| &p == cur)
-                .unwrap_or(false)
-        });
+        let is_current = *path == app.current_repo;
         let marker = if is_current {
             "●"
         } else if active {

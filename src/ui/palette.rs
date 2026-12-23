@@ -6,7 +6,7 @@
 //! place digit when its key only exists in one place.
 
 use ratatui::layout::Rect;
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use ratatui::{
     Frame,
     text::{Line, Span},
@@ -160,9 +160,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, query: &str, selected: usize, area
         width,
         height,
     };
+    frame.render_widget(Clear, panel);
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(theme.dim)
+        .style(theme.panel)
         .title(Span::styled(" command  ·  esc closes ", theme.path));
     let inner = block.inner(panel);
     frame.render_widget(block, panel);
@@ -175,7 +177,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, query: &str, selected: usize, area
         .iter()
         .filter(|command| matches(query, command))
         .collect();
-    let shown = height.saturating_sub(3) as usize;
+    let shown = inner.height.saturating_sub(2) as usize;
     let start = selected.saturating_sub(shown.saturating_sub(1));
     let mut lines = Vec::with_capacity(shown + 1);
     lines.push(Line::from(vec![
@@ -205,7 +207,11 @@ pub fn draw(frame: &mut Frame, app: &mut App, query: &str, selected: usize, area
             crate::app::MouseAction::OverlayRow(index),
         ));
     }
-    frame.render_widget(Paragraph::new(lines), inner);
+    let list_area = Rect {
+        height: inner.height.saturating_sub(1),
+        ..inner
+    };
+    frame.render_widget(Paragraph::new(lines).style(theme.panel), list_area);
 
     let footer = format!(
         "  ↑↓ select  ·  enter run  ·  {}/{}",
@@ -213,7 +219,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, query: &str, selected: usize, area
         found.len()
     );
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(footer, theme.dim))),
+        Paragraph::new(Line::from(Span::styled(footer, theme.dim))).style(theme.panel),
         Rect {
             x: inner.x,
             y: inner.y + inner.height.saturating_sub(1),

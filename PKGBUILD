@@ -13,11 +13,11 @@
 pkgname=git-diff
 pkgver=0.1.0
 pkgrel=6
-pkgdesc='Git SCM in the terminal and light desktop GUI: diffs, staging, graph, conflict resolver'
+pkgdesc='Git SCM in the terminal: diffs, staging, graph, conflict resolver'
 arch=('x86_64' 'aarch64')
 url='https://github.com/ranxianglei/git-diff'
 license=('MIT')
-depends=('git' 'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxkbcommon' 'wayland')
+depends=('git')
 makedepends=('rust')
 provides=('git-diff')
 conflicts=('git-diff-bin')
@@ -59,13 +59,6 @@ build() {
   CARGO_TARGET_DIR="target/pkg-static" \
     RUSTFLAGS="-C target-feature=+crt-static" \
     cargo build --release --locked --target "$(rustc -vV | sed -n 's/^host: //p')" --bin git-diff
-
-  # The desktop GUI links against the user's windowing/GL stack, so keep it
-  # dynamic in its own target directory rather than statically glibc-linked.
-  CARGO_TARGET_DIR="target/pkg-gui" \
-    CARGO_PROFILE_RELEASE_LTO="thin" \
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-    cargo build --release --locked --features gui --bin git-diff-gui
 }
 
 package() {
@@ -73,9 +66,6 @@ package() {
   host="$(rustc -vV | sed -n 's/^host: //p')"
   cd "$_root"
   install -Dm755 "target/pkg-static/$host/release/git-diff" "$pkgdir/usr/bin/git-diff"
-  install -Dm755 "target/pkg-gui/release/git-diff-gui" "$pkgdir/usr/bin/git-diff-gui"
-  install -Dm644 packaging/git-diff-gui.desktop "$pkgdir/usr/share/applications/git-diff-gui.desktop"
-  install -Dm644 packaging/git-diff-gui.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/git-diff-gui.svg"
   # `man git-diff` belongs to git itself (the `git` package owns that page),
   # so ours installs as git-diff-tui.1.
   install -Dm644 docs/git-diff.1 "$pkgdir/usr/share/man/man1/git-diff-tui.1"

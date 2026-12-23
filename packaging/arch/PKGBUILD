@@ -7,11 +7,11 @@
 pkgname=git-diff
 pkgver=0.1.0
 pkgrel=4
-pkgdesc='Git SCM in the terminal and light desktop GUI: diffs, staging, graph, conflict resolver'
+pkgdesc='Git SCM in the terminal: diffs, staging, graph, conflict resolver'
 arch=('x86_64' 'aarch64')
 url='https://github.com/ranxianglei/git-diff'
 license=('MIT')
-depends=('git' 'libglvnd' 'libx11' 'libxcursor' 'libxi' 'libxrandr' 'libxkbcommon' 'wayland')
+depends=('git')
 makedepends=('rust')
 provides=('git-diff')
 conflicts=('git-diff-bin')
@@ -40,17 +40,11 @@ prepare() {
 build() {
   cd "$pkgname-$pkgver"
   cargo build --release --locked --frozen --bin git-diff
-  CARGO_PROFILE_RELEASE_LTO="thin" \
-  CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
-  cargo build --release --locked --frozen --features gui --bin git-diff-gui
 }
 
 package() {
   cd "$pkgname-$pkgver"
   install -Dm755 target/release/git-diff "$pkgdir/usr/bin/git-diff"
-  install -Dm755 target/release/git-diff-gui "$pkgdir/usr/bin/git-diff-gui"
-  install -Dm644 packaging/git-diff-gui.desktop "$pkgdir/usr/share/applications/git-diff-gui.desktop"
-  install -Dm644 packaging/git-diff-gui.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/git-diff-gui.svg"
   # Installed under a different name on purpose: the `git` package owns
   # /usr/share/man/man1/git-diff.1.gz (git's own `git diff` manual), and pacman
   # refuses to overwrite a file another package owns. `man git-diff-tui`.

@@ -1445,7 +1445,7 @@ fn draw_reset(frame: &mut Frame, app: &mut App, area: Rect) {
     ));
 }
 
-/// The write log, newest last: the same order a terminal history reads.
+/// The stash scope menu: staged only, tracked changes, or include untracked.
 fn draw_scope(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
     let Some(Overlay::Scope(menu)) = &app.overlay else {
@@ -1529,8 +1529,18 @@ fn draw_blame(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
             "{:>5} {:.7} {:<16.16} ",
             entry.line, entry.oid, entry.author
         );
-        let room = width.saturating_sub(stamp.len() + 1);
-        let text: String = entry.text.chars().take(room).collect();
+        let stamp_width = stamp.width();
+        let room = width.saturating_sub(stamp_width + 1);
+        let mut text = String::new();
+        let mut used = 0usize;
+        for ch in entry.text.chars() {
+            let w = ch.width().unwrap_or(0);
+            if used + w > room {
+                break;
+            }
+            used += w;
+            text.push(ch);
+        }
         lines.push(Line::from(vec![
             Span::styled(stamp, theme.dim),
             Span::styled(text, Style::default()),
@@ -1573,8 +1583,6 @@ fn draw_hidden(frame: &mut Frame, app: &mut App, area: Rect, selected: usize) {
     } else {
         selected.saturating_sub(body.saturating_sub(1))
     };
-    app.hidden_offset = start;
-    app.hidden_height = body.max(1);
     for (index, entry) in list.entries.iter().enumerate().skip(start).take(body) {
         let cursor = if index == selected { "▌" } else { " " };
         let (flag, style) = if entry.skip {
