@@ -325,8 +325,9 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
     ));
 
     let body = lines(app, &theme);
+    let total = body.len();
     let rows = visible_rows(area.height);
-    let max_offset = body.len().saturating_sub(rows);
+    let max_offset = total.saturating_sub(rows);
     let offset = offset.min(max_offset);
     let chunk: Vec<Line> = body.into_iter().skip(offset).take(rows).collect();
     // One column of air inside the border, so the first glyph of a key is not
@@ -348,7 +349,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
             "  /{}  ·  {}/{}  ·  y copy  ·  esc clears  ·  ? closes",
             app.help_query.trim(),
             offset + 1,
-            max_offset + 1
+            total
         )
     } else if max_offset == 0 {
         "  / search  ·  y copy  ·  ? or esc closes".to_owned()
@@ -356,7 +357,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
         format!(
             "  j/k scroll  ·  {}/{}  ·  / search  ·  y copy  ·  ? or esc closes",
             offset + 1,
-            max_offset + 1
+            total
         )
     };
     let footer_area = Rect {

@@ -70,9 +70,6 @@ fn draw_header(
         };
         spans.push(Span::styled(label, style));
     }
-    // The section tabs are visible above; spending 14 columns saying "tab
-    // switches" would push the verbs off a 120-column footer.
-    spans.push(Span::styled("", theme.dim));
     if branches.filtering_list() {
         spans.push(Span::styled(
             format!("  /{}", branches.filter),
@@ -292,13 +289,6 @@ mod tests {
     #[test]
     fn short_sha_is_seven_characters() {
         assert_eq!(short("0123456789abcdef"), "0123456");
-    }
-
-    #[test]
-    fn the_tracking_column_fits_a_short_sha() {
-        let short = "0123456";
-        assert_eq!(short.len(), 7);
-        assert!(TRACK_WIDTH >= short.len());
     }
 
     #[test]

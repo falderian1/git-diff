@@ -50,6 +50,17 @@ const GL_GREEN_TEXT: Color32 = Color32::from_rgb(18, 93, 67);
 const GL_RED: Color32 = Color32::from_rgb(221, 43, 14);
 const GL_RED_SOFT: Color32 = Color32::from_rgb(252, 241, 239);
 const GL_RED_TEXT: Color32 = Color32::from_rgb(139, 43, 54);
+const GL_SELECTED_BG: Color32 = Color32::from_rgb(216, 234, 252);
+const GL_SELECTED_TEXT: Color32 = Color32::from_rgb(18, 61, 104);
+const GL_PILL_STROKE: Color32 = Color32::from_rgb(185, 215, 244);
+const GL_WARN_STROKE: Color32 = Color32::from_rgb(242, 213, 192);
+const GL_MODAL_STROKE: Color32 = Color32::from_rgb(208, 208, 212);
+const GL_LINE_NO: Color32 = Color32::from_rgb(102, 102, 102);
+const GL_FAINT_TEXT: Color32 = Color32::from_rgb(154, 154, 160);
+const GL_HUNK_TEXT: Color32 = Color32::from_rgb(86, 114, 141);
+const GL_EMPTY_BG: Color32 = Color32::from_rgb(252, 252, 252);
+const GL_GUTTER_NO: Color32 = Color32::from_rgb(110, 118, 129);
+const GL_DIFF_TEXT: Color32 = Color32::from_rgb(36, 41, 46);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommitIntent {
@@ -178,6 +189,7 @@ enum UiAction {
     SelectRow(usize),
     StageRow(usize),
     StageSection(usize),
+    StageAll,
     DiscardRow(usize),
     DiscardSection(usize),
     ToggleMark,
@@ -219,6 +231,9 @@ pub struct GuiApp {
     settings_open: bool,
     palette_open: bool,
     palette_query: String,
+    palette_selected: usize,
+    last_palette_query: String,
+    composer_focus_pending: bool,
     help_open: bool,
     help_query: String,
     filter_modal: Option<(FilterTarget, String)>,
@@ -246,13 +261,16 @@ impl GuiApp {
             no_config: false,
         };
         let mut app = App::new(repo, &cli).map_err(|err| err.to_string())?;
-        app.synchronous = true;
+        app.synchronous = false;
 
         let mut gui = Self {
             app,
             settings_open: false,
             palette_open: false,
             palette_query: String::new(),
+            palette_selected: 0,
+            last_palette_query: String::new(),
+            composer_focus_pending: false,
             help_open: false,
             help_query: String::new(),
             filter_modal: None,
@@ -281,6 +299,7 @@ impl GuiApp {
         self.app.push_after_commit = matches!(intent, CommitIntent::Push);
         self.app
             .open_composer(matches!(intent, CommitIntent::Amend));
+        self.composer_focus_pending = matches!(self.app.overlay, Some(Overlay::Composer(_)));
         if self.app.push_after_commit && !matches!(self.app.overlay, Some(Overlay::Composer(_))) {
             self.app.push_after_commit = false;
         }
@@ -376,6 +395,7 @@ impl GuiApp {
         };
         self.palette_open = false;
         self.palette_query.clear();
+        self.palette_selected = 0;
         match command.label {
             "settings" => {
                 self.settings_open = true;
@@ -421,6 +441,14 @@ impl GuiApp {
             UiAction::StageSection(row) => {
                 self.app.selected = row;
                 self.app.stage_section();
+            }
+            UiAction::StageAll => {
+                for section in build_sections(&self.app) {
+                    if section.group != Group::Staged && !section.files.is_empty() {
+                        self.app.selected = section.header_row;
+                        self.app.stage_section();
+                    }
+                }
             }
             UiAction::DiscardRow(row) => {
                 self.app.selected = row;
@@ -543,10 +571,12 @@ impl GuiApp {
             UiAction::PaletteOpen => {
                 self.palette_open = true;
                 self.palette_query.clear();
+                self.palette_selected = 0;
             }
             UiAction::PaletteClose => {
                 self.palette_open = false;
                 self.palette_query.clear();
+                self.palette_selected = 0;
             }
             UiAction::PaletteRun(index) => self.run_command(index),
             UiAction::HelpOpen => {
@@ -611,13 +641,17 @@ impl GuiApp {
                         }
                     });
                 });
-                ui.add_space(4.0);
                 ui.add_space(16.0);
                 ui.separator();
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.label(RichText::new("Appearance").size(11.0).color(GL_MUTED));
-                    ui.label(RichText::new("Light").size(11.0).strong().color(GL_BODY));
+                    ui.label(
+                        RichText::new(Setting::Mode.value(&self.app.config))
+                            .size(11.0)
+                            .strong()
+                            .color(GL_BODY),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new("Esc closes · Ctrl+, opens settings")
@@ -705,6 +739,12 @@ impl GuiApp {
         let accent = GL_ORANGE;
         let mut chosen = None;
         let found = palette_results(&self.palette_query);
+        if found.is_empty() {
+            self.palette_selected = 0;
+        } else {
+            self.palette_selected = self.palette_selected.min(found.len() - 1);
+        }
+        let selected = self.palette_selected;
         egui::Modal::new(egui::Id::new("git-diff-palette"))
             .frame(modal_window_frame())
             .show(ctx, |ui| {
@@ -735,13 +775,14 @@ impl GuiApp {
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.add(
+                        let response = ui.add(
                             TextEdit::singleline(&mut self.palette_query)
                                 .hint_text("Type a command…")
                                 .font(FontId::proportional(13.0))
                                 .frame(Frame::NONE)
                                 .desired_width(ui.available_width()),
                         );
+                        response.request_focus();
                     });
                 ui.add_space(10.0);
                 ScrollArea::vertical()
@@ -751,9 +792,13 @@ impl GuiApp {
                     .show(ui, |ui| {
                         for (position, index) in found.iter().copied().enumerate() {
                             let command = &crate::ui::palette::COMMANDS[index];
-                            let selected = position == 0;
+                            let is_selected = position == selected;
                             let response = Frame::new()
-                                .fill(if selected { GL_ORANGE_SOFT } else { GL_SURFACE })
+                                .fill(if is_selected {
+                                    GL_ORANGE_SOFT
+                                } else {
+                                    GL_SURFACE
+                                })
                                 .corner_radius(CornerRadius::same(5))
                                 .inner_margin(Margin::symmetric(10, 7))
                                 .show(ui, |ui| {
@@ -763,7 +808,7 @@ impl GuiApp {
                                             RichText::new(command.label)
                                                 .size(12.0)
                                                 .strong()
-                                                .color(if selected { accent } else { GL_BODY }),
+                                                .color(if is_selected { accent } else { GL_BODY }),
                                         );
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
@@ -787,7 +832,7 @@ impl GuiApp {
                     });
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new("Enter runs the first match · Esc closes")
+                    RichText::new("↑↓ select · Enter runs · Esc closes")
                         .size(10.0)
                         .color(GL_FAINT),
                 );
@@ -947,13 +992,11 @@ impl GuiApp {
                     });
                 });
             });
-        if clear {
-            if let Some((target, draft)) = self.filter_modal.as_mut() {
-                draft.clear();
-                let target = *target;
-                self.filter_modal = None;
-                actions.push(UiAction::FilterApply(target, String::new()));
-            }
+        let target_clone = *target;
+        let is_clear = clear;
+        if is_clear {
+            self.filter_modal = None;
+            actions.push(UiAction::FilterApply(target_clone, String::new()));
         } else if submit {
             let (target, value) = self.filter_modal.clone().expect("filter modal exists");
             self.filter_modal = None;
@@ -1643,6 +1686,8 @@ impl GuiApp {
         if matches!(self.app.overlay, Some(Overlay::Composer(_))) {
             let mut submit = false;
             let mut cancel = false;
+            let focus_subject = self.composer_focus_pending;
+            self.composer_focus_pending = false;
             if let Some(Overlay::Composer(composer)) = self.app.overlay.as_mut() {
                 egui::Modal::new(egui::Id::new("git-diff-composer"))
                     .frame(modal_window_frame())
@@ -1666,13 +1711,16 @@ impl GuiApp {
                             .inner_margin(Margin::symmetric(10, 7))
                             .show(ui, |ui| {
                                 ui.set_width(ui.available_width());
-                                ui.add(
+                                let subject_response = ui.add(
                                     TextEdit::singleline(&mut composer.subject)
                                         .hint_text("Subject")
                                         .font(FontId::proportional(12.5))
                                         .frame(Frame::NONE)
                                         .desired_width(ui.available_width()),
                                 );
+                                if focus_subject {
+                                    subject_response.request_focus();
+                                }
                                 ui.add(
                                     TextEdit::multiline(&mut composer.body)
                                         .hint_text("Optional body")
@@ -1752,45 +1800,75 @@ impl eframe::App for GuiApp {
             ctx.request_repaint();
         }
 
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Comma)) {
-            self.settings_open = true;
-        }
-        if self.settings_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.settings_open = false;
-        }
-        if self.palette_open {
-            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        let modal_open = self.settings_open
+            || self.palette_open
+            || self.help_open
+            || self.filter_modal.is_some()
+            || self.app.overlay.is_some();
+
+        // Escape closes only the topmost layer: an app overlay first, then
+        // the GUI modals one at a time.
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.app.overlay.is_some() {
+                self.send_key(KeyCode::Esc, KeyModifiers::NONE);
+            } else if self.filter_modal.is_some() {
+                self.filter_modal = None;
+            } else if self.palette_open {
                 self.palette_open = false;
+            } else if self.help_open {
+                self.help_open = false;
+            } else if self.settings_open {
+                self.settings_open = false;
             }
-            if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
-                let found = palette_results(&self.palette_query);
-                if let Some(index) = found.first().copied() {
+        }
+        if self.palette_open && self.app.overlay.is_none() && self.filter_modal.is_none() {
+            let (up, down, enter) = ctx.input(|i| {
+                (
+                    i.key_pressed(egui::Key::ArrowUp),
+                    i.key_pressed(egui::Key::ArrowDown),
+                    i.key_pressed(egui::Key::Enter),
+                )
+            });
+            let found = palette_results(&self.palette_query);
+            if up && !found.is_empty() {
+                self.palette_selected = self.palette_selected.saturating_sub(1);
+            }
+            if down && !found.is_empty() {
+                self.palette_selected = (self.palette_selected + 1).min(found.len() - 1);
+            }
+            if enter {
+                if self.palette_query != self.last_palette_query {
+                    self.palette_selected = 0;
+                }
+                if let Some(index) = found.get(self.palette_selected).copied() {
                     self.run_command(index);
                 }
             }
+            self.last_palette_query = self.palette_query.clone();
         }
-        if self.help_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.help_open = false;
-        }
-        if self.filter_modal.is_some() && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.filter_modal = None;
-        }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
-            self.palette_open = true;
-            self.palette_query.clear();
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
-            self.settings_open = true;
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
-            self.help_open = true;
-            self.help_query.clear();
-        }
-        if ctx.input(|i| i.key_pressed(egui::Key::F3)) {
-            self.send_key(KeyCode::F(3), KeyModifiers::NONE);
-        }
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::O)) {
-            self.send_ctrl('o');
+        if !modal_open {
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Comma)) {
+                self.settings_open = true;
+            }
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
+                self.palette_open = true;
+                self.palette_query.clear();
+                self.palette_selected = 0;
+                self.last_palette_query.clear();
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
+                self.settings_open = true;
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::F2)) {
+                self.help_open = true;
+                self.help_query.clear();
+            }
+            if ctx.input(|i| i.key_pressed(egui::Key::F3)) {
+                self.send_key(KeyCode::F(3), KeyModifiers::NONE);
+            }
+            if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::O)) {
+                self.send_ctrl('o');
+            }
         }
 
         let mut actions = Vec::new();
@@ -1813,9 +1891,10 @@ impl eframe::App for GuiApp {
         }
         self.show_notice(&ctx);
 
-        // Keep pending preview/refresh work alive without burning a core.
-        if self.app.diff.is_none() {
-            ctx.request_repaint_after(Duration::from_millis(200));
+        // Keep pending preview/refresh/background reads alive without
+        // burning a core.
+        if self.app.has_pending_work() {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 }
@@ -1830,9 +1909,11 @@ fn paint_stats_right(
     removed: u64,
     binary: bool,
     colors: (Color32, Color32),
+    font_size: f32,
+    gap: f32,
 ) {
     let (add_color, del_color) = colors;
-    let font = FontId::monospace(10.0);
+    let font = FontId::monospace(font_size);
     if binary {
         painter.text(
             egui::pos2(right, center_y),
@@ -1853,7 +1934,7 @@ fn paint_stats_right(
         .layout_no_wrap(del.clone(), font.clone(), del_color)
         .size()
         .x;
-    let x = right - add_w - del_w - 4.0;
+    let x = right - add_w - del_w - gap;
     painter.text(
         egui::pos2(x, center_y),
         Align2::LEFT_CENTER,
@@ -1862,7 +1943,7 @@ fn paint_stats_right(
         add_color,
     );
     painter.text(
-        egui::pos2(x + add_w + 4.0, center_y),
+        egui::pos2(x + add_w + gap, center_y),
         Align2::LEFT_CENTER,
         del,
         font,
@@ -1873,7 +1954,7 @@ fn paint_stats_right(
 fn modal_window_frame() -> Frame {
     Frame::new()
         .fill(GL_SURFACE)
-        .stroke(Stroke::new(1.0, Color32::from_rgb(208, 208, 212)))
+        .stroke(Stroke::new(1.0, GL_MODAL_STROKE))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(22))
         .shadow(Shadow {
@@ -1986,7 +2067,7 @@ fn draw_gitlab_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Search or go to…").size(11.5).color(GL_FAINT));
                         ui.add_space(26.0);
-                        ui.label(RichText::new("⌘K").size(9.5).color(GL_FAINT));
+                        ui.label(RichText::new("⌘P").size(9.5).color(GL_FAINT));
                     });
                 })
                 .response
@@ -2060,7 +2141,7 @@ fn draw_gitlab_content(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
     if let Some(notice) = &app.notice {
         Frame::new()
             .fill(GL_ORANGE_SOFT)
-            .stroke(Stroke::new(1.0, Color32::from_rgb(242, 213, 192)))
+            .stroke(Stroke::new(1.0, GL_WARN_STROKE))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(10, 6))
             .show(ui, |ui| {
@@ -2130,11 +2211,8 @@ fn draw_gitlab_content(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                         .min_size(vec2(82.0, 28.0)),
                 )
                 .clicked()
-                && let Some(section) = build_sections(app)
-                    .into_iter()
-                    .find(|section| section.group != Group::Staged && !section.files.is_empty())
             {
-                actions.push(UiAction::StageSection(section.header_row));
+                actions.push(UiAction::StageAll);
             }
         });
     });
@@ -2354,7 +2432,7 @@ fn draw_gitlab_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction
         badge,
         CornerRadius::same(4),
         if file.selected {
-            Color32::from_rgb(216, 234, 252)
+            GL_SELECTED_BG
         } else {
             GL_SUBTLE
         },
@@ -2388,7 +2466,7 @@ fn draw_gitlab_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction
         &file.file_name,
         FontId::monospace(11.0),
         if file.selected {
-            Color32::from_rgb(18, 61, 104)
+            GL_SELECTED_TEXT
         } else {
             GL_BODY
         },
@@ -2409,6 +2487,8 @@ fn draw_gitlab_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction
         file.removed,
         file.binary,
         (GL_GREEN, GL_RED),
+        10.0,
+        4.0,
     );
     let action = if file.group == Group::Staged {
         "−"
@@ -2584,10 +2664,33 @@ fn draw_gitlab_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                         Stroke::new(1.0, GL_LINE),
                         StrokeKind::Inside,
                     );
+                    let status = app
+                        .snapshot
+                        .entries
+                        .iter()
+                        .find(|entry| entry.path == diff.path)
+                        .map(|entry| {
+                            if diff.staged && entry.xy.0 != '.' {
+                                entry.xy.0
+                            } else {
+                                entry.indicator()
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            if diff.added > 0 && diff.deleted > 0 {
+                                'M'
+                            } else if diff.added > 0 {
+                                'A'
+                            } else if diff.deleted > 0 {
+                                'D'
+                            } else {
+                                '·'
+                            }
+                        });
                     p.text(
                         badge.center(),
                         Align2::CENTER_CENTER,
-                        "M",
+                        status.to_string(),
                         FontId::monospace(9.5),
                         GL_MUTED,
                     );
@@ -2603,7 +2706,7 @@ fn draw_gitlab_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                         ui,
                         if diff.staged { "Staged" } else { "Changes" },
                         GL_BLUE_SOFT,
-                        Color32::from_rgb(185, 215, 244),
+                        GL_PILL_STROKE,
                         GL_BLUE,
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -2612,7 +2715,7 @@ fn draw_gitlab_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                             ui,
                             diff.model.layout.label(),
                             GL_BLUE_SOFT,
-                            Color32::from_rgb(185, 215, 244),
+                            GL_PILL_STROKE,
                             GL_BLUE,
                         );
                         ui.label(
@@ -2630,8 +2733,15 @@ fn draw_gitlab_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 |ui| {
                     ui.add_space(12.0);
                     let hunks = diff.model.hunks.len().max(1);
+                    let current = diff
+                        .model
+                        .hunks
+                        .iter()
+                        .take_while(|&&hunk| hunk <= diff.row)
+                        .count()
+                        .max(1);
                     ui.label(
-                        RichText::new(format!("Hunk 1 of {hunks}"))
+                        RichText::new(format!("Hunk {current} of {hunks}"))
                             .monospace()
                             .size(10.0)
                             .color(GL_BLUE),
@@ -2649,7 +2759,7 @@ fn draw_gitlab_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                             ui,
                             &format!("find: {query}"),
                             GL_ORANGE_SOFT,
-                            Color32::from_rgb(242, 213, 192),
+                            GL_WARN_STROKE,
                             GL_ORANGE_DARK,
                         );
                     }
@@ -2721,14 +2831,19 @@ fn draw_gitlab_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 },
             );
             let patch_h = (height - 108.0).max(50.0);
-            let mut clicked = None;
-            ScrollArea::vertical()
-                .id_salt("gitlab_patch_scroll")
-                .auto_shrink([false, false])
-                .max_height(patch_h)
-                .show(ui, |ui| {
-                    clicked = draw_diff_inline(ui, diff, width.max(ui.available_width()));
-                });
+            let clicked = if diff.model.layout == DiffLayout::Split {
+                draw_diff_split(ui, diff, width.max(ui.available_width()), patch_h)
+            } else {
+                let mut clicked = None;
+                ScrollArea::vertical()
+                    .id_salt(("gitlab_patch_scroll", diff.path.as_str()))
+                    .auto_shrink([false, false])
+                    .max_height(patch_h)
+                    .show(ui, |ui| {
+                        clicked = draw_diff_inline(ui, diff, width.max(ui.available_width()));
+                    });
+                clicked
+            };
             if let Some(row) = clicked {
                 actions.push(UiAction::DiffRow(row));
             }
@@ -2839,7 +2954,7 @@ fn draw_diff_inline(ui: &mut Ui, diff: &crate::app::DiffState, width: f32) -> Op
                             Align2::RIGHT_CENTER,
                             no.to_string(),
                             FontId::monospace(9.5),
-                            Color32::from_rgb(154, 154, 160),
+                            GL_FAINT_TEXT,
                         );
                     }
                     let (sign, sign_color) = match kind {
@@ -2916,7 +3031,7 @@ fn draw_diff_split(
         Align2::LEFT_CENTER,
         format!("{name} · Index"),
         FontId::proportional(10.5),
-        Color32::from_rgb(102, 102, 102),
+        GL_LINE_NO,
     );
     p.with_clip_rect(egui::Rect::from_min_max(
         egui::pos2(head.center().x + 4.0, head.top()),
@@ -2927,13 +3042,13 @@ fn draw_diff_split(
         Align2::LEFT_CENTER,
         format!("{name} · Working Tree"),
         FontId::proportional(10.5),
-        Color32::from_rgb(102, 102, 102),
+        GL_LINE_NO,
     );
 
     let remaining = (height - pane_h).max(40.0);
     let mut clicked = None;
     ScrollArea::vertical()
-        .id_salt("vscode_diff_scroll")
+        .id_salt(("vscode_diff_scroll", diff.path.as_str()))
         .auto_shrink([false, false])
         .max_height(remaining)
         .show(ui, |ui| {
@@ -2963,7 +3078,7 @@ fn draw_diff_split(
                         Align2::LEFT_CENTER,
                         format!("Hunk {hunk_no} · line {start_line}"),
                         FontId::monospace(9.5),
-                        Color32::from_rgb(86, 114, 141),
+                        GL_HUNK_TEXT,
                     );
                 }
                 let (rect, response) = ui.allocate_exact_size(vec2(row_w, 23.0), Sense::click());
@@ -3009,7 +3124,7 @@ fn paint_split_side(
     old_side: bool,
 ) {
     let Some(side) = side else {
-        painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_rgb(252, 252, 252));
+        painter.rect_filled(rect, CornerRadius::ZERO, GL_EMPTY_BG);
         return;
     };
     let fill = match side.kind {
@@ -3025,7 +3140,7 @@ fn paint_split_side(
             Align2::RIGHT_CENTER,
             no.to_string(),
             FontId::monospace(9.5),
-            Color32::from_rgb(110, 118, 129),
+            GL_GUTTER_NO,
         );
     }
     let (sign, sign_color) = match side.kind {
@@ -3043,7 +3158,7 @@ fn paint_split_side(
     let text_color = match side.kind {
         LineKind::Add => GL_GREEN_TEXT,
         LineKind::Del => GL_RED_TEXT,
-        _ => Color32::from_rgb(36, 41, 46),
+        _ => GL_DIFF_TEXT,
     };
     paint_side_syntax(
         &clipped,
@@ -3148,7 +3263,7 @@ impl RepoPicker {
                                             .color(GL_BODY),
                                     );
                                     ui.add_space(5.0);
-                                    let edit = Frame::new()
+                                    Frame::new()
                                         .fill(GL_SUBTLE)
                                         .stroke(Stroke::new(1.0, GL_LINE))
                                         .corner_radius(CornerRadius::same(6))
@@ -3164,7 +3279,6 @@ impl RepoPicker {
                                             );
                                             response.request_focus();
                                         });
-                                    let _ = edit;
                                     if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                                         let path = self.path_input.trim();
                                         if !path.is_empty() {

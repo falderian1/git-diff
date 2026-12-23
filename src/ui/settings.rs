@@ -230,11 +230,6 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, selected: usize) {
         .render(inner, frame.buffer_mut());
 }
 
-/// Where the settings are stored — `None` when the file cannot be located.
-pub fn location() -> Option<std::path::PathBuf> {
-    config::path(None)
-}
-
 /// Cut a hint to the room it has, marking what was cut.
 fn truncate(text: &str, width: usize) -> String {
     if width == 0 {

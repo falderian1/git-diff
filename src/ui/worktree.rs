@@ -263,9 +263,15 @@ fn list_lines(
                     lines.push(Line::default());
                 }
                 if vscode && *group == Group::Untracked && folds_untracked {
-                    // Folded into Changes above: the gap is the only trace.
+                    // Folded into Changes above: keep a visible separator the
+                    // cursor can land on instead of an invisible blank row.
+                    let spans = vec![
+                        Span::styled(" ", theme.dim),
+                        Span::styled("▸ ".to_owned(), theme.dim),
+                        Span::styled("Untracked".to_owned(), theme.dim),
+                    ];
                     row_lines.push(lines.len());
-                    lines.push(Line::default());
+                    lines.push(with_cursor(spans, Vec::new(), selected, theme, width, vscode));
                     continue;
                 }
                 if vscode {

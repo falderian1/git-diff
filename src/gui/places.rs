@@ -40,7 +40,7 @@ fn style() -> PlaceStyle {
         accent_soft: GL_ORANGE_SOFT,
         accent_text: GL_ORANGE_DARK,
         selected: GL_BLUE_SOFT,
-        selected_text: Color32::from_rgb(18, 61, 104),
+        selected_text: GL_SELECTED_TEXT,
         green: GL_GREEN,
         green_soft: GL_GREEN_SOFT,
         red: GL_RED,
@@ -61,31 +61,16 @@ fn paint_stats(
     gap: f32,
     style: PlaceStyle,
 ) {
-    let font = FontId::monospace(font_size);
-    let add = format!("+{added}");
-    let del = format!("−{removed}");
-    let aw = p
-        .layout_no_wrap(add.clone(), font.clone(), style.green)
-        .size()
-        .x;
-    let dw = p
-        .layout_no_wrap(del.clone(), font.clone(), style.red)
-        .size()
-        .x;
-    let x = right - aw - dw - gap;
-    p.text(
-        egui::pos2(x, center_y),
-        Align2::LEFT_CENTER,
-        add,
-        font.clone(),
-        style.green,
-    );
-    p.text(
-        egui::pos2(x + aw + gap, center_y),
-        Align2::LEFT_CENTER,
-        del,
-        font,
-        style.red,
+    super::paint_stats_right(
+        p,
+        right,
+        center_y,
+        added,
+        removed,
+        false,
+        (style.green, style.red),
+        font_size,
+        gap,
     );
 }
 
@@ -1220,11 +1205,12 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                 if stash.is_empty() {
                     ui.add_space(34.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(
-                            RichText::new("The stash is empty.")
-                                .size(12.0)
-                                .color(style.muted),
-                        );
+                        let text = if stash.filter.is_empty() {
+                            "The stash is empty."
+                        } else {
+                            "No stash matches this filter."
+                        };
+                        ui.label(RichText::new(text).size(12.0).color(style.muted));
                     });
                     return;
                 }
@@ -1432,6 +1418,11 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                 "Continue",
                 UiAction::Key(KeyCode::Char('c'), KeyModifiers::NONE),
                 true,
+            ),
+            (
+                "Abort",
+                UiAction::Key(KeyCode::Char('a'), KeyModifiers::NONE),
+                false,
             ),
             ("Refresh", UiAction::Place(Place::Merge), false),
         ]

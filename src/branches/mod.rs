@@ -126,17 +126,21 @@ impl Branches {
         self.visible.get(view).copied()
     }
 
-    /// Re-read every ref. Keeps the cursor on the same name when it still
-    /// exists, so a checkout or a delete does not move the selection to a
-    /// different branch under the user's fingers.
-    pub fn reload(&mut self, repo: &Repo) {
+    /// Read every ref without touching UI state.
+    pub fn fetch_refs(repo: &Repo) -> Result<Refs, String> {
+        repo.refs().map_err(|err| err.to_string())
+    }
+
+    /// Install refs fetched on a worker thread, keeping the cursor on the same
+    /// name when it still exists.
+    pub fn apply_refs(&mut self, result: Result<Refs, String>) {
         let previous = self.selected_name().map(str::to_owned);
-        match repo.refs() {
+        match result {
             Ok(refs) => {
                 self.refs = refs;
                 self.error = None;
             }
-            Err(err) => self.error = Some(err.to_string()),
+            Err(err) => self.error = Some(err),
         }
         self.refilter();
         if let Some(name) = previous
@@ -145,6 +149,14 @@ impl Branches {
             self.selected = index;
         }
         self.clamp();
+    }
+
+    /// Re-read every ref. Keeps the cursor on the same name when it still
+    /// exists, so a checkout or a delete does not move the selection to a
+    /// different branch under the user's fingers.
+    pub fn reload(&mut self, repo: &Repo) {
+        let result = Self::fetch_refs(repo);
+        self.apply_refs(result);
     }
 
     /// Row index of a name in the narrowed list.

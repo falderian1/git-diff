@@ -1211,6 +1211,25 @@ fn is_declaration(text: &str) -> bool {
         && !trimmed.starts_with('.')
 }
 
+/// A background read (history/branches/stash reload, blame, checkout check)
+/// sent from a worker thread back to the UI thread.
+enum ReadDone {
+    History {
+        anchor: Option<String>,
+        page: crate::history::HistoryPage,
+    },
+    Branches(Result<crate::git::refs::Refs, String>),
+    Stash(Result<Vec<crate::git::stash::Entry>, String>),
+    Blame {
+        path: String,
+        result: Result<Vec<crate::git::log::BlameLine>, String>,
+    },
+    CheckoutBlockers {
+        name: String,
+        result: Result<Vec<String>, String>,
+    },
+}
+
 pub struct App {
     pub repo: Repo,
     pub repo_name: String,
@@ -1322,8 +1341,6 @@ pub struct App {
     pub no_syntax: bool,
     pub diff: Option<DiffState>,
     pub diff_layout: DiffLayout,
-    /// Marked rows for a bulk action. A mark carries its group because the same
-    /// path can appear twice with opposite meanings.
     /// Line counts per path, one map per side of the index: the `+3 −1` the
     /// sidebar shows next to a file. Refreshed with the status, never per frame.
     pub index_stats: std::collections::HashMap<String, Stat>,
@@ -1332,6 +1349,8 @@ pub struct App {
     /// unchanged so a watcher refresh does not re-read every scratch file.
     untracked_cache:
         std::collections::HashMap<String, (Option<std::time::SystemTime>, u64, Option<Stat>)>,
+    /// Marked rows for a bulk action. A mark carries its group because the same
+    /// path can appear twice with opposite meanings.
     pub marked: Vec<Mark>,
     /// Row the mark range extends from, set by the first `m`.
     pub mark_anchor: Option<usize>,
@@ -1351,6 +1370,11 @@ pub struct App {
     /// First ctrl-c during a running write only arms the force path; a second
     /// one is required before the process may leave the child behind.
     pub force_quit_armed: bool,
+    /// Channel for expensive git reads that must not block the UI thread.
+    read_tx: std::sync::mpsc::Sender<ReadDone>,
+    read_rx: std::sync::mpsc::Receiver<ReadDone>,
+    /// Background reads still in flight; drives the GUI's repaint timer.
+    pending_reads: usize,
     pub notice: Option<String>,
     /// Set by the watcher when files changed on disk; cleared by `r`, which
     /// refreshes instead of silently redrawing.
@@ -1359,6 +1383,8 @@ pub struct App {
     pub ignore_whitespace: bool,
     /// Recently opened repository paths, most recent first.
     pub recent_repos: Vec<std::path::PathBuf>,
+    /// Canonical path of the open repository, cached once per repo switch.
+    pub current_repo: std::path::PathBuf,
     /// Clickable values in the Graph detail pane: `(area, text, what)`.
     pub hit_copy: Vec<(ratatui::layout::Rect, String, &'static str)>,
     /// Double-click memory and divider-drag state for the mouse.
@@ -1367,10 +1393,6 @@ pub struct App {
     /// Left-drag selection inside a diff pane.
     pub diff_dragging: bool,
     pub diff_drag_anchor: Option<usize>,
-    /// Hidden-files overlay: last scroll offset and visible height, written by
-    /// the renderer so keyboard/wheel selection stays in view.
-    pub hidden_offset: usize,
-    pub hidden_height: usize,
     /// Help overlay search box and its query.
     pub help_query: String,
     pub help_searching: bool,
@@ -1459,6 +1481,7 @@ impl App {
                 None => (None, false),
             };
         let jobs = Jobs::new(repo.clone());
+        let (read_tx, read_rx) = std::sync::mpsc::channel();
         let repo_key = repo.workdir().to_string_lossy().into_owned();
         let mut theme = Theme::with_theme(depth, config.theme, config.mode);
         theme.colorblind = config.colorblind;
@@ -1515,6 +1538,9 @@ impl App {
             sync: None,
             auth: None,
             passthrough_requested: false,
+            read_tx,
+            read_rx,
+            pending_reads: 0,
             pending_editor: None,
             pending_g: false,
             zoomed: false,
@@ -1542,13 +1568,12 @@ impl App {
             external_notice: None,
             ignore_whitespace: false,
             recent_repos: Vec::new(),
+            current_repo: std::path::PathBuf::new(),
             hit_copy: Vec::new(),
             last_click: None,
             sidebar_dragging: false,
             diff_dragging: false,
             diff_drag_anchor: None,
-            hidden_offset: 0,
-            hidden_height: 1,
             help_query: String::new(),
             help_searching: false,
             settings_query: String::new(),
@@ -1589,6 +1614,7 @@ impl App {
         }
         let root = std::fs::canonicalize(app.repo.workdir())
             .unwrap_or_else(|_| app.repo.workdir().to_path_buf());
+        app.current_repo = root.clone();
         if app.can_save {
             let mut recent = crate::session::load_recent(cli.config.as_deref());
             crate::session::remember_recent(&mut recent, root);
@@ -1675,9 +1701,6 @@ impl App {
         let _ = crate::session::save_for(self.cli_config.as_deref(), &repo_key, &session);
     }
 
-    /// Re-read the worktree. Selection stays on the same path when it still
-    /// exists, otherwise on the nearest row — a background refresh must not
-    /// yank the cursor away from what the user is looking at.
     /// Re-read the per-file line counts the list shows. Two git calls cover the
     /// whole tree; untracked files are counted from the file itself because git
     /// reports no diff for something that is not in the index.
@@ -1757,9 +1780,13 @@ impl App {
         stats.get(path).copied().filter(|stat| !stat.is_empty())
     }
 
-    pub fn refresh(&mut self) -> Result<(), RepoError> {
-        let previous = self.selected_target();
-        let previous_row = self.selected;
+    /// Re-read status and keep the cursor on the same (group, path) when it
+    /// survived, otherwise on the nearest row of its old section.
+    fn reload_snapshot(
+        &mut self,
+        previous: Option<(Group, String)>,
+        previous_row: usize,
+    ) -> Result<(), RepoError> {
         self.snapshot = self.repo.status()?;
         self.operation = self.repo.operation();
         self.refresh_stats();
@@ -1785,6 +1812,13 @@ impl App {
             }
             self.keep_cursor_visible();
         }
+        Ok(())
+    }
+
+    pub fn refresh(&mut self) -> Result<(), RepoError> {
+        let previous = self.selected_target();
+        let previous_row = self.selected;
+        self.reload_snapshot(previous, previous_row)?;
         // An open diff may be stale now; re-read it without moving the cursor
         // or the focus, because `r` is a refresh, not a navigation.
         if self.diff.is_some() {
@@ -1810,35 +1844,7 @@ impl App {
                 Row::Header { .. } => None,
             })
         });
-        self.snapshot = self.repo.status()?;
-        self.operation = self.repo.operation();
-        self.refresh_stats();
-        self.rebuild();
-        if let Some((group, path)) = previous {
-            let restored = self.rows.iter().enumerate().find_map(|(position, row)| {
-                let matches = match row {
-                    Row::Entry { index } => {
-                        self.snapshot
-                            .entries
-                            .get(*index)
-                            .is_some_and(|entry| entry.path == path)
-                            && self.group_at(position) == Some(group)
-                    }
-                    Row::Header { .. } => false,
-                };
-                matches.then_some(position)
-            });
-            if let Some(index) = restored {
-                self.selected = index;
-            } else {
-                // The row moved between sections (staging, unstaging) or
-                // vanished. Keep the cursor in the same section on the next
-                // surviving row instead of leaving a numeric index pointed at
-                // a header, which `rebuild` would reset to the very top of
-                // Staged.
-                self.select_near_group(group, previous_row);
-            }
-        }
+        self.reload_snapshot(previous, previous_row)?;
         self.mark_anchor = previous_mark_anchor.and_then(|(group, path)| {
             self.rows.iter().enumerate().find_map(|(position, row)| {
                 let matches = match row {
@@ -1981,7 +1987,7 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => Some(offset as isize - 1),
             KeyCode::Char(' ') | KeyCode::PageDown => Some(offset as isize + 10),
             KeyCode::PageUp => Some(offset as isize - 10),
-            KeyCode::Char('g') | KeyCode::Home => Some(0),
+            KeyCode::Home => Some(0),
             KeyCode::Char('G') | KeyCode::End => Some(max),
             KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('?') | KeyCode::F(2) => {
                 self.overlay = None;
@@ -2078,7 +2084,7 @@ impl App {
                 });
                 return true;
             }
-            KeyCode::Char('g') | KeyCode::Home => {
+            KeyCode::Home => {
                 self.settings_row = visible.first().copied().unwrap_or(0);
                 self.set_overlay(Overlay::Settings {
                     selected: self.settings_row,
@@ -2201,9 +2207,103 @@ impl App {
         }
     }
 
+    /// Apply results from background read threads. Returns whether anything on
+    /// screen changed.
+    fn poll_reads(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(done) = self.read_rx.try_recv() {
+            changed = true;
+            self.pending_reads = self.pending_reads.saturating_sub(1);
+            match done {
+                ReadDone::History { anchor, page } => {
+                    self.history.apply_page0(page, anchor);
+                }
+                ReadDone::Branches(result) => self.branches.apply_refs(result),
+                ReadDone::Stash(result) => self.stash.apply_entries(result),
+                ReadDone::Blame { path, result } => match result {
+                    Ok(lines) if lines.is_empty() => {
+                        self.notice = Some(format!("no blame for {path}"));
+                    }
+                    Ok(lines) => {
+                        self.blame = Some(lines);
+                        self.blame_path = path;
+                        self.set_overlay(Overlay::Blame { offset: 0 });
+                    }
+                    Err(err) => self.notice = Some(format!("blame failed: {err}")),
+                },
+                ReadDone::CheckoutBlockers { name, result } => match result {
+                    Ok(paths) if !paths.is_empty() => {
+                        self.notice = Some(format!(
+                            "{} would be overwritten — commit or stash it first",
+                            paths.join(", ")
+                        ));
+                    }
+                    Ok(_) => self.submit(Op::CheckoutBranch(name)),
+                    Err(err) => self.notice = Some(err),
+                },
+            }
+        }
+        changed
+    }
+
+    fn spawn_history_reload(&mut self) {
+        if self.synchronous {
+            self.history.reload(&self.repo);
+            return;
+        }
+        let repo = self.repo.clone();
+        let filter = self.history.filter.clone();
+        let anchor = self.history.reload_anchor();
+        let tx = self.read_tx.clone();
+        self.pending_reads += 1;
+        std::thread::spawn(move || {
+            let page = History::fetch_page0(&repo, &filter);
+            let _ = tx.send(ReadDone::History { anchor, page });
+        });
+    }
+
+    fn spawn_branches_reload(&mut self) {
+        if self.synchronous {
+            self.branches.reload(&self.repo);
+            return;
+        }
+        let repo = self.repo.clone();
+        let tx = self.read_tx.clone();
+        self.pending_reads += 1;
+        std::thread::spawn(move || {
+            let result = Branches::fetch_refs(&repo);
+            let _ = tx.send(ReadDone::Branches(result));
+        });
+    }
+
+    fn spawn_stash_reload(&mut self) {
+        if self.synchronous {
+            self.stash.reload(&self.repo);
+            return;
+        }
+        let repo = self.repo.clone();
+        let tx = self.read_tx.clone();
+        self.pending_reads += 1;
+        std::thread::spawn(move || {
+            let result = Stash::fetch_entries(&repo);
+            let _ = tx.send(ReadDone::Stash(result));
+        });
+    }
+
+    /// Whether the desktop shell should keep scheduling ticks: a background
+    /// read, sync, write queue or debounced preview is still in flight.
+    pub fn has_pending_work(&self) -> bool {
+        self.pending_reads > 0
+            || self.sync.is_some()
+            || self.jobs.busy()
+            || self.preview_at.is_some()
+            || self.diff.is_none()
+    }
+
     pub fn tick(&mut self) -> bool {
         crate::editor::reap();
         let synced = self.poll_sync();
+        let read = self.poll_reads();
         let outcomes = self.jobs.pump();
         let finished = !outcomes.is_empty();
         self.after_jobs(outcomes);
@@ -2260,7 +2360,7 @@ impl App {
         };
         // `finished` matters on its own: a write that failed changes no file, so
         // without it the error would sit unpainted until the next keypress.
-        finished || busy || watched || synced || preview || stash_stats
+        finished || busy || watched || synced || preview || stash_stats || read
     }
 
     /// Drain the in-flight fetch/pull/push. Returns whether anything changed on
@@ -2946,14 +3046,17 @@ impl App {
     /// agree. A modal is always a cancel rather than an exit; on the bare
     /// screen a running write needs two presses before it may be forced.
     fn ctrl_c(&mut self) -> bool {
-        match self.overlay.take() {
-            // Dropping a draft is not a request to leave the app: return before
-            // the running-job and quit logic below.
-            Some(Overlay::Composer(_)) | Some(Overlay::CommitMenu { .. }) => return true,
-            Some(Overlay::Confirm(_)) | Some(Overlay::Prompt(_)) => {
-                self.notice = Some("cancelled".to_owned());
+        if let Some(overlay) = self.overlay.take() {
+            match overlay {
+                // Dropping a draft is not a request to leave the app.
+                Overlay::Composer(_) | Overlay::CommitMenu { .. } => {}
+                Overlay::Confirm(_) | Overlay::Prompt(_) => {
+                    self.notice = Some("cancelled".to_owned());
+                }
+                // Any other modal is a cancel too: never fall through to quit.
+                _ => {}
             }
-            other => self.overlay = other,
+            return true;
         }
         if self.filtering {
             self.filtering = false;
@@ -3178,6 +3281,18 @@ impl App {
             return self.handle_inspector_search_key(key);
         }
 
+        // An auth failure leaves a notice waiting for `p`; plain letter
+        // shortcuts must not fire behind it (push/pop/previous-hunk/etc).
+        if self.auth.is_some()
+            && !ctrl
+            && matches!(key.code, KeyCode::Char(c) if c.is_ascii_alphabetic())
+        {
+            if key.code == KeyCode::Char('p') {
+                self.passthrough_requested = true;
+            }
+            return true;
+        }
+
         // Settings sit beside the reference for the same reason: `,` is the
         // editor's muscle memory (Ctrl+,) and there is nothing else to bind it
         // to once the overlay is open.
@@ -3192,15 +3307,6 @@ impl App {
             self.help_query.clear();
             self.help_searching = false;
             self.set_overlay(Overlay::Help { offset: 0 });
-            return true;
-        }
-
-        // The notice already says "press p". Only plain lists see this key:
-        // above, overlays and the diff search box took it as text. Taking it
-        // here consumes the offer so a second press does not rerun a command
-        // that already succeeded.
-        if self.auth.is_some() && matches!(key.code, KeyCode::Char('p')) && !ctrl {
-            self.passthrough_requested = true;
             return true;
         }
 
@@ -3320,23 +3426,22 @@ impl App {
                 // its keys must never go there: `Worktree` drives the file
                 // column, `Inspector` the patch.
                 if self.history.inspector.is_some() {
-                    return match self.focus {
+                    match self.focus {
                         Focus::Worktree => self.handle_inspector_files_key(key, ctrl),
                         Focus::Inspector | Focus::Diff => self.handle_inspector_key(key, ctrl),
-                    };
+                    }
+                } else {
+                    self.handle_history_key(key, ctrl)
                 }
-                return self.handle_history_key(key, ctrl);
             }
-            Place::Branches => return self.handle_branches_key(key, ctrl),
-            Place::Stash => return self.handle_stash_key(key, ctrl),
-            Place::Merge => return self.handle_merge_key(key, ctrl),
-            Place::Changes => {}
-        }
-
-        match self.focus {
-            Focus::Worktree => self.handle_worktree_key(key, ctrl),
-            Focus::Diff => self.handle_diff_key(key, ctrl),
-            Focus::Inspector => self.handle_inspector_key(key, ctrl),
+            Place::Branches => self.handle_branches_key(key, ctrl),
+            Place::Stash => self.handle_stash_key(key, ctrl),
+            Place::Merge => self.handle_merge_key(key, ctrl),
+            Place::Changes => match self.focus {
+                Focus::Worktree => self.handle_worktree_key(key, ctrl),
+                Focus::Diff => self.handle_diff_key(key, ctrl),
+                Focus::Inspector => self.handle_inspector_key(key, ctrl),
+            },
         }
     }
 
@@ -3377,7 +3482,7 @@ impl App {
             KeyCode::Char('e') => self.open_in_editor(),
             KeyCode::Char('j') | KeyCode::Down => self.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => self.move_selection(-1),
-            KeyCode::Char('g') | KeyCode::Home => self.select_edge(false),
+            KeyCode::Home => self.select_edge(false),
             KeyCode::Char('G') | KeyCode::End => self.select_edge(true),
             KeyCode::PageDown => self.move_selection(10),
             KeyCode::PageUp => self.move_selection(-10),
@@ -3553,7 +3658,7 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => self.diff_move(-1),
             KeyCode::PageDown => self.diff_page(1),
             KeyCode::PageUp => self.diff_page(-1),
-            KeyCode::Char('g') | KeyCode::Home => self.diff_jump(0),
+            KeyCode::Home => self.diff_jump(0),
             KeyCode::Char('G') | KeyCode::End => {
                 let last = self
                     .diff
@@ -3899,7 +4004,8 @@ impl App {
 
     /// Stage or unstage an explicit set of rows. The cursor, a mark range and a
     /// whole section all end up here; only the source of the marks differs.
-    fn stage_marks(&mut self, marks: Vec<Mark>) {
+    /// Returns true when a warning or refusal was set on `self.notice`.
+    fn stage_marks(&mut self, marks: Vec<Mark>) -> bool {
         let mut stage = Vec::new();
         let mut unstage = Vec::new();
         let mut unmerged = None;
@@ -3946,6 +4052,7 @@ impl App {
             }
         });
         unstage.retain(|path| !both.contains(path));
+        let warned = unmerged.is_some() || !both.is_empty();
         if let Some(path) = unmerged {
             self.notice = Some(format!("{path} is unmerged — resolve it first"));
         } else if let Some(path) = both.first() {
@@ -3956,7 +4063,7 @@ impl App {
         if stage.is_empty() && unstage.is_empty() {
             self.notice
                 .get_or_insert_with(|| "nothing selected".to_owned());
-            return;
+            return true;
         }
         // Marks are cleared only once the write is accepted: see `after_jobs`.
         if !stage.is_empty() {
@@ -3965,6 +4072,7 @@ impl App {
         if !unstage.is_empty() {
             self.submit(Op::Unstage(unstage));
         }
+        warned
     }
 
     pub fn discard_selection(&mut self) {
@@ -3991,15 +4099,18 @@ impl App {
     pub fn stage_section(&mut self) {
         match self.section_marks() {
             Some((group, marks)) if !marks.is_empty() => {
-                self.stage_marks(marks);
-                self.notice = Some(format!(
-                    "{} section",
-                    if group == Group::Staged {
-                        "unstaged"
-                    } else {
-                        "staged"
-                    }
-                ));
+                // A warning or refusal from `stage_marks` must not be replaced
+                // by the success sentence.
+                if !self.stage_marks(marks) {
+                    self.notice = Some(format!(
+                        "{} section",
+                        if group == Group::Staged {
+                            "unstaged"
+                        } else {
+                            "staged"
+                        }
+                    ));
+                }
             }
             _ => self.notice = Some("the cursor is not in a section".to_owned()),
         }
@@ -4251,7 +4362,13 @@ impl App {
             parts.push("the staged changes");
         }
         if !undo.remove.is_empty() {
+            let count = undo.remove.len();
             self.submit(Op::DeleteFiles(undo.remove));
+            parts.push(if count == 1 {
+                "the staged deletion"
+            } else {
+                "the staged deletions"
+            });
         }
         if !undo.patch.trim().is_empty() {
             self.submit(Op::ApplyWorktree {
@@ -4265,7 +4382,9 @@ impl App {
             self.submit(Op::RestoreFiles(undo.files));
             parts.push(if count == 1 { "the file" } else { "the files" });
         }
-        self.notice = Some(format!("restoring {}", parts.join(" and ")));
+        if !parts.is_empty() {
+            self.notice = Some(format!("restoring {}", parts.join(" and ")));
+        }
     }
 
     /// Put back the branch the last `d` removed.
@@ -5044,7 +5163,7 @@ impl App {
                 // Always re-read: a commit made in the worktree pane changes
                 // what the log should show, and `reload` keeps the cursor on
                 // the same commit when it is still in the list.
-                self.history.reload(&self.repo);
+                self.spawn_history_reload();
             }
             Place::Branches => {
                 self.overlay = None;
@@ -5052,13 +5171,13 @@ impl App {
                 // before the user has seen it; the place starts whole.
                 self.branches.set_filter(String::new());
                 self.branches.clamp_offset_to(self.branches_height);
-                self.branches.reload(&self.repo);
+                self.spawn_branches_reload();
             }
             Place::Stash => {
                 self.overlay = None;
                 self.stash.set_filter(String::new());
                 self.stash.clamp_offset_to(self.stash_height);
-                self.stash.reload(&self.repo);
+                self.spawn_stash_reload();
                 let height = self.stash_height.max(self.screen_height);
                 self.stash.load_visible_stats(&self.repo, height);
             }
@@ -5184,10 +5303,10 @@ impl App {
         // reload on `enter_place`, so paying for history/branches/stash git
         // processes after every stage or commit is wasted on large repos.
         match self.place {
-            Place::History | Place::Graph => self.history.reload(&self.repo),
-            Place::Branches => self.branches.reload(&self.repo),
+            Place::History | Place::Graph => self.spawn_history_reload(),
+            Place::Branches => self.spawn_branches_reload(),
             Place::Stash => {
-                self.stash.reload(&self.repo);
+                self.spawn_stash_reload();
                 if self.stash.peek.is_none() {
                     let height = self.stash_height.max(self.screen_height);
                     self.stash.load_visible_stats(&self.repo, height);
@@ -5270,9 +5389,9 @@ impl App {
             KeyCode::Char('K') => self.branches.move_selection(-half, height),
             KeyCode::Char('f') if ctrl => self.branches.page_selection(1, height),
             KeyCode::Char('b') if ctrl => self.branches.page_selection(-1, height),
-            KeyCode::Char('g') | KeyCode::Home => self.branches.select_edge(false, height),
+            KeyCode::Home => self.branches.select_edge(false, height),
             KeyCode::Char('G') | KeyCode::End => self.branches.select_edge(true, height),
-            KeyCode::Char('r') => self.branches.reload(&self.repo),
+            KeyCode::Char('r') => self.spawn_branches_reload(),
             KeyCode::Char('f') => self.start_sync(SyncRequest::new(sync::Kind::Fetch)),
             KeyCode::Char('p') => match self.branches.section {
                 Section::Tags => {
@@ -5411,15 +5530,28 @@ impl App {
                     return;
                 }
                 let name = branch.name.clone();
-                match self.repo.blockers_for_checkout(&name) {
-                    Ok(paths) if !paths.is_empty() => {
-                        self.notice = Some(format!(
-                            "{} would be overwritten — commit or stash it first",
-                            paths.join(", ")
-                        ));
+                if self.synchronous {
+                    match self.repo.blockers_for_checkout(&name) {
+                        Ok(paths) if !paths.is_empty() => {
+                            self.notice = Some(format!(
+                                "{} would be overwritten — commit or stash it first",
+                                paths.join(", ")
+                            ));
+                        }
+                        Ok(_) => self.submit(Op::CheckoutBranch(name)),
+                        Err(err) => self.notice = Some(err.to_string()),
                     }
-                    Ok(_) => self.submit(Op::CheckoutBranch(name)),
-                    Err(err) => self.notice = Some(err.to_string()),
+                } else {
+                    let repo = self.repo.clone();
+                    let tx = self.read_tx.clone();
+                    let target = name.clone();
+                    self.pending_reads += 1;
+                    std::thread::spawn(move || {
+                        let result = repo
+                            .blockers_for_checkout(&target)
+                            .map_err(|err| err.to_string());
+                        let _ = tx.send(ReadDone::CheckoutBlockers { name, result });
+                    });
                 }
             }
             Section::Remotes => {
@@ -5485,7 +5617,7 @@ impl App {
             KeyCode::Char('K') => self.stash.move_selection(-half, height),
             KeyCode::Char('f') if ctrl => self.stash.page_selection(1, height),
             KeyCode::Char('b') if ctrl => self.stash.page_selection(-1, height),
-            KeyCode::Char('g') | KeyCode::Home => {
+            KeyCode::Home => {
                 self.stash.selected = 0;
                 self.stash.ensure_visible(height);
             }
@@ -5493,10 +5625,7 @@ impl App {
                 self.stash.selected = self.stash.len().saturating_sub(1);
                 self.stash.ensure_visible(height);
             }
-            KeyCode::Char('r') => {
-                self.stash.reload(&self.repo);
-                self.stash.load_visible_stats(&self.repo, height);
-            }
+            KeyCode::Char('r') => self.spawn_stash_reload(),
             KeyCode::Char('s') => self.set_overlay(Overlay::Scope(ScopeMenu {
                 scope: self.stash.scope,
             })),
@@ -5557,7 +5686,7 @@ impl App {
             }
             KeyCode::Char('f') => self.toggle_diff_fold(),
             KeyCode::Char('T') => self.toggle_diff_wrap(),
-            KeyCode::Char('g') | KeyCode::Home => {
+            KeyCode::Home => {
                 self.stash.peek_edge(false, height, self.diff_layout);
             }
             // Sideways, the same keys as in the worktree patch.
@@ -5675,7 +5804,7 @@ impl App {
             }
             KeyCode::Char('j') | KeyCode::Down => resolver.move_selection(1),
             KeyCode::Char('k') | KeyCode::Up => resolver.move_selection(-1),
-            KeyCode::Char('g') | KeyCode::Home => {
+            KeyCode::Home => {
                 resolver.selected = 0;
             }
             KeyCode::Char('G') | KeyCode::End => {
@@ -6045,7 +6174,7 @@ impl App {
                 self.maybe_load_more();
             }
             KeyCode::Char('u') if ctrl => self.history.move_selection(-half, height),
-            KeyCode::Char('g') | KeyCode::Home => self.history.select_edge(false, height),
+            KeyCode::Home => self.history.select_edge(false, height),
             KeyCode::Char('G') | KeyCode::End => {
                 self.history.select_edge(true, height);
                 self.maybe_load_more();
@@ -6072,7 +6201,7 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('r') => self.history.reload(&self.repo),
+            KeyCode::Char('r') => self.spawn_history_reload(),
             KeyCode::Char('/') => self.start_prompt(PromptKind::Filter(FilterKind::Message)),
             KeyCode::Char('a') => self.start_prompt(PromptKind::Filter(FilterKind::Author)),
             KeyCode::Char('p') => self.start_prompt(PromptKind::Filter(FilterKind::Path)),
@@ -6151,7 +6280,7 @@ impl App {
                 self.history.inspector_select(-1, height);
                 self.open_inspector_file(false);
             }
-            KeyCode::Char('g') | KeyCode::Home => {
+            KeyCode::Home => {
                 self.history.inspector_edge(false, height);
                 self.open_inspector_file(false);
             }
@@ -6223,7 +6352,7 @@ impl App {
             // Changes. `tab` reaches the file column to pick another file.
             KeyCode::Char('j') | KeyCode::Down => self.diff_move(1),
             KeyCode::Char('k') | KeyCode::Up => self.diff_move(-1),
-            KeyCode::Char('g') | KeyCode::Home => self.diff_jump(0),
+            KeyCode::Home => self.diff_jump(0),
             KeyCode::Char('G') | KeyCode::End => {
                 let last = self
                     .active_diff()
@@ -6350,17 +6479,27 @@ impl App {
             return;
         }
         let path = entry.path.clone();
-        match self.repo.blame(&path) {
-            Ok(lines) if lines.is_empty() => {
-                self.notice = Some(format!("no blame for {path}"));
+        if self.synchronous {
+            match self.repo.blame(&path) {
+                Ok(lines) if lines.is_empty() => {
+                    self.notice = Some(format!("no blame for {path}"));
+                }
+                Ok(lines) => {
+                    self.blame = Some(lines);
+                    self.blame_path = path;
+                    self.set_overlay(Overlay::Blame { offset: 0 });
+                }
+                Err(err) => self.notice = Some(format!("blame failed: {err}")),
             }
-            Ok(lines) => {
-                self.blame = Some(lines);
-                self.blame_path = path;
-                self.set_overlay(Overlay::Blame { offset: 0 });
-            }
-            Err(err) => self.notice = Some(format!("blame failed: {err}")),
+            return;
         }
+        let repo = self.repo.clone();
+        let tx = self.read_tx.clone();
+        self.pending_reads += 1;
+        std::thread::spawn(move || {
+            let result = repo.blame(&path).map_err(|err| err.to_string());
+            let _ = tx.send(ReadDone::Blame { path, result });
+        });
     }
 
     fn handle_blame_key(&mut self, key: KeyEvent, offset: usize, height: usize) -> bool {
@@ -6377,7 +6516,7 @@ impl App {
             KeyCode::Char('k') | KeyCode::Up => offset.saturating_sub(1),
             KeyCode::Char(' ') | KeyCode::PageDown => (offset + visible).min(max),
             KeyCode::PageUp => offset.saturating_sub(visible),
-            KeyCode::Char('g') | KeyCode::Home => 0,
+            KeyCode::Home => 0,
             KeyCode::Char('G') | KeyCode::End => max,
             _ => return false,
         };
@@ -6973,7 +7112,8 @@ impl App {
             BranchCheckout | StashPeek | HistoryInspect => KeyCode::Enter,
             BranchNew | StashNew => KeyCode::Char('n'),
             BranchRename => KeyCode::Char('R'),
-            BranchDelete | StashDrop | HistoryReset => KeyCode::Char('d'),
+            BranchDelete | StashDrop => KeyCode::Char('d'),
+            HistoryReset => KeyCode::Char('x'),
             BranchUndo => KeyCode::Char('u'),
             BranchUpstream | BranchRemoteUrl => KeyCode::Char('U'),
             BranchPush | StashPop | HistoryPath => KeyCode::Char('p'),
@@ -7066,11 +7206,10 @@ impl App {
                         }
                     }
                     Some(Overlay::Settings { .. }) => {
-                        if let Some(setting) = Setting::ALL.get(index).copied() {
+                        if Setting::ALL.get(index).is_some() {
                             self.settings_row = index;
                             self.set_overlay(Overlay::Settings { selected: index });
                             if double {
-                                let _ = setting;
                                 self.cycle_setting(index, true);
                                 self.set_overlay(Overlay::Settings { selected: index });
                                 self.apply_settings();
@@ -7138,10 +7277,7 @@ impl App {
                     }
                     _ => {}
                 }
-                if matches!(self.overlay, Some(Overlay::Scope(_))) {
-                    self.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
-                } else if matches!(self.overlay, Some(Overlay::Reset(_))) {
-                } else {
+                if !matches!(self.overlay, Some(Overlay::Reset(_))) {
                     self.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
                 }
                 true
@@ -7558,25 +7694,8 @@ impl App {
             }
             return true;
         }
-        // Commit menu items and its chevron, while the menu is open.
-        if matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
-            if let Some((_, index)) = self
-                .hit_commit_items
-                .iter()
-                .find(|(area, _)| inside(*area))
-                .cloned()
-            {
-                self.run_commit_menu_item(index);
-                return true;
-            }
-            if let Some(area) = self.hit_commit_menu
-                && inside(area)
-            {
-                self.overlay = None;
-                return true;
-            }
-            return false;
-        }
+        // Commit menu items and its chevron are handled at the top of this
+        // function while the menu is open.
         // Section-header actions stage or unstage their whole section, like
         // the `S` key spellings.
         if let Some((_, group)) = self
@@ -7685,14 +7804,10 @@ impl App {
     }
 
     fn open_repos(&mut self) {
-        let current = std::fs::canonicalize(self.repo.workdir())
-            .unwrap_or_else(|_| self.repo.workdir().to_path_buf());
         let selected = self
             .recent_repos
             .iter()
-            .position(|path| {
-                std::fs::canonicalize(path).unwrap_or_else(|_| path.clone()) == current
-            })
+            .position(|path| *path == self.current_repo)
             .unwrap_or(0);
         self.set_overlay(Overlay::Repos { selected });
     }
@@ -7738,8 +7853,7 @@ impl App {
     /// Switch the whole app to another repository, saving the current one's
     /// session and restoring the target's.
     pub fn switch_repo(&mut self, path: &std::path::Path) -> Result<(), RepoError> {
-        let current = std::fs::canonicalize(self.repo.workdir())
-            .unwrap_or_else(|_| self.repo.workdir().to_path_buf());
+        let current = self.current_repo.clone();
         let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         if current == target {
             self.overlay = None;
@@ -8267,8 +8381,7 @@ fn coalesce(lines: &BTreeSet<usize>) -> Vec<std::ops::RangeInclusive<usize>> {
     ranges
 }
 
-/// Scroll a pane the least it can while keeping `cursor` (an `app.rows` index)
-/// on screen. `positions` is that pane's slice of `app.rows`.
+/// Whether an entry belongs in `group`.
 fn belongs(entry: &Entry, group: Group) -> bool {
     match group {
         Group::Staged => entry.staged(),

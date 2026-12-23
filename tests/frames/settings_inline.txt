@@ -15,7 +15,7 @@
  CHANGES  2             │ › diff pane       inline     side by side, or inline                 │
   Cargo.toml           +│   colour          never      auto follows NO_COLOR and TERM          │
                         │   theme           terminal   vscode, kanagawa, kaolin, gruvbox, eve… │
-                        │   mode            auto       dark, light, or auto from COLORFGBG     │
+ ▸ Untracked            │   mode            auto       dark, light, or auto from COLORFGBG     │
   notes.txt             │   syntax colours  on         highlight code, lazily parsed           │
                         │   watch files     on         refresh when files change               │
                         │   minimap         off        one-column change-tick ruler at the ri… │

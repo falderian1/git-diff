@@ -116,16 +116,21 @@ impl Stash {
         self.visible.is_empty()
     }
 
-    /// Re-read the stack, keeping the cursor on the same `stash@{n}` reference
-    /// when it survives (indices shift when an older stash is dropped).
-    pub fn reload(&mut self, repo: &Repo) {
+    /// Read the stack without touching UI state.
+    pub fn fetch_entries(repo: &Repo) -> Result<Vec<Entry>, String> {
+        repo.stash_list().map_err(|err| err.to_string())
+    }
+
+    /// Install a stack fetched on a worker thread, keeping the cursor on the
+    /// same `stash@{n}` reference when it survives.
+    pub fn apply_entries(&mut self, result: Result<Vec<Entry>, String>) {
         let previous = self.selected_entry().map(|entry| entry.reference.clone());
-        match repo.stash_list() {
+        match result {
             Ok(entries) => {
                 self.entries = entries;
                 self.error = None;
             }
-            Err(err) => self.error = Some(err.to_string()),
+            Err(err) => self.error = Some(err),
         }
         self.refilter();
         if let Some(reference) = previous
@@ -143,6 +148,13 @@ impl Stash {
             self.peek = None;
         }
         self.clamp();
+    }
+
+    /// Re-read the stack, keeping the cursor on the same `stash@{n}` reference
+    /// when it survives (indices shift when an older stash is dropped).
+    pub fn reload(&mut self, repo: &Repo) {
+        let result = Self::fetch_entries(repo);
+        self.apply_entries(result);
     }
 
     pub fn selected_entry(&self) -> Option<&Entry> {
