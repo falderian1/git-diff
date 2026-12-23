@@ -222,9 +222,8 @@ fn a_changed_row_is_washed_from_the_gutter_to_the_pane_edge() {
     let line = cells.find("let total = 2;");
     let text = cells.text(line);
     let start = cells.column(line, "let total");
-    // The wash starts where the text starts and runs to the ruler column. The
-    // words that changed are washed harder, so both washes count as "on".
-    let washes = [expected(theme.add_bg), expected(theme.add_word)];
+    // The whole changed row carries one wash; edited words are bold only.
+    let washes = [expected(theme.add_bg)];
     let ruler = cells.ruler(line).expect("ruler tick");
     // The minimap strip owns the last six columns now; the wash must reach
     // it, not run underneath it.
@@ -239,7 +238,7 @@ fn a_changed_row_is_washed_from_the_gutter_to_the_pane_edge() {
 }
 
 #[test]
-fn the_edited_word_is_washed_harder_than_the_row() {
+fn the_edited_word_keeps_one_row_wash() {
     let temp = fixture();
     let cells = Cells::render(temp.path().join("repo").as_path(), DiffLayout::Inline);
     let theme = Theme::new(ColorDepth::TrueColor);
@@ -249,8 +248,8 @@ fn the_edited_word_is_washed_harder_than_the_row() {
     let value = cells.column(row, "= 2") + 2;
     assert_eq!(
         cells.background(row, value),
-        expected(theme.add_word),
-        "the changed digit should carry the emphasis wash:\n{text}"
+        expected(theme.add_bg),
+        "the changed digit must not get a second background layer:\n{text}"
     );
     let name = cells.column(row, "total");
     assert_eq!(

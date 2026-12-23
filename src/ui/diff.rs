@@ -1034,11 +1034,7 @@ fn text_spans(
             next = if theme.colorblind {
                 next.add_modifier(Modifier::UNDERLINED | Modifier::BOLD)
             } else {
-                next.patch(if base.bg == theme.add_bg.bg {
-                    theme.add_word
-                } else {
-                    theme.del_word
-                })
+                next.add_modifier(Modifier::BOLD)
             };
         }
 

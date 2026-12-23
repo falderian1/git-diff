@@ -3758,6 +3758,15 @@ impl App {
         }
     }
 
+    /// Mouse wheel in a patch: scroll the viewport and keep the cursor on the
+    /// same screen row, so the text moves instead of only the highlight.
+    fn diff_wheel(&mut self, delta: isize) {
+        let height = self.page_height();
+        if let Some(diff) = self.active_diff_mut() {
+            diff.scroll_by(delta, height);
+        }
+    }
+
     fn diff_jump(&mut self, row: usize) {
         if let Some(diff) = self.active_diff_mut() {
             diff.jump_to(row);
@@ -6726,7 +6735,7 @@ impl App {
                 let step = if down { 3 } else { -3 };
                 match self.place {
                     Place::Changes if self.focus == Focus::Diff && self.diff.is_some() => {
-                        self.diff_move(step);
+                        self.diff_wheel(step);
                         true
                     }
                     Place::Changes => {
@@ -6738,7 +6747,7 @@ impl App {
                             // The commit list is hidden behind the inspector;
                             // scrolling it would move a cursor nobody can see.
                             if self.focus == Focus::Inspector {
-                                self.diff_move(step);
+                                self.diff_wheel(step);
                             } else {
                                 self.history.inspector_select(step, self.history_height);
                                 self.open_inspector_file(false);
