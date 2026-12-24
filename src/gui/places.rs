@@ -27,25 +27,25 @@ struct PlaceStyle {
 
 fn style() -> PlaceStyle {
     PlaceStyle {
-        surface: GL_SURFACE,
-        subtle: GL_SUBTLE,
-        ink: GL_INK,
-        body: GL_BODY,
-        muted: GL_MUTED,
-        faint: GL_FAINT,
-        line: GL_LINE,
-        line_soft: GL_LINE_SOFT,
-        accent: GL_ORANGE,
-        accent_soft: GL_ORANGE_SOFT,
-        accent_text: GL_ORANGE_DARK,
-        selected: GL_BLUE_SOFT,
-        selected_text: GL_SELECTED_TEXT,
-        green: GL_GREEN,
-        green_soft: GL_GREEN_SOFT,
-        red: GL_RED,
-        red_soft: GL_RED_SOFT,
-        purple: GL_PURPLE,
-        small_radius: CornerRadius::same(5),
+        surface: pal().surface,
+        subtle: pal().subtle,
+        ink: pal().ink,
+        body: pal().body,
+        muted: pal().muted,
+        faint: pal().faint,
+        line: pal().line,
+        line_soft: pal().line_soft,
+        accent: pal().accent,
+        accent_soft: pal().accent_soft,
+        accent_text: pal().accent_dark,
+        selected: pal().blue_soft,
+        selected_text: pal().selected_text,
+        green: pal().green,
+        green_soft: pal().green_soft,
+        red: pal().red,
+        red_soft: pal().red_soft,
+        purple: pal().purple,
+        small_radius: CornerRadius::same(6),
     }
 }
 
@@ -129,16 +129,16 @@ fn card_frame(_style: PlaceStyle) -> Frame {
 
 fn action_button(ui: &mut Ui, style: PlaceStyle, label: &str, primary: bool) -> bool {
     let (fill, stroke, text) = if primary {
-        (style.accent, Stroke::NONE, Color32::WHITE)
+        (style.accent, Stroke::NONE, on_accent())
     } else {
         (style.surface, Stroke::new(1.0, style.line), style.body)
     };
     ui.add(
-        egui::Button::new(RichText::new(label).size(10.5).color(text))
+        egui::Button::new(RichText::new(label).size(11.5).color(text))
             .fill(fill)
             .stroke(stroke)
             .corner_radius(style.small_radius)
-            .min_size(vec2(0.0, 24.0)),
+            .min_size(vec2(0.0, 28.0)),
     )
     .clicked()
 }
@@ -153,8 +153,8 @@ fn place_header(
 ) {
     ui.horizontal(|ui| {
         ui.add_space(14.0);
-        ui.label(RichText::new(title).size(13.0).strong().color(style.ink));
-        ui.label(RichText::new(subtitle).size(10.5).color(style.muted));
+        ui.label(RichText::new(title).size(15.0).strong().color(style.ink));
+        ui.label(RichText::new(subtitle).size(11.5).color(style.muted));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(12.0);
             ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
@@ -165,10 +165,8 @@ fn place_header(
                 {
                     actions.push(action.clone());
                 }
-                let others: Vec<&(&str, UiAction, bool)> = buttons
-                    .iter()
-                    .filter(|(_, _, primary)| !*primary)
-                    .collect();
+                let others: Vec<&(&str, UiAction, bool)> =
+                    buttons.iter().filter(|(_, _, primary)| !*primary).collect();
                 for (label, action, _) in others.iter().take(4) {
                     if action_button(ui, style, label, false) {
                         actions.push(action.clone());
@@ -980,7 +978,10 @@ fn branch_row_text(
             if branch.gone {
                 sub.push_str(" · gone");
             } else if branch.ahead > 0 || branch.behind > 0 {
-                sub.push_str(&format!(" · ahead {} · behind {}", branch.ahead, branch.behind));
+                sub.push_str(&format!(
+                    " · ahead {} · behind {}",
+                    branch.ahead, branch.behind
+                ));
             }
             (
                 format!("{head}{}", branch.name),
@@ -1333,11 +1334,7 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                                 Align2::LEFT_CENTER,
                                 sub,
                                 FontId::proportional(9.5),
-                                if selected {
-                                    style.muted
-                                } else {
-                                    style.faint
-                                },
+                                if selected { style.muted } else { style.faint },
                             );
                             p.hline(
                                 rect.x_range(),
@@ -1358,71 +1355,61 @@ fn draw_stash(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
         ui.separator();
         ui.add_space(6.0);
         let detail_w = ui.available_width();
-        ui.allocate_ui_with_layout(
-            vec2(detail_w, height),
-            Layout::top_down(Align::Min),
-            |ui| {
-                card_frame(style).show(ui, |ui| {
-                    ui.set_width(detail_w);
-                    ui.set_min_height(height);
-                    ui.add_space(18.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
-                        ui.vertical(|ui| {
-                            let reference = stash
-                                .selected_reference()
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| "No stash selected".to_owned());
-                            ui.label(
-                                RichText::new(reference)
-                                    .size(15.0)
-                                    .strong()
-                                    .color(style.ink),
-                            );
-                            if let Some(entry) = stash.selected_entry() {
-                                ui.label(
-                                    RichText::new(&entry.subject)
-                                        .size(11.5)
-                                        .color(style.muted),
-                                );
-                            }
-                        });
-                    });
+        ui.allocate_ui_with_layout(vec2(detail_w, height), Layout::top_down(Align::Min), |ui| {
+            card_frame(style).show(ui, |ui| {
+                ui.set_width(detail_w);
+                ui.set_min_height(height);
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
                     ui.add_space(16.0);
-                    ui.separator();
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
+                    ui.vertical(|ui| {
+                        let reference = stash
+                            .selected_reference()
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| "No stash selected".to_owned());
                         ui.label(
-                            RichText::new(
-                                "Double-click a stash to inspect its files, or use Peek selected.",
-                            )
-                            .size(11.0)
-                            .color(style.muted),
+                            RichText::new(reference)
+                                .size(15.0)
+                                .strong()
+                                .color(style.ink),
                         );
-                    });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(16.0);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    RichText::new("Peek selected")
-                                        .size(11.5)
-                                        .color(Color32::WHITE),
-                                )
-                                .fill(style.accent)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(style.small_radius),
-                            )
-                            .clicked()
-                        {
-                            actions.push(UiAction::Key(KeyCode::Enter, KeyModifiers::NONE));
+                        if let Some(entry) = stash.selected_entry() {
+                            ui.label(RichText::new(&entry.subject).size(11.5).color(style.muted));
                         }
                     });
                 });
-            },
-        );
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new(
+                            "Double-click a stash to inspect its files, or use Peek selected.",
+                        )
+                        .size(11.0)
+                        .color(style.muted),
+                    );
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.add_space(16.0);
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Peek selected").size(11.5).color(on_accent()),
+                            )
+                            .fill(style.accent)
+                            .stroke(Stroke::NONE)
+                            .corner_radius(style.small_radius),
+                        )
+                        .clicked()
+                    {
+                        actions.push(UiAction::Key(KeyCode::Enter, KeyModifiers::NONE));
+                    }
+                });
+            });
+        });
     });
 }
 
@@ -1532,8 +1519,7 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                 let (title, detail) = if app.operation.is_some() && unresolved > 0 {
                     (
                         "Conflicted files are waiting.",
-                        "Select a conflicted file in Changes to open the resolver here."
-                            .to_owned(),
+                        "Select a conflicted file in Changes to open the resolver here.".to_owned(),
                     )
                 } else if app.operation.is_some() {
                     (
@@ -1543,8 +1529,7 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                 } else {
                     (
                         "Nothing to resolve.",
-                        "Conflicts from merges, rebases and cherry-picks appear here."
-                            .to_owned(),
+                        "Conflicts from merges, rebases and cherry-picks appear here.".to_owned(),
                     )
                 };
                 ui.label(RichText::new(title).size(16.0).strong().color(style.ink));
@@ -1705,7 +1690,7 @@ fn draw_merge(ui: &mut Ui, app: &App, style: PlaceStyle, actions: &mut Vec<UiAct
                         ("Base", Choice::Base, conflict.choice == Choice::Base),
                     ] {
                         let fill = if active { style.accent } else { style.surface };
-                        let color = if active { Color32::WHITE } else { style.body };
+                        let color = if active { on_accent() } else { style.body };
                         if ui
                             .add(
                                 egui::Button::new(RichText::new(label).size(11.0).color(color))

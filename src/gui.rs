@@ -5,6 +5,7 @@
 mod places;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -29,39 +30,136 @@ use crate::syntax::{Segment, Source};
 
 // ---- palettes --------------------------------------------------------------
 
-const GL_CANVAS: Color32 = Color32::from_rgb(246, 247, 249);
-const GL_SURFACE: Color32 = Color32::from_rgb(255, 255, 255);
-const GL_SUBTLE: Color32 = Color32::from_rgb(243, 245, 247);
-const GL_INK: Color32 = Color32::from_rgb(28, 33, 40);
-const GL_BODY: Color32 = Color32::from_rgb(55, 62, 70);
-const GL_MUTED: Color32 = Color32::from_rgb(104, 113, 124);
-const GL_FAINT: Color32 = Color32::from_rgb(151, 160, 171);
-const GL_LINE: Color32 = Color32::from_rgb(217, 222, 228);
-const GL_LINE_SOFT: Color32 = Color32::from_rgb(235, 238, 242);
-const GL_ORANGE: Color32 = Color32::from_rgb(37, 99, 235);
-const GL_ORANGE_DARK: Color32 = Color32::from_rgb(29, 78, 216);
-const GL_ORANGE_SOFT: Color32 = Color32::from_rgb(233, 240, 253);
-const GL_PURPLE: Color32 = Color32::from_rgb(124, 58, 237);
-const GL_BLUE: Color32 = Color32::from_rgb(9, 105, 218);
-const GL_BLUE_SOFT: Color32 = Color32::from_rgb(232, 241, 251);
-const GL_GREEN: Color32 = Color32::from_rgb(26, 127, 55);
-const GL_GREEN_SOFT: Color32 = Color32::from_rgb(232, 246, 236);
-const GL_GREEN_TEXT: Color32 = Color32::from_rgb(17, 94, 46);
-const GL_RED: Color32 = Color32::from_rgb(207, 34, 46);
-const GL_RED_SOFT: Color32 = Color32::from_rgb(253, 238, 238);
-const GL_RED_TEXT: Color32 = Color32::from_rgb(145, 32, 40);
-const GL_SELECTED_BG: Color32 = Color32::from_rgb(221, 235, 250);
-const GL_SELECTED_TEXT: Color32 = Color32::from_rgb(18, 61, 104);
-const GL_PILL_STROKE: Color32 = Color32::from_rgb(196, 213, 232);
-const GL_WARN_STROKE: Color32 = Color32::from_rgb(244, 204, 166);
-const GL_MODAL_STROKE: Color32 = Color32::from_rgb(205, 211, 219);
-const GL_LINE_NO: Color32 = Color32::from_rgb(108, 116, 126);
-const GL_FAINT_TEXT: Color32 = Color32::from_rgb(152, 160, 170);
-const GL_HUNK_TEXT: Color32 = Color32::from_rgb(76, 101, 132);
-const GL_EMPTY_BG: Color32 = Color32::from_rgb(252, 252, 253);
-const GL_GUTTER_NO: Color32 = Color32::from_rgb(118, 126, 136);
-const GL_DIFF_TEXT: Color32 = Color32::from_rgb(36, 41, 46);
-const GL_HOVER: Color32 = Color32::from_rgb(240, 243, 246);
+static DARK: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy)]
+pub struct Palette {
+    canvas: Color32,
+    surface: Color32,
+    subtle: Color32,
+    ink: Color32,
+    body: Color32,
+    muted: Color32,
+    faint: Color32,
+    line: Color32,
+    line_soft: Color32,
+    accent: Color32,
+    accent_dark: Color32,
+    accent_soft: Color32,
+    purple: Color32,
+    blue: Color32,
+    blue_soft: Color32,
+    green: Color32,
+    green_soft: Color32,
+    green_text: Color32,
+    red: Color32,
+    red_soft: Color32,
+    red_text: Color32,
+    selected_bg: Color32,
+    selected_text: Color32,
+    pill_stroke: Color32,
+    warn_stroke: Color32,
+    modal_stroke: Color32,
+    line_no: Color32,
+    faint_text: Color32,
+    hunk_text: Color32,
+    empty_bg: Color32,
+    gutter_no: Color32,
+    diff_text: Color32,
+    hover: Color32,
+}
+
+const LIGHT: Palette = Palette {
+    canvas: Color32::from_rgb(245, 246, 248),
+    surface: Color32::from_rgb(255, 255, 255),
+    subtle: Color32::from_rgb(244, 245, 247),
+    ink: Color32::from_rgb(17, 24, 39),
+    body: Color32::from_rgb(55, 65, 81),
+    muted: Color32::from_rgb(107, 114, 128),
+    faint: Color32::from_rgb(156, 163, 175),
+    line: Color32::from_rgb(226, 230, 235),
+    line_soft: Color32::from_rgb(240, 242, 245),
+    accent: Color32::from_rgb(37, 99, 235),
+    accent_dark: Color32::from_rgb(29, 78, 216),
+    accent_soft: Color32::from_rgb(235, 242, 254),
+    purple: Color32::from_rgb(124, 58, 237),
+    blue: Color32::from_rgb(9, 105, 218),
+    blue_soft: Color32::from_rgb(232, 241, 251),
+    green: Color32::from_rgb(22, 128, 57),
+    green_soft: Color32::from_rgb(232, 246, 236),
+    green_text: Color32::from_rgb(17, 94, 46),
+    red: Color32::from_rgb(203, 36, 49),
+    red_soft: Color32::from_rgb(253, 238, 238),
+    red_text: Color32::from_rgb(145, 32, 40),
+    selected_bg: Color32::from_rgb(221, 235, 250),
+    selected_text: Color32::from_rgb(18, 61, 104),
+    pill_stroke: Color32::from_rgb(203, 217, 235),
+    warn_stroke: Color32::from_rgb(244, 204, 166),
+    modal_stroke: Color32::from_rgb(209, 215, 223),
+    line_no: Color32::from_rgb(108, 116, 126),
+    faint_text: Color32::from_rgb(152, 160, 170),
+    hunk_text: Color32::from_rgb(76, 101, 132),
+    empty_bg: Color32::from_rgb(251, 252, 253),
+    gutter_no: Color32::from_rgb(118, 126, 136),
+    diff_text: Color32::from_rgb(36, 41, 46),
+    hover: Color32::from_rgb(241, 243, 246),
+};
+
+const DARK_THEME: Palette = Palette {
+    canvas: Color32::from_rgb(14, 16, 20),
+    surface: Color32::from_rgb(22, 25, 32),
+    subtle: Color32::from_rgb(30, 34, 43),
+    ink: Color32::from_rgb(243, 245, 248),
+    body: Color32::from_rgb(217, 222, 230),
+    muted: Color32::from_rgb(154, 163, 176),
+    faint: Color32::from_rgb(107, 117, 131),
+    line: Color32::from_rgb(43, 49, 60),
+    line_soft: Color32::from_rgb(32, 37, 46),
+    accent: Color32::from_rgb(96, 165, 250),
+    accent_dark: Color32::from_rgb(147, 197, 253),
+    accent_soft: Color32::from_rgb(30, 41, 59),
+    purple: Color32::from_rgb(167, 139, 250),
+    blue: Color32::from_rgb(96, 165, 250),
+    blue_soft: Color32::from_rgb(23, 35, 56),
+    green: Color32::from_rgb(74, 222, 128),
+    green_soft: Color32::from_rgb(18, 38, 27),
+    green_text: Color32::from_rgb(134, 239, 172),
+    red: Color32::from_rgb(248, 113, 113),
+    red_soft: Color32::from_rgb(42, 21, 24),
+    red_text: Color32::from_rgb(252, 165, 165),
+    selected_bg: Color32::from_rgb(30, 58, 95),
+    selected_text: Color32::from_rgb(219, 234, 254),
+    pill_stroke: Color32::from_rgb(51, 65, 85),
+    warn_stroke: Color32::from_rgb(92, 67, 36),
+    modal_stroke: Color32::from_rgb(52, 59, 72),
+    line_no: Color32::from_rgb(120, 130, 145),
+    faint_text: Color32::from_rgb(107, 117, 131),
+    hunk_text: Color32::from_rgb(147, 180, 216),
+    empty_bg: Color32::from_rgb(18, 21, 27),
+    gutter_no: Color32::from_rgb(123, 132, 148),
+    diff_text: Color32::from_rgb(226, 230, 236),
+    hover: Color32::from_rgb(34, 39, 51),
+};
+
+fn pal() -> Palette {
+    if DARK.load(Ordering::Relaxed) {
+        DARK_THEME
+    } else {
+        LIGHT
+    }
+}
+
+fn set_palette_dark(dark: bool) {
+    DARK.store(dark, Ordering::Relaxed);
+}
+
+fn on_accent() -> Color32 {
+    if DARK.load(Ordering::Relaxed) {
+        Color32::from_rgb(10, 16, 28)
+    } else {
+        Color32::WHITE
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommitIntent {
@@ -462,14 +560,11 @@ impl GuiApp {
                     && self.app.resolver.is_none()
                     && self.app.operation.is_some()
                     && let Some(row) = self.app.rows.iter().position(|row| match row {
-                        Row::Entry { index } => self
-                            .app
-                            .snapshot
-                            .entries
-                            .get(*index)
-                            .is_some_and(|entry| {
+                        Row::Entry { index } => {
+                            self.app.snapshot.entries.get(*index).is_some_and(|entry| {
                                 entry.kind == crate::git::status::Kind::Unmerged
-                            }),
+                            })
+                        }
                         Row::Header { .. } => false,
                     })
                 {
@@ -675,13 +770,21 @@ impl GuiApp {
 
     fn show_gitlab(&mut self, ui: &mut Ui, actions: &mut Vec<UiAction>) {
         egui::Panel::top("app_top")
-            .exact_size(44.0)
-            .frame(Frame::new().fill(GL_SURFACE).inner_margin(Margin::same(0)))
+            .exact_size(48.0)
+            .frame(
+                Frame::new()
+                    .fill(pal().surface)
+                    .inner_margin(Margin::symmetric(12, 0)),
+            )
             .show(ui, |ui| draw_app_top(ui, &self.app, actions));
 
         egui::Panel::left("app_rail")
-            .exact_size(68.0)
-            .frame(Frame::new().fill(GL_SUBTLE).inner_margin(Margin::same(0)))
+            .exact_size(76.0)
+            .frame(
+                Frame::new()
+                    .fill(pal().subtle)
+                    .inner_margin(Margin::same(0)),
+            )
             .show(ui, |ui| draw_nav_rail(ui, &self.app, actions));
 
         if self.app.place == Place::Changes {
@@ -689,7 +792,11 @@ impl GuiApp {
                 .resizable(true)
                 .default_size(340.0)
                 .size_range(260.0..=460.0)
-                .frame(Frame::new().fill(GL_SURFACE).inner_margin(Margin::same(0)))
+                .frame(
+                    Frame::new()
+                        .fill(pal().surface)
+                        .inner_margin(Margin::same(0)),
+                )
                 .show(ui, |ui| {
                     draw_changes_sidebar(
                         ui,
@@ -703,7 +810,11 @@ impl GuiApp {
         }
 
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(GL_SURFACE).inner_margin(Margin::same(0)))
+            .frame(
+                Frame::new()
+                    .fill(pal().surface)
+                    .inner_margin(Margin::same(0)),
+            )
             .show(ui, |ui| match self.app.place {
                 Place::Changes => draw_changes_diff(ui, &self.app, actions),
                 _ => places::draw_place_workspace(ui, &self.app, actions),
@@ -711,21 +822,23 @@ impl GuiApp {
     }
 
     fn show_settings(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
-        let accent = GL_ORANGE;
+        let accent = pal().accent;
         egui::Modal::new(egui::Id::new("git-diff-settings"))
             .frame(modal_window_frame())
             .show(ctx, |ui| {
                 ui.set_min_size(vec2(740.0 - 44.0, 680.0 - 44.0));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Settings").size(22.0).strong().color(GL_INK));
+                    ui.label(
+                        RichText::new("Settings")
+                            .size(22.0)
+                            .strong()
+                            .color(pal().ink),
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    RichText::new("Done")
-                                        .size(11.5)
-                                        .color(Color32::WHITE)
-                                        .strong(),
+                                    RichText::new("Done").size(11.5).color(on_accent()).strong(),
                                 )
                                 .fill(accent)
                                 .stroke(Stroke::NONE)
@@ -742,18 +855,18 @@ impl GuiApp {
                 ui.separator();
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Appearance").size(11.0).color(GL_MUTED));
+                    ui.label(RichText::new("Appearance").size(11.0).color(pal().muted));
                     ui.label(
                         RichText::new(Setting::Mode.value(&self.app.config))
                             .size(11.0)
                             .strong()
-                            .color(GL_BODY),
+                            .color(pal().body),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new("Esc closes · Ctrl+, opens settings")
                                 .size(10.0)
-                                .color(GL_FAINT),
+                                .color(pal().faint),
                         );
                     });
                 });
@@ -765,12 +878,12 @@ impl GuiApp {
                         RichText::new("Application settings")
                             .size(12.5)
                             .strong()
-                            .color(GL_BODY),
+                            .color(pal().body),
                     );
                     ui.label(
                         RichText::new("changes apply and save immediately")
                             .size(10.5)
-                            .color(GL_MUTED),
+                            .color(pal().muted),
                     );
                 });
                 ui.add_space(8.0);
@@ -783,8 +896,8 @@ impl GuiApp {
                         for setting in [Setting::DiffLayout, Setting::Syntax, Setting::Watch] {
                             let value = setting.value(&self.app.config);
                             Frame::new()
-                                .fill(GL_SUBTLE)
-                                .stroke(Stroke::new(1.0, GL_LINE))
+                                .fill(pal().subtle)
+                                .stroke(Stroke::new(1.0, pal().line))
                                 .corner_radius(CornerRadius::same(6))
                                 .inner_margin(Margin::symmetric(10, 7))
                                 .show(ui, |ui| {
@@ -795,12 +908,12 @@ impl GuiApp {
                                                 RichText::new(setting.label())
                                                     .size(11.5)
                                                     .strong()
-                                                    .color(GL_INK),
+                                                    .color(pal().ink),
                                             );
                                             ui.label(
                                                 RichText::new(setting.hint())
                                                     .size(9.5)
-                                                    .color(GL_MUTED),
+                                                    .color(pal().muted),
                                             );
                                         });
                                         ui.with_layout(
@@ -815,7 +928,7 @@ impl GuiApp {
                                                     RichText::new(value)
                                                         .monospace()
                                                         .size(10.5)
-                                                        .color(GL_BODY),
+                                                        .color(pal().body),
                                                 );
                                                 if ui.small_button("<").clicked() {
                                                     actions.push(UiAction::ChangeSetting(
@@ -833,7 +946,7 @@ impl GuiApp {
     }
 
     fn show_palette(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
-        let accent = GL_ORANGE;
+        let accent = pal().accent;
         let mut chosen = None;
         let found = palette_results(&self.palette_query);
         if found.is_empty() {
@@ -851,7 +964,7 @@ impl GuiApp {
                         RichText::new("Command palette")
                             .size(21.0)
                             .strong()
-                            .color(GL_INK),
+                            .color(pal().ink),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.small_button("Close").clicked() {
@@ -862,12 +975,12 @@ impl GuiApp {
                 ui.label(
                     RichText::new("Run any command by name.")
                         .size(11.0)
-                        .color(GL_MUTED),
+                        .color(pal().muted),
                 );
                 ui.add_space(10.0);
                 Frame::new()
-                    .fill(GL_SUBTLE)
-                    .stroke(Stroke::new(1.0, GL_LINE))
+                    .fill(pal().subtle)
+                    .stroke(Stroke::new(1.0, pal().line))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
@@ -892,9 +1005,9 @@ impl GuiApp {
                             let is_selected = position == selected;
                             let response = Frame::new()
                                 .fill(if is_selected {
-                                    GL_ORANGE_SOFT
+                                    pal().accent_soft
                                 } else {
-                                    GL_SURFACE
+                                    pal().surface
                                 })
                                 .corner_radius(CornerRadius::same(5))
                                 .inner_margin(Margin::symmetric(10, 7))
@@ -902,10 +1015,9 @@ impl GuiApp {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
                                         ui.label(
-                                            RichText::new(command.label)
-                                                .size(12.0)
-                                                .strong()
-                                                .color(if is_selected { accent } else { GL_BODY }),
+                                            RichText::new(command.label).size(12.0).strong().color(
+                                                if is_selected { accent } else { pal().body },
+                                            ),
                                         );
                                         ui.with_layout(
                                             Layout::right_to_left(Align::Center),
@@ -914,7 +1026,7 @@ impl GuiApp {
                                                     RichText::new(command.shown)
                                                         .monospace()
                                                         .size(10.0)
-                                                        .color(GL_MUTED),
+                                                        .color(pal().muted),
                                                 );
                                             },
                                         );
@@ -931,7 +1043,7 @@ impl GuiApp {
                 ui.label(
                     RichText::new("Up/Down select · Enter runs · Esc closes")
                         .size(10.0)
-                        .color(GL_FAINT),
+                        .color(pal().faint),
                 );
             });
         if let Some(index) = chosen {
@@ -950,7 +1062,7 @@ impl GuiApp {
                         RichText::new("Key reference")
                             .size(21.0)
                             .strong()
-                            .color(GL_INK),
+                            .color(pal().ink),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.small_button("Close").clicked() {
@@ -960,8 +1072,8 @@ impl GuiApp {
                 });
                 ui.add_space(8.0);
                 Frame::new()
-                    .fill(GL_SUBTLE)
-                    .stroke(Stroke::new(1.0, GL_LINE))
+                    .fill(pal().subtle)
+                    .stroke(Stroke::new(1.0, pal().line))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(10, 6))
                     .show(ui, |ui| {
@@ -990,7 +1102,7 @@ impl GuiApp {
                     .max_height(500.0)
                     .show(ui, |ui| {
                         for line in lines {
-                            ui.label(RichText::new(line).monospace().size(11.0).color(GL_BODY));
+                            ui.label(RichText::new(line).monospace().size(11.0).color(pal().body));
                         }
                     });
             });
@@ -1000,7 +1112,7 @@ impl GuiApp {
         let Some((target, draft)) = self.filter_modal.as_mut() else {
             return;
         };
-        let accent = GL_ORANGE;
+        let accent = pal().accent;
         let (title, hint) = match target {
             FilterTarget::Worktree => {
                 ("Filter files", "Match path words; empty clears the filter.")
@@ -1030,12 +1142,12 @@ impl GuiApp {
             .frame(modal_window_frame())
             .show(ctx, |ui| {
                 ui.set_min_size(vec2(560.0 - 44.0, 215.0 - 44.0));
-                ui.label(RichText::new(title).size(20.0).strong().color(GL_INK));
-                ui.label(RichText::new(hint).size(11.0).color(GL_MUTED));
+                ui.label(RichText::new(title).size(20.0).strong().color(pal().ink));
+                ui.label(RichText::new(hint).size(11.0).color(pal().muted));
                 ui.add_space(12.0);
                 Frame::new()
-                    .fill(GL_SUBTLE)
-                    .stroke(Stroke::new(1.0, GL_LINE))
+                    .fill(pal().subtle)
+                    .stroke(Stroke::new(1.0, pal().line))
                     .corner_radius(CornerRadius::same(6))
                     .inner_margin(Margin::symmetric(10, 7))
                     .show(ui, |ui| {
@@ -1059,7 +1171,7 @@ impl GuiApp {
                             egui::Button::new(
                                 RichText::new("Apply")
                                     .size(11.5)
-                                    .color(Color32::WHITE)
+                                    .color(on_accent())
                                     .strong(),
                             )
                             .fill(accent)
@@ -1073,9 +1185,9 @@ impl GuiApp {
                     }
                     if ui
                         .add(
-                            egui::Button::new(RichText::new("Clear").size(11.5).color(GL_BODY))
-                                .fill(GL_SURFACE)
-                                .stroke(Stroke::new(1.0, GL_LINE))
+                            egui::Button::new(RichText::new("Clear").size(11.5).color(pal().body))
+                                .fill(pal().surface)
+                                .stroke(Stroke::new(1.0, pal().line))
                                 .corner_radius(CornerRadius::same(6)),
                         )
                         .clicked()
@@ -1107,7 +1219,7 @@ impl GuiApp {
         if self.app.overlay.is_none() {
             return;
         }
-        let accent = GL_ORANGE;
+        let accent = pal().accent;
 
         if matches!(self.app.overlay, Some(Overlay::Prompt(_))) {
             let mut submit = false;
@@ -1121,13 +1233,17 @@ impl GuiApp {
                             RichText::new(prompt.title)
                                 .size(20.0)
                                 .strong()
-                                .color(GL_INK),
+                                .color(pal().ink),
                         );
-                        ui.label(RichText::new(prompt.hint.trim()).size(11.0).color(GL_MUTED));
+                        ui.label(
+                            RichText::new(prompt.hint.trim())
+                                .size(11.0)
+                                .color(pal().muted),
+                        );
                         ui.add_space(12.0);
                         Frame::new()
-                            .fill(GL_SUBTLE)
-                            .stroke(Stroke::new(1.0, GL_LINE))
+                            .fill(pal().subtle)
+                            .stroke(Stroke::new(1.0, pal().line))
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(Margin::symmetric(10, 7))
                             .show(ui, |ui| {
@@ -1150,7 +1266,7 @@ impl GuiApp {
                                     egui::Button::new(
                                         RichText::new("Apply")
                                             .size(11.5)
-                                            .color(Color32::WHITE)
+                                            .color(on_accent())
                                             .strong(),
                                     )
                                     .fill(accent)
@@ -1188,13 +1304,20 @@ impl GuiApp {
                         match confirm {
                             Confirm::YesNo { pending, hint } => {
                                 ui.label(
-                                    RichText::new("Confirm").size(20.0).strong().color(GL_INK),
+                                    RichText::new("Confirm")
+                                        .size(20.0)
+                                        .strong()
+                                        .color(pal().ink),
                                 );
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new(pending.describe()).size(12.5).color(GL_BODY),
+                                    RichText::new(pending.describe())
+                                        .size(12.5)
+                                        .color(pal().body),
                                 );
-                                ui.label(RichText::new(hint.as_str()).size(11.0).color(GL_MUTED));
+                                ui.label(
+                                    RichText::new(hint.as_str()).size(11.0).color(pal().muted),
+                                );
                                 ui.add_space(16.0);
                                 ui.horizontal(|ui| {
                                     if ui
@@ -1202,7 +1325,7 @@ impl GuiApp {
                                             egui::Button::new(
                                                 RichText::new("Yes")
                                                     .size(11.5)
-                                                    .color(Color32::WHITE)
+                                                    .color(on_accent())
                                                     .strong(),
                                             )
                                             .fill(accent)
@@ -1229,21 +1352,23 @@ impl GuiApp {
                                     RichText::new("Type to confirm")
                                         .size(20.0)
                                         .strong()
-                                        .color(GL_INK),
+                                        .color(pal().ink),
                                 );
                                 ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new(pending.describe()).size(12.5).color(GL_BODY),
+                                    RichText::new(pending.describe())
+                                        .size(12.5)
+                                        .color(pal().body),
                                 );
                                 ui.label(
                                     RichText::new(format!("Type {expected} to continue."))
                                         .size(11.0)
-                                        .color(GL_MUTED),
+                                        .color(pal().muted),
                                 );
                                 ui.add_space(10.0);
                                 Frame::new()
-                                    .fill(GL_SUBTLE)
-                                    .stroke(Stroke::new(1.0, GL_LINE))
+                                    .fill(pal().subtle)
+                                    .stroke(Stroke::new(1.0, pal().line))
                                     .corner_radius(CornerRadius::same(6))
                                     .inner_margin(Margin::symmetric(10, 7))
                                     .show(ui, |ui| {
@@ -1266,7 +1391,7 @@ impl GuiApp {
                                             egui::Button::new(
                                                 RichText::new("Confirm")
                                                     .size(11.5)
-                                                    .color(Color32::WHITE)
+                                                    .color(on_accent())
                                                     .strong(),
                                             )
                                             .fill(accent)
@@ -1309,12 +1434,12 @@ impl GuiApp {
                             RichText::new("Stash changes")
                                 .size(20.0)
                                 .strong()
-                                .color(GL_INK),
+                                .color(pal().ink),
                         );
                         ui.label(
                             RichText::new("Choose what the new stash captures.")
                                 .size(11.0)
-                                .color(GL_MUTED),
+                                .color(pal().muted),
                         );
                         ui.add_space(12.0);
                         ui.selectable_value(&mut menu.scope, Scope::Staged, "Staged changes only");
@@ -1331,7 +1456,7 @@ impl GuiApp {
                                     egui::Button::new(
                                         RichText::new("Create stash")
                                             .size(11.5)
-                                            .color(Color32::WHITE)
+                                            .color(on_accent())
                                             .strong(),
                                     )
                                     .fill(accent)
@@ -1373,13 +1498,13 @@ impl GuiApp {
                         RichText::new("Reset repository")
                             .size(20.0)
                             .strong()
-                            .color(GL_INK),
+                            .color(pal().ink),
                     );
                     ui.label(
                         RichText::new(format!("Reset to {}", crate::history::short(&oid)))
                             .monospace()
                             .size(11.0)
-                            .color(GL_MUTED),
+                            .color(pal().muted),
                     );
                     ui.add_space(12.0);
                     if ui.button("Soft reset — keep changes staged").clicked() {
@@ -1418,7 +1543,7 @@ impl GuiApp {
                 .frame(modal_window_frame())
                 .show(ctx, |ui| {
                     ui.set_min_size(vec2(340.0 - 44.0, 220.0 - 44.0));
-                    ui.label(RichText::new("Commit").size(20.0).strong().color(GL_INK));
+                    ui.label(RichText::new("Commit").size(20.0).strong().color(pal().ink));
                     ui.add_space(10.0);
                     for (index, label) in App::COMMIT_MENU_ITEMS.iter().enumerate() {
                         let selected = index == current;
@@ -1426,13 +1551,13 @@ impl GuiApp {
                             .add(
                                 egui::Button::new(
                                     RichText::new(*label).size(12.0).color(if selected {
-                                        Color32::WHITE
+                                        on_accent()
                                     } else {
-                                        GL_BODY
+                                        pal().body
                                     }),
                                 )
-                                .fill(if selected { accent } else { GL_SUBTLE })
-                                .stroke(Stroke::new(1.0, GL_LINE))
+                                .fill(if selected { accent } else { pal().subtle })
+                                .stroke(Stroke::new(1.0, pal().line))
                                 .corner_radius(CornerRadius::same(6))
                                 .min_size(vec2(288.0, 30.0)),
                             )
@@ -1487,12 +1612,12 @@ impl GuiApp {
                         RichText::new("Hidden from status")
                             .size(20.0)
                             .strong()
-                            .color(GL_INK),
+                            .color(pal().ink),
                     );
                     ui.label(
                         RichText::new("Select a file, then show it again so git stops hiding it.")
                             .size(11.0)
-                            .color(GL_MUTED),
+                            .color(pal().muted),
                     );
                     ui.add_space(10.0);
                     ScrollArea::vertical()
@@ -1504,14 +1629,18 @@ impl GuiApp {
                                 ui.label(
                                     RichText::new("Nothing is hidden.")
                                         .size(12.0)
-                                        .color(GL_MUTED),
+                                        .color(pal().muted),
                                 );
                             }
                             for (index, (path, skip)) in entries.iter().enumerate() {
                                 let active = index == selected;
                                 let response = Frame::new()
-                                    .fill(if active { GL_ORANGE_SOFT } else { GL_SURFACE })
-                                    .stroke(Stroke::new(1.0, GL_LINE))
+                                    .fill(if active {
+                                        pal().accent_soft
+                                    } else {
+                                        pal().surface
+                                    })
+                                    .stroke(Stroke::new(1.0, pal().line))
                                     .corner_radius(CornerRadius::same(5))
                                     .inner_margin(Margin::symmetric(9, 7))
                                     .show(ui, |ui| {
@@ -1527,7 +1656,7 @@ impl GuiApp {
                                                 RichText::new(path)
                                                     .monospace()
                                                     .size(11.5)
-                                                    .color(GL_BODY),
+                                                    .color(pal().body),
                                             );
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
@@ -1539,7 +1668,7 @@ impl GuiApp {
                                                             "assume-unchanged"
                                                         })
                                                         .size(10.0)
-                                                        .color(GL_MUTED),
+                                                        .color(pal().muted),
                                                     );
                                                 },
                                             );
@@ -1561,7 +1690,7 @@ impl GuiApp {
                                 egui::Button::new(
                                     RichText::new("Show again")
                                         .size(11.5)
-                                        .color(Color32::WHITE)
+                                        .color(on_accent())
                                         .strong(),
                                 )
                                 .fill(accent)
@@ -1607,7 +1736,7 @@ impl GuiApp {
                             RichText::new(format!("Blame · {path}"))
                                 .size(19.0)
                                 .strong()
-                                .color(GL_INK),
+                                .color(pal().ink),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Close").clicked() {
@@ -1627,18 +1756,20 @@ impl GuiApp {
                                     ui.label(
                                         RichText::new(short).monospace().size(10.0).color(accent),
                                     );
-                                    ui.label(RichText::new(line.author).size(10.0).color(GL_MUTED));
+                                    ui.label(
+                                        RichText::new(line.author).size(10.0).color(pal().muted),
+                                    );
                                     ui.label(
                                         RichText::new(line.line.to_string())
                                             .monospace()
                                             .size(10.0)
-                                            .color(GL_FAINT),
+                                            .color(pal().faint),
                                     );
                                     ui.label(
                                         RichText::new(line.text)
                                             .monospace()
                                             .size(11.0)
-                                            .color(GL_BODY),
+                                            .color(pal().body),
                                     );
                                 });
                             }
@@ -1658,7 +1789,12 @@ impl GuiApp {
                 .show(ctx, |ui| {
                     ui.set_min_size(vec2(680.0 - 44.0, 480.0 - 44.0));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Job log").size(20.0).strong().color(GL_INK));
+                        ui.label(
+                            RichText::new("Job log")
+                                .size(20.0)
+                                .strong()
+                                .color(pal().ink),
+                        );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.small_button("Close").clicked() {
                                 close = true;
@@ -1676,7 +1812,7 @@ impl GuiApp {
                                 ui.label(
                                     RichText::new("Nothing has been written yet.")
                                         .size(12.0)
-                                        .color(GL_MUTED),
+                                        .color(pal().muted),
                                 );
                             }
                             for job in log {
@@ -1691,10 +1827,14 @@ impl GuiApp {
                                     ui.label(
                                         RichText::new(state).monospace().size(10.0).color(accent),
                                     );
-                                    ui.label(RichText::new(&job.label).size(11.5).color(GL_BODY));
+                                    ui.label(
+                                        RichText::new(&job.label).size(11.5).color(pal().body),
+                                    );
                                     if !job.detail.is_empty() {
                                         ui.label(
-                                            RichText::new(&job.detail).size(10.5).color(GL_MUTED),
+                                            RichText::new(&job.detail)
+                                                .size(10.5)
+                                                .color(pal().muted),
                                         );
                                     }
                                 });
@@ -1738,7 +1878,7 @@ impl GuiApp {
                         RichText::new("Recent repositories")
                             .size(20.0)
                             .strong()
-                            .color(GL_INK),
+                            .color(pal().ink),
                     );
                     ui.add_space(10.0);
                     ScrollArea::vertical()
@@ -1753,10 +1893,10 @@ impl GuiApp {
                                             RichText::new(repo)
                                                 .monospace()
                                                 .size(11.0)
-                                                .color(GL_BODY),
+                                                .color(pal().body),
                                         )
-                                        .fill(GL_SUBTLE)
-                                        .stroke(Stroke::new(1.0, GL_LINE))
+                                        .fill(pal().subtle)
+                                        .stroke(Stroke::new(1.0, pal().line))
                                         .corner_radius(CornerRadius::same(5))
                                         .min_size(vec2(560.0, 28.0)),
                                     )
@@ -1798,12 +1938,12 @@ impl GuiApp {
                             })
                             .size(20.0)
                             .strong()
-                            .color(GL_INK),
+                            .color(pal().ink),
                         );
                         ui.add_space(10.0);
                         Frame::new()
-                            .fill(GL_SUBTLE)
-                            .stroke(Stroke::new(1.0, GL_LINE))
+                            .fill(pal().subtle)
+                            .stroke(Stroke::new(1.0, pal().line))
                             .corner_radius(CornerRadius::same(6))
                             .inner_margin(Margin::symmetric(10, 7))
                             .show(ui, |ui| {
@@ -1836,7 +1976,7 @@ impl GuiApp {
                                     egui::Button::new(
                                         RichText::new("Commit")
                                             .size(11.5)
-                                            .color(Color32::WHITE)
+                                            .color(on_accent())
                                             .strong(),
                                     )
                                     .fill(accent)
@@ -1874,7 +2014,7 @@ impl GuiApp {
             .interactable(false)
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(GL_INK)
+                    .fill(pal().ink)
                     .corner_radius(CornerRadius::same(7))
                     .inner_margin(Margin::symmetric(12, 8))
                     .shadow(Shadow {
@@ -1885,10 +2025,8 @@ impl GuiApp {
                     })
                     .show(ui, |ui| {
                         ui.add(
-                            egui::Label::new(
-                                RichText::new(notice).size(11.0).color(Color32::WHITE),
-                            )
-                            .wrap_mode(egui::TextWrapMode::Extend),
+                            egui::Label::new(RichText::new(notice).size(11.0).color(on_accent()))
+                                .wrap_mode(egui::TextWrapMode::Extend),
                         );
                     });
             });
@@ -1898,6 +2036,7 @@ impl GuiApp {
 impl eframe::App for GuiApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        set_palette_dark(ctx.theme() == egui::Theme::Dark);
         if self.app.tick() {
             ctx.request_repaint();
         }
@@ -2097,8 +2236,8 @@ fn paint_stats_right(
 
 fn modal_window_frame() -> Frame {
     Frame::new()
-        .fill(GL_SURFACE)
-        .stroke(Stroke::new(1.0, GL_MODAL_STROKE))
+        .fill(pal().surface)
+        .stroke(Stroke::new(1.0, pal().modal_stroke))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(22))
         .shadow(Shadow {
@@ -2113,10 +2252,10 @@ fn paint_pill(ui: &mut Ui, text: &str, fill: Color32, stroke: Color32, color: Co
     Frame::new()
         .fill(fill)
         .stroke(Stroke::new(1.0, stroke))
-        .corner_radius(CornerRadius::same(9))
-        .inner_margin(Margin::symmetric(7, 2))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(9.5).color(color));
+            ui.label(RichText::new(text).size(10.5).color(color));
         });
 }
 
@@ -2124,23 +2263,23 @@ fn paint_pill(ui: &mut Ui, text: &str, fill: Color32, stroke: Color32, color: Co
 
 fn flat_button(ui: &mut Ui, label: &str, tooltip: &str, active: bool) -> bool {
     ui.add(
-        egui::Button::new(RichText::new(label).size(11.5).color(if active {
-            GL_ORANGE_DARK
+        egui::Button::new(RichText::new(label).size(12.5).color(if active {
+            pal().accent_dark
         } else {
-            GL_BODY
+            pal().body
         }))
         .fill(if active {
-            GL_ORANGE_SOFT
+            pal().accent_soft
         } else {
             Color32::TRANSPARENT
         })
         .stroke(if active {
-            Stroke::new(1.0, GL_PILL_STROKE)
+            Stroke::new(1.0, pal().pill_stroke)
         } else {
             Stroke::NONE
         })
-        .corner_radius(CornerRadius::same(6))
-        .min_size(vec2(0.0, 25.0)),
+        .corner_radius(CornerRadius::same(7))
+        .min_size(vec2(0.0, 28.0)),
     )
     .on_hover_text(tooltip)
     .clicked()
@@ -2185,20 +2324,8 @@ fn draw_place_icon(painter: &egui::Painter, center: egui::Pos2, place: Place, co
         }
         Place::History => {
             painter.circle_stroke(center, 5.5, stroke);
-            painter.line_segment(
-                [
-                    center,
-                    egui::pos2(center.x, center.y - 3.0),
-                ],
-                stroke,
-            );
-            painter.line_segment(
-                [
-                    center,
-                    egui::pos2(center.x + 2.5, center.y + 1.5),
-                ],
-                stroke,
-            );
+            painter.line_segment([center, egui::pos2(center.x, center.y - 3.0)], stroke);
+            painter.line_segment([center, egui::pos2(center.x + 2.5, center.y + 1.5)], stroke);
         }
         Place::Branches => {
             painter.line_segment(
@@ -2269,32 +2396,37 @@ fn draw_place_icon(painter: &egui::Painter, center: egui::Pos2, place: Place, co
 fn draw_app_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
     let rect = ui.max_rect();
     ui.painter()
-        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, GL_LINE));
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, pal().line));
     ui.horizontal_centered(|ui| {
-        let (mark, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+        let (mark, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(mark, CornerRadius::same(6), GL_ORANGE);
+        p.rect_filled(mark, CornerRadius::same(7), pal().accent);
         p.text(
             mark.center(),
             Align2::CENTER_CENTER,
             "gd",
-            FontId::monospace(9.5),
-            Color32::WHITE,
+            FontId::monospace(10.0),
+            on_accent(),
         );
-        ui.add_space(7.0);
-        ui.label(RichText::new("git-diff").size(13.5).strong().color(GL_INK));
-        ui.add_space(12.0);
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("git-diff")
+                .size(14.0)
+                .strong()
+                .color(pal().ink),
+        );
+        ui.add_space(14.0);
 
         let repo = ui
             .add(
                 egui::Button::new(
                     RichText::new(&app.repo_name)
-                        .size(12.0)
+                        .size(12.5)
                         .strong()
-                        .color(GL_BODY),
+                        .color(pal().body),
                 )
                 .frame(false)
-                .min_size(vec2(0.0, 26.0)),
+                .min_size(vec2(0.0, 28.0)),
             )
             .on_hover_text("Switch repository (Ctrl+O)");
         if repo.clicked() {
@@ -2309,7 +2441,7 @@ fn draw_app_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
         if app.snapshot.behind > 0 {
             branch.push_str(&format!(" · {} behind", app.snapshot.behind));
         }
-        paint_pill(ui, &branch, GL_SUBTLE, GL_LINE, GL_BODY);
+        paint_pill(ui, &branch, pal().subtle, pal().line, pal().body);
 
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if flat_button(ui, "⚙", "Settings (Ctrl+,)", false) {
@@ -2322,22 +2454,22 @@ fn draw_app_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 actions.push(UiAction::Key(KeyCode::F(3), KeyModifiers::NONE));
             }
             let search = Frame::new()
-                .fill(GL_SUBTLE)
-                .stroke(Stroke::new(1.0, GL_LINE))
+                .fill(pal().subtle)
+                .stroke(Stroke::new(1.0, pal().line))
                 .corner_radius(CornerRadius::same(6))
                 .inner_margin(Margin::symmetric(9, 5))
                 .show(ui, |ui| {
                     ui.allocate_ui_with_layout(
-                        vec2(190.0, 20.0),
+                        vec2(210.0, 22.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
                             ui.label(
                                 RichText::new("Search or go to…")
-                                    .size(11.0)
-                                    .color(GL_FAINT),
+                                    .size(11.5)
+                                    .color(pal().faint),
                             );
                             ui.add_space(12.0);
-                            ui.label(RichText::new("Ctrl+P").size(9.5).color(GL_FAINT));
+                            ui.label(RichText::new("Ctrl+P").size(10.0).color(pal().faint));
                         },
                     );
                 })
@@ -2352,10 +2484,10 @@ fn draw_app_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
             if ui
                 .add_enabled(
                     !syncing,
-                    egui::Button::new(RichText::new("Push").size(11.0).color(GL_BODY))
+                    egui::Button::new(RichText::new("Push").size(12.0).color(pal().body))
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::NONE)
-                        .min_size(vec2(0.0, 26.0)),
+                        .min_size(vec2(0.0, 28.0)),
                 )
                 .on_hover_text("Push current branch")
                 .clicked()
@@ -2365,10 +2497,10 @@ fn draw_app_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
             if ui
                 .add_enabled(
                     !syncing,
-                    egui::Button::new(RichText::new("Pull").size(11.0).color(GL_BODY))
+                    egui::Button::new(RichText::new("Pull").size(12.0).color(pal().body))
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::NONE)
-                        .min_size(vec2(0.0, 26.0)),
+                        .min_size(vec2(0.0, 28.0)),
                 )
                 .on_hover_text("Pull current branch")
                 .clicked()
@@ -2378,10 +2510,10 @@ fn draw_app_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
             if ui
                 .add_enabled(
                     !syncing,
-                    egui::Button::new(RichText::new("Fetch").size(11.0).color(GL_BODY))
+                    egui::Button::new(RichText::new("Fetch").size(12.0).color(pal().body))
                         .fill(Color32::TRANSPARENT)
                         .stroke(Stroke::NONE)
-                        .min_size(vec2(0.0, 26.0)),
+                        .min_size(vec2(0.0, 28.0)),
                 )
                 .on_hover_text("Fetch remotes")
                 .clicked()
@@ -2399,10 +2531,10 @@ fn draw_app_top(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
 fn draw_nav_rail(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
     let rect = ui.max_rect();
     ui.painter()
-        .vline(rect.right(), rect.y_range(), Stroke::new(1.0, GL_LINE));
-    ui.add_space(8.0);
+        .vline(rect.right(), rect.y_range(), Stroke::new(1.0, pal().line));
+    ui.add_space(10.0);
     ui.vertical_centered(|ui| {
-        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+        ui.spacing_mut().item_spacing = vec2(0.0, 3.0);
         let tabs = [
             ("Changes", Place::Changes, app.snapshot.entries.len(), "1"),
             ("History", Place::History, app.history.commits.len(), "2"),
@@ -2420,34 +2552,42 @@ fn draw_nav_rail(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
         ];
         for (label, place, badge, shortcut) in tabs {
             let active = app.place == place;
-            let (r, response) = ui.allocate_exact_size(vec2(56.0, 52.0), Sense::click());
+            let (r, response) = ui.allocate_exact_size(vec2(64.0, 58.0), Sense::click());
             let p = ui.painter();
             if active {
-                p.rect_filled(r, CornerRadius::same(8), GL_ORANGE_SOFT);
+                p.rect_filled(r, CornerRadius::same(10), pal().accent_soft);
                 p.rect_filled(
                     egui::Rect::from_min_max(
-                        egui::pos2(r.left(), r.top() + 8.0),
-                        egui::pos2(r.left() + 3.0, r.bottom() - 8.0),
+                        egui::pos2(r.left(), r.top() + 10.0),
+                        egui::pos2(r.left() + 3.0, r.bottom() - 10.0),
                     ),
                     CornerRadius::same(2),
-                    GL_ORANGE,
+                    pal().accent,
                 );
             } else if response.hovered() {
-                p.rect_filled(r, CornerRadius::same(8), GL_HOVER);
+                p.rect_filled(r, CornerRadius::same(10), pal().hover);
             }
-            let color = if active { GL_ORANGE_DARK } else { GL_MUTED };
+            let color = if active {
+                pal().accent_dark
+            } else {
+                pal().muted
+            };
             draw_place_icon(
                 p,
-                egui::pos2(r.center().x, r.center().y - 6.0),
+                egui::pos2(r.center().x, r.center().y - 7.0),
                 place,
                 color,
             );
             p.text(
-                egui::pos2(r.center().x, r.center().y + 12.0),
+                egui::pos2(r.center().x, r.center().y + 14.0),
                 Align2::CENTER_CENTER,
                 label,
-                FontId::proportional(9.0),
-                if active { GL_ORANGE_DARK } else { GL_MUTED },
+                FontId::proportional(10.0),
+                if active {
+                    pal().accent_dark
+                } else {
+                    pal().muted
+                },
             );
             if badge > 0 {
                 let text = if badge > 99 {
@@ -2464,9 +2604,9 @@ fn draw_nav_rail(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                     br,
                     CornerRadius::same(6),
                     if place == Place::Merge && badge > 0 {
-                        GL_RED
+                        pal().red
                     } else {
-                        GL_ORANGE
+                        pal().accent
                     },
                 );
                 p.text(
@@ -2474,7 +2614,7 @@ fn draw_nav_rail(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                     Align2::CENTER_CENTER,
                     text,
                     FontId::proportional(8.0),
-                    Color32::WHITE,
+                    on_accent(),
                 );
             }
             if response
@@ -2500,18 +2640,23 @@ fn draw_changes_sidebar(
     let width = ui.available_width();
     let rect = ui.max_rect();
     ui.painter()
-        .vline(rect.right(), rect.y_range(), Stroke::new(1.0, GL_LINE));
+        .vline(rect.right(), rect.y_range(), Stroke::new(1.0, pal().line));
 
     ui.allocate_ui_with_layout(
         vec2(width, 40.0),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.add_space(12.0);
-            ui.label(RichText::new("Changes").size(13.0).strong().color(GL_INK));
+            ui.label(
+                RichText::new("Changes")
+                    .size(13.0)
+                    .strong()
+                    .color(pal().ink),
+            );
             ui.label(
                 RichText::new(app.snapshot.entries.len().to_string())
                     .size(10.5)
-                    .color(GL_MUTED),
+                    .color(pal().muted),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -2533,8 +2678,8 @@ fn draw_changes_sidebar(
         ui.add_space(10.0);
         let field_w = (width - 20.0).max(80.0);
         Frame::new()
-            .fill(GL_SUBTLE)
-            .stroke(Stroke::new(1.0, GL_LINE))
+            .fill(pal().subtle)
+            .stroke(Stroke::new(1.0, pal().line))
             .corner_radius(CornerRadius::same(6))
             .inner_margin(Margin::symmetric(8, 4))
             .show(ui, |ui| {
@@ -2572,7 +2717,7 @@ fn draw_changes_sidebar(
                         } else {
                             "No files match this filter"
                         };
-                        ui.label(RichText::new(text).size(12.0).color(GL_MUTED));
+                        ui.label(RichText::new(text).size(12.0).color(pal().muted));
                     });
                 }
                 for section in &sections {
@@ -2588,23 +2733,27 @@ fn draw_changes_sidebar(
     ui.painter().hline(
         ui.max_rect().x_range(),
         divider_y,
-        Stroke::new(1.0, GL_LINE),
+        Stroke::new(1.0, pal().line),
     );
     ui.add_space(9.0);
     let (files, added, removed) = staged_totals(app);
     let has_head = app.repo.head_exists().unwrap_or(false);
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.label(RichText::new("Commit").size(11.5).strong().color(GL_INK));
+        ui.label(RichText::new("Commit").size(11.5).strong().color(pal().ink));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(12.0);
             if files == 0 {
-                ui.label(RichText::new("No staged files").size(10.0).color(GL_FAINT));
+                ui.label(
+                    RichText::new("No staged files")
+                        .size(10.0)
+                        .color(pal().faint),
+                );
             } else {
                 ui.label(
                     RichText::new(format!("{files} staged  +{added} −{removed}"))
                         .size(10.0)
-                        .color(GL_MUTED),
+                        .color(pal().muted),
                 );
             }
         });
@@ -2615,8 +2764,8 @@ fn draw_changes_sidebar(
         ui.add_space(12.0);
         ui.allocate_ui_with_layout(vec2(inner_w, 0.0), Layout::top_down(Align::Min), |ui| {
             Frame::new()
-                .fill(GL_SURFACE)
-                .stroke(Stroke::new(1.0, GL_LINE))
+                .fill(pal().surface)
+                .stroke(Stroke::new(1.0, pal().line))
                 .corner_radius(CornerRadius::same(5))
                 .inner_margin(Margin::symmetric(8, 4))
                 .show(ui, |ui| {
@@ -2631,8 +2780,8 @@ fn draw_changes_sidebar(
                 });
             ui.add_space(4.0);
             Frame::new()
-                .fill(GL_SURFACE)
-                .stroke(Stroke::new(1.0, GL_LINE))
+                .fill(pal().surface)
+                .stroke(Stroke::new(1.0, pal().line))
                 .corner_radius(CornerRadius::same(5))
                 .inner_margin(Margin::symmetric(8, 4))
                 .show(ui, |ui| {
@@ -2650,7 +2799,7 @@ fn draw_changes_sidebar(
             ui.horizontal(|ui| {
                 ui.checkbox(
                     commit_signoff,
-                    RichText::new("Sign-off").size(10.0).color(GL_MUTED),
+                    RichText::new("Sign-off").size(10.0).color(pal().muted),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let can_commit = files > 0 && !commit_subject.trim().is_empty();
@@ -2661,9 +2810,9 @@ fn draw_changes_sidebar(
                                 RichText::new("Commit")
                                     .size(11.5)
                                     .strong()
-                                    .color(Color32::WHITE),
+                                    .color(on_accent()),
                             )
-                            .fill(GL_ORANGE)
+                            .fill(pal().accent)
                             .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(6))
                             .min_size(vec2(78.0, 26.0)),
@@ -2684,9 +2833,9 @@ fn draw_changes_sidebar(
                     if ui
                         .add_enabled(
                             has_head,
-                            egui::Button::new(RichText::new("Amend").size(10.5).color(GL_BODY))
-                                .fill(GL_SURFACE)
-                                .stroke(Stroke::new(1.0, GL_LINE))
+                            egui::Button::new(RichText::new("Amend").size(10.5).color(pal().body))
+                                .fill(pal().surface)
+                                .stroke(Stroke::new(1.0, pal().line))
                                 .corner_radius(CornerRadius::same(5))
                                 .min_size(vec2(0.0, 26.0)),
                         )
@@ -2698,7 +2847,7 @@ fn draw_changes_sidebar(
                     if ui
                         .add_enabled(
                             has_head,
-                            egui::Button::new(RichText::new("Undo").size(10.5).color(GL_MUTED))
+                            egui::Button::new(RichText::new("Undo").size(10.5).color(pal().muted))
                                 .frame(false)
                                 .min_size(vec2(0.0, 24.0)),
                         )
@@ -2716,7 +2865,7 @@ fn draw_changes_sidebar(
 fn draw_section_header(ui: &mut Ui, section: &SectionView, actions: &mut Vec<UiAction>) {
     let width = ui.available_width();
     ui.allocate_ui_with_layout(
-        vec2(width, 26.0),
+        vec2(width, 30.0),
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.add_space(12.0);
@@ -2728,14 +2877,14 @@ fn draw_section_header(ui: &mut Ui, section: &SectionView, actions: &mut Vec<UiA
             };
             ui.label(
                 RichText::new(title.to_uppercase())
-                    .size(9.5)
+                    .size(10.5)
                     .strong()
-                    .color(GL_MUTED),
+                    .color(pal().muted),
             );
             ui.label(
                 RichText::new(section.count.to_string())
-                    .size(9.5)
-                    .color(GL_FAINT),
+                    .size(10.5)
+                    .color(pal().faint),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -2744,10 +2893,10 @@ fn draw_section_header(ui: &mut Ui, section: &SectionView, actions: &mut Vec<UiA
                 } else {
                     "Stage all"
                 };
-                if link_button(ui, action, GL_ORANGE) {
+                if link_button(ui, action, pal().accent) {
                     actions.push(UiAction::StageSection(section.header_row));
                 }
-                if section.group != Group::Staged && link_button(ui, "Discard", GL_RED) {
+                if section.group != Group::Staged && link_button(ui, "Discard", pal().red) {
                     actions.push(UiAction::DiscardSection(section.header_row));
                 }
             });
@@ -2761,14 +2910,14 @@ fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
     let p = ui.painter();
     if file.selected {
-        p.rect_filled(rect, CornerRadius::ZERO, GL_BLUE_SOFT);
+        p.rect_filled(rect, CornerRadius::ZERO, pal().blue_soft);
         p.rect_filled(
             egui::Rect::from_min_max(rect.min, egui::pos2(rect.left() + 2.0, rect.bottom())),
             CornerRadius::ZERO,
-            GL_ORANGE,
+            pal().accent,
         );
     } else if response.hovered() {
-        p.rect_filled(rect, CornerRadius::ZERO, GL_HOVER);
+        p.rect_filled(rect, CornerRadius::ZERO, pal().hover);
     }
 
     let badge = egui::Rect::from_center_size(
@@ -2779,15 +2928,15 @@ fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
         badge,
         CornerRadius::same(3),
         if file.selected {
-            GL_SELECTED_BG
+            pal().selected_bg
         } else {
-            GL_SUBTLE
+            pal().subtle
         },
     );
     p.rect_stroke(
         badge,
         CornerRadius::same(3),
-        Stroke::new(1.0, GL_LINE),
+        Stroke::new(1.0, pal().line),
         StrokeKind::Inside,
     );
     p.text(
@@ -2796,9 +2945,9 @@ fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
         file.indicator.to_string(),
         FontId::monospace(9.0),
         match file.group {
-            Group::Untracked => GL_GREEN,
-            Group::Conflicts => GL_RED,
-            _ => GL_MUTED,
+            Group::Untracked => pal().green,
+            Group::Conflicts => pal().red,
+            _ => pal().muted,
         },
     );
 
@@ -2808,22 +2957,22 @@ fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
     );
     let clipped = p.with_clip_rect(text_clip);
     clipped.text(
-        egui::pos2(rect.left() + 32.0, rect.center().y - 6.5),
+        egui::pos2(rect.left() + 32.0, rect.center().y - 7.0),
         Align2::LEFT_CENTER,
         &file.file_name,
-        FontId::proportional(12.0),
+        FontId::proportional(13.0),
         if file.selected {
-            GL_SELECTED_TEXT
+            pal().selected_text
         } else {
-            GL_INK
+            pal().ink
         },
     );
     clipped.text(
-        egui::pos2(rect.left() + 32.0, rect.center().y + 7.5),
+        egui::pos2(rect.left() + 32.0, rect.center().y + 8.0),
         Align2::LEFT_CENTER,
         &file.parent,
-        FontId::proportional(9.5),
-        GL_FAINT,
+        FontId::proportional(10.0),
+        pal().faint,
     );
 
     paint_stats_right(
@@ -2833,7 +2982,7 @@ fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
         file.added,
         file.removed,
         file.binary,
-        (GL_GREEN, GL_RED),
+        (pal().green, pal().red),
         9.5,
         4.0,
     );
@@ -2848,9 +2997,9 @@ fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
         action,
         FontId::monospace(12.0),
         if file.selected || response.hovered() {
-            GL_ORANGE_DARK
+            pal().accent_dark
         } else {
-            GL_MUTED
+            pal().muted
         },
     );
     p.text(
@@ -2858,7 +3007,11 @@ fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
         Align2::CENTER_CENTER,
         "×",
         FontId::proportional(12.0),
-        if response.hovered() { GL_RED } else { GL_FAINT },
+        if response.hovered() {
+            pal().red
+        } else {
+            pal().faint
+        },
     );
 
     let response = response.on_hover_text(&file.path);
@@ -2935,13 +3088,13 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 RichText::new("Merge conflict")
                     .size(15.0)
                     .strong()
-                    .color(GL_INK),
+                    .color(pal().ink),
             );
             ui.add_space(4.0);
             ui.label(
                 RichText::new(format!("{path} has unresolved conflicts."))
                     .size(11.5)
-                    .color(GL_MUTED),
+                    .color(pal().muted),
             );
             ui.add_space(12.0);
             if ui
@@ -2950,9 +3103,9 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                         RichText::new("Resolve conflict")
                             .size(11.5)
                             .strong()
-                            .color(Color32::WHITE),
+                            .color(on_accent()),
                     )
-                    .fill(GL_ORANGE)
+                    .fill(pal().accent)
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(6))
                     .min_size(vec2(132.0, 28.0)),
@@ -2971,13 +3124,13 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 RichText::new("No file selected")
                     .size(14.0)
                     .strong()
-                    .color(GL_BODY),
+                    .color(pal().body),
             );
             ui.add_space(4.0);
             ui.label(
                 RichText::new("Pick a changed file on the left to inspect its patch.")
                     .size(11.5)
-                    .color(GL_MUTED),
+                    .color(pal().muted),
             );
         });
         return;
@@ -3014,11 +3167,11 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
             ui.add_space(14.0);
             let (badge, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(badge, CornerRadius::same(4), GL_SUBTLE);
+            p.rect_filled(badge, CornerRadius::same(4), pal().subtle);
             p.rect_stroke(
                 badge,
                 CornerRadius::same(4),
-                Stroke::new(1.0, GL_LINE),
+                Stroke::new(1.0, pal().line),
                 StrokeKind::Inside,
             );
             p.text(
@@ -3026,18 +3179,18 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 Align2::CENTER_CENTER,
                 status.to_string(),
                 FontId::monospace(10.0),
-                GL_MUTED,
+                pal().muted,
             );
             ui.add_space(6.0);
             let (raw_name, raw_parent) = display_parts(&diff.path);
             let name = clip_text(&raw_name, if width < 560.0 { 16 } else { 26 });
-            ui.label(RichText::new(name).size(13.0).strong().color(GL_INK));
+            ui.label(RichText::new(name).size(13.0).strong().color(pal().ink));
             if !raw_parent.is_empty() && raw_parent != "project root" {
                 let parent = clip_text(&raw_parent, if width < 560.0 { 10 } else { 18 });
                 ui.label(
                     RichText::new(format!("/ {parent}"))
                         .size(11.0)
-                        .color(GL_MUTED),
+                        .color(pal().muted),
                 );
             }
             paint_pill(
@@ -3047,21 +3200,21 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 } else {
                     "Working tree"
                 },
-                GL_BLUE_SOFT,
-                GL_PILL_STROKE,
-                GL_BLUE,
+                pal().blue_soft,
+                pal().pill_stroke,
+                pal().blue,
             );
             ui.label(
                 RichText::new(format!("+{}", diff.added))
                     .monospace()
                     .size(10.5)
-                    .color(GL_GREEN),
+                    .color(pal().green),
             );
             ui.label(
                 RichText::new(format!("−{}", diff.deleted))
                     .monospace()
                     .size(10.5)
-                    .color(GL_RED),
+                    .color(pal().red),
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(12.0);
@@ -3069,17 +3222,25 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                     let active = diff.model.layout == layout;
                     if ui
                         .add(
-                            egui::Button::new(
-                                RichText::new(layout.label()).size(10.5).color(if active {
-                                    GL_ORANGE_DARK
+                            egui::Button::new(RichText::new(layout.label()).size(10.5).color(
+                                if active {
+                                    pal().accent_dark
                                 } else {
-                                    GL_MUTED
-                                }),
-                            )
-                            .fill(if active { GL_ORANGE_SOFT } else { GL_SURFACE })
+                                    pal().muted
+                                },
+                            ))
+                            .fill(if active {
+                                pal().accent_soft
+                            } else {
+                                pal().surface
+                            })
                             .stroke(Stroke::new(
                                 1.0,
-                                if active { GL_PILL_STROKE } else { GL_LINE },
+                                if active {
+                                    pal().pill_stroke
+                                } else {
+                                    pal().line
+                                },
                             ))
                             .corner_radius(CornerRadius::same(5))
                             .min_size(vec2(48.0, 24.0)),
@@ -3097,7 +3258,7 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
     ui.painter().hline(
         ui.max_rect().x_range(),
         divider_y,
-        Stroke::new(1.0, GL_LINE_SOFT),
+        Stroke::new(1.0, pal().line_soft),
     );
 
     ui.allocate_ui_with_layout(
@@ -3116,12 +3277,12 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
             ui.label(
                 RichText::new(format!("Hunk {current}/{hunks}"))
                     .size(10.5)
-                    .color(GL_HUNK_TEXT),
+                    .color(pal().hunk_text),
             );
             ui.label(
                 RichText::new(format!("· line {}", diff.cursor_line().unwrap_or(1)))
                     .size(10.5)
-                    .color(GL_MUTED),
+                    .color(pal().muted),
             );
             if let Some(query) = &diff.query
                 && !query.is_empty()
@@ -3134,9 +3295,9 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                 paint_pill(
                     ui,
                     &label,
-                    GL_ORANGE_SOFT,
-                    GL_WARN_STROKE,
-                    GL_ORANGE_DARK,
+                    pal().accent_soft,
+                    pal().warn_stroke,
+                    pal().accent_dark,
                 );
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3191,16 +3352,25 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                         actions.push(UiAction::Key(KeyCode::Char('T'), KeyModifiers::NONE));
                         ui.close();
                     }
-                    if ui.button(RichText::new("Find in diff").size(11.0)).clicked() {
+                    if ui
+                        .button(RichText::new("Find in diff").size(11.0))
+                        .clicked()
+                    {
                         actions.push(UiAction::FilterOpen(FilterTarget::DiffSearch));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button(RichText::new("Reload patch").size(11.0)).clicked() {
+                    if ui
+                        .button(RichText::new("Reload patch").size(11.0))
+                        .clicked()
+                    {
                         actions.push(UiAction::Key(KeyCode::Char('r'), KeyModifiers::NONE));
                         ui.close();
                     }
-                    if ui.button(RichText::new("Open in editor").size(11.0)).clicked() {
+                    if ui
+                        .button(RichText::new("Open in editor").size(11.0))
+                        .clicked()
+                    {
                         actions.push(UiAction::OpenEditor);
                         ui.close();
                     }
@@ -3223,7 +3393,7 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
     ui.painter().hline(
         ui.max_rect().x_range(),
         divider_y,
-        Stroke::new(1.0, GL_LINE),
+        Stroke::new(1.0, pal().line),
     );
 
     let patch_h = ui.available_height().max(40.0);
@@ -3247,13 +3417,28 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
 
 // ---- diff rendering --------------------------------------------------------
 
-const WORD_ADD_BG: Color32 = Color32::from_rgb(172, 238, 187);
-const WORD_DEL_BG: Color32 = Color32::from_rgb(255, 206, 203);
+
 
 fn syntax_segment<'a>(segments: &'a [Segment], offset: usize) -> Option<&'a Segment> {
     segments
         .iter()
         .find(|segment| segment.start <= offset && offset < segment.end)
+}
+
+fn word_add_bg() -> Color32 {
+    if DARK.load(Ordering::Relaxed) {
+        Color32::from_rgb(34, 84, 58)
+    } else {
+        Color32::from_rgb(172, 238, 187)
+    }
+}
+
+fn word_del_bg() -> Color32 {
+    if DARK.load(Ordering::Relaxed) {
+        Color32::from_rgb(112, 42, 48)
+    } else {
+        Color32::from_rgb(255, 206, 203)
+    }
 }
 
 fn paint_side_syntax(
@@ -3301,8 +3486,8 @@ fn paint_side_syntax(
         let emphasized = side.emphasis.iter().any(|range| range.contains(&offset));
         let background = if emphasized {
             match side.kind {
-                LineKind::Add => WORD_ADD_BG,
-                LineKind::Del => WORD_DEL_BG,
+                LineKind::Add => word_add_bg(),
+                LineKind::Del => word_del_bg(),
                 _ => Color32::TRANSPARENT,
             }
         } else {
@@ -3335,11 +3520,7 @@ fn draw_diff_inline(ui: &mut Ui, diff: &crate::app::DiffState, width: f32) -> Op
             DiffRow::Line { left, right } => {
                 let side = right.as_ref().or(left.as_ref());
                 let kind = side.map(|side| side.kind).unwrap_or(LineKind::Context);
-                let fill = match kind {
-                    LineKind::Add => GL_GREEN_SOFT,
-                    LineKind::Del => GL_RED_SOFT,
-                    _ => GL_SURFACE,
-                };
+                let fill = pal().surface;
                 p.rect_filled(rect, CornerRadius::ZERO, fill);
                 let clipped = p.with_clip_rect(rect);
                 if let Some(side) = side {
@@ -3349,13 +3530,13 @@ fn draw_diff_inline(ui: &mut Ui, diff: &crate::app::DiffState, width: f32) -> Op
                             Align2::RIGHT_CENTER,
                             no.to_string(),
                             FontId::monospace(9.5),
-                            GL_FAINT_TEXT,
+                            pal().faint_text,
                         );
                     }
                     let (sign, sign_color) = match kind {
-                        LineKind::Add => ("+", GL_GREEN),
-                        LineKind::Del => ("−", GL_RED),
-                        _ => ("", GL_FAINT),
+                        LineKind::Add => ("+", pal().green),
+                        LineKind::Del => ("−", pal().red),
+                        _ => ("", pal().faint),
                     };
                     clipped.text(
                         egui::pos2(rect.left() + 50.0, rect.center().y),
@@ -3365,9 +3546,9 @@ fn draw_diff_inline(ui: &mut Ui, diff: &crate::app::DiffState, width: f32) -> Op
                         sign_color,
                     );
                     let text_color = match kind {
-                        LineKind::Add => GL_GREEN_TEXT,
-                        LineKind::Del => GL_RED_TEXT,
-                        _ => GL_BODY,
+                        LineKind::Add => pal().green_text,
+                        LineKind::Del => pal().red_text,
+                        _ => pal().body,
                     };
                     paint_side_syntax(
                         &clipped,
@@ -3382,13 +3563,13 @@ fn draw_diff_inline(ui: &mut Ui, diff: &crate::app::DiffState, width: f32) -> Op
                 }
             }
             DiffRow::Note(text) => {
-                p.rect_filled(rect, CornerRadius::ZERO, GL_SUBTLE);
+                p.rect_filled(rect, CornerRadius::ZERO, pal().subtle);
                 p.text(
                     egui::pos2(rect.left() + 60.0, rect.center().y),
                     Align2::LEFT_CENTER,
                     text,
                     FontId::proportional(10.5),
-                    GL_MUTED,
+                    pal().muted,
                 );
             }
         }
@@ -3408,14 +3589,18 @@ fn draw_diff_split(
     let pane_h = 27.0;
     let (head, _) = ui.allocate_exact_size(vec2(width, pane_h), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(head, CornerRadius::ZERO, GL_SUBTLE);
+    p.rect_filled(head, CornerRadius::ZERO, pal().subtle);
     p.rect_filled(
         egui::Rect::from_min_max(egui::pos2(head.center().x, head.top()), head.max),
         CornerRadius::ZERO,
-        Color32::WHITE,
+        on_accent(),
     );
-    p.hline(head.x_range(), head.bottom(), Stroke::new(1.0, GL_LINE));
-    p.vline(head.center().x, head.y_range(), Stroke::new(1.0, GL_LINE));
+    p.hline(head.x_range(), head.bottom(), Stroke::new(1.0, pal().line));
+    p.vline(
+        head.center().x,
+        head.y_range(),
+        Stroke::new(1.0, pal().line),
+    );
     let (name, _) = display_parts(&diff.path);
     p.with_clip_rect(egui::Rect::from_min_max(
         head.min,
@@ -3426,7 +3611,7 @@ fn draw_diff_split(
         Align2::LEFT_CENTER,
         format!("{name} · Index"),
         FontId::proportional(10.5),
-        GL_LINE_NO,
+        pal().line_no,
     );
     p.with_clip_rect(egui::Rect::from_min_max(
         egui::pos2(head.center().x + 4.0, head.top()),
@@ -3437,7 +3622,7 @@ fn draw_diff_split(
         Align2::LEFT_CENTER,
         format!("{name} · Working Tree"),
         FontId::proportional(10.5),
-        GL_LINE_NO,
+        pal().line_no,
     );
 
     let remaining = (height - pane_h).max(40.0);
@@ -3454,11 +3639,11 @@ fn draw_diff_split(
                 if hunk_rows.contains(&index) {
                     let (hunk_rect, _) = ui.allocate_exact_size(vec2(row_w, 25.0), Sense::hover());
                     let p = ui.painter();
-                    p.rect_filled(hunk_rect, CornerRadius::ZERO, GL_SUBTLE);
+                    p.rect_filled(hunk_rect, CornerRadius::ZERO, pal().subtle);
                     p.hline(
                         hunk_rect.x_range(),
                         hunk_rect.bottom(),
-                        Stroke::new(1.0, GL_LINE_SOFT),
+                        Stroke::new(1.0, pal().line_soft),
                     );
                     let hunk_no = hunks.iter().position(|start| *start == index).unwrap_or(0) + 1;
                     let start_line = diff
@@ -3473,7 +3658,7 @@ fn draw_diff_split(
                         Align2::LEFT_CENTER,
                         format!("Hunk {hunk_no} · line {start_line}"),
                         FontId::monospace(9.5),
-                        GL_HUNK_TEXT,
+                        pal().hunk_text,
                     );
                 }
                 let (rect, response) = ui.allocate_exact_size(vec2(row_w, 23.0), Sense::click());
@@ -3490,16 +3675,20 @@ fn draw_diff_split(
                         );
                         paint_split_side(p, left_rect, left.as_ref(), diff, true);
                         paint_split_side(p, right_rect, right.as_ref(), diff, false);
-                        p.vline(rect.center().x, rect.y_range(), Stroke::new(1.0, GL_LINE));
+                        p.vline(
+                            rect.center().x,
+                            rect.y_range(),
+                            Stroke::new(1.0, pal().line),
+                        );
                     }
                     DiffRow::Note(text) => {
-                        p.rect_filled(rect, CornerRadius::ZERO, GL_SUBTLE);
+                        p.rect_filled(rect, CornerRadius::ZERO, pal().subtle);
                         p.text(
                             egui::pos2(rect.left() + 10.0, rect.center().y),
                             Align2::LEFT_CENTER,
                             text,
                             FontId::proportional(10.5),
-                            GL_MUTED,
+                            pal().muted,
                         );
                     }
                 }
@@ -3519,14 +3708,10 @@ fn paint_split_side(
     old_side: bool,
 ) {
     let Some(side) = side else {
-        painter.rect_filled(rect, CornerRadius::ZERO, GL_EMPTY_BG);
+        painter.rect_filled(rect, CornerRadius::ZERO, pal().empty_bg);
         return;
     };
-    let fill = match side.kind {
-        LineKind::Add => GL_GREEN_SOFT,
-        LineKind::Del => GL_RED_SOFT,
-        _ => GL_SURFACE,
-    };
+    let fill = pal().surface;
     painter.rect_filled(rect, CornerRadius::ZERO, fill);
     let clipped = painter.with_clip_rect(rect);
     if let Some(no) = side.no {
@@ -3535,13 +3720,13 @@ fn paint_split_side(
             Align2::RIGHT_CENTER,
             no.to_string(),
             FontId::monospace(9.5),
-            GL_GUTTER_NO,
+            pal().gutter_no,
         );
     }
     let (sign, sign_color) = match side.kind {
-        LineKind::Add => ("+", GL_GREEN),
-        LineKind::Del => ("−", GL_RED),
-        _ => ("", GL_FAINT),
+        LineKind::Add => ("+", pal().green),
+        LineKind::Del => ("−", pal().red),
+        _ => ("", pal().faint),
     };
     clipped.text(
         egui::pos2(rect.left() + 44.0, rect.center().y),
@@ -3551,9 +3736,9 @@ fn paint_split_side(
         sign_color,
     );
     let text_color = match side.kind {
-        LineKind::Add => GL_GREEN_TEXT,
-        LineKind::Del => GL_RED_TEXT,
-        _ => GL_DIFF_TEXT,
+        LineKind::Add => pal().green_text,
+        LineKind::Del => pal().red_text,
+        _ => pal().diff_text,
     };
     paint_side_syntax(
         &clipped,
@@ -3569,15 +3754,140 @@ fn paint_split_side(
 
 // ---- launcher --------------------------------------------------------------
 
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let mut proportional = Vec::new();
+    for (name, path) in [
+        ("NotoSans", "/usr/share/fonts/noto/NotoSans-Regular.ttf"),
+        (
+            "NotoSansMedium",
+            "/usr/share/fonts/noto/NotoSans-Medium.ttf",
+        ),
+        ("NotoSansBold", "/usr/share/fonts/noto/NotoSans-Bold.ttf"),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                name.to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            proportional.push(name.to_owned());
+        }
+    }
+    let mut monospace = Vec::new();
+    for (name, path) in [
+        (
+            "NotoSansMono",
+            "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+        ),
+        (
+            "NotoSansMonoMedium",
+            "/usr/share/fonts/noto/NotoSansMono-Medium.ttf",
+        ),
+    ] {
+        if let Ok(bytes) = std::fs::read(path) {
+            fonts.font_data.insert(
+                name.to_owned(),
+                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            monospace.push(name.to_owned());
+        }
+    }
+    if !proportional.is_empty() {
+        let family = fonts
+            .families
+            .entry(egui::FontFamily::Proportional)
+            .or_default();
+        proportional.append(family);
+        *family = proportional;
+    }
+    if !monospace.is_empty() {
+        let family = fonts
+            .families
+            .entry(egui::FontFamily::Monospace)
+            .or_default();
+        monospace.append(family);
+        *family = monospace;
+    }
+    ctx.set_fonts(fonts);
+}
+fn theme_visuals(dark: bool) -> egui::Visuals {
+    let p = if dark { DARK_THEME } else { LIGHT };
+    let mut v = if dark {
+        egui::Visuals::dark()
+    } else {
+        egui::Visuals::light()
+    };
+    let soft_shadow = Shadow {
+        offset: [0, 8],
+        blur: 28,
+        spread: 0,
+        color: Color32::from_rgba_premultiplied(0, 0, 0, if dark { 90 } else { 35 }),
+    };
+    v.override_text_color = Some(p.body);
+    v.panel_fill = p.surface;
+    v.window_fill = p.surface;
+    v.window_stroke = Stroke::new(1.0, p.line);
+    v.window_corner_radius = CornerRadius::same(12);
+    v.window_shadow = soft_shadow;
+    v.popup_shadow = soft_shadow;
+    v.menu_corner_radius = CornerRadius::same(8);
+    v.extreme_bg_color = p.subtle;
+    v.faint_bg_color = p.subtle;
+    v.code_bg_color = p.subtle;
+    v.hyperlink_color = p.accent;
+    v.warn_fg_color = p.accent_dark;
+    v.error_fg_color = p.red;
+    v.selection.bg_fill = p.selected_bg;
+    v.selection.stroke = Stroke::new(1.0, p.accent);
+    v.striped = false;
+    v.indent_has_left_vline = false;
+    let widgets = &mut v.widgets;
+    widgets.noninteractive.bg_fill = p.surface;
+    widgets.noninteractive.weak_bg_fill = p.surface;
+    widgets.noninteractive.bg_stroke = Stroke::new(1.0, p.line);
+    widgets.noninteractive.fg_stroke = Stroke::new(1.0, p.body);
+    widgets.inactive.bg_fill = p.surface;
+    widgets.inactive.weak_bg_fill = p.subtle;
+    widgets.inactive.bg_stroke = Stroke::new(1.0, p.line);
+    widgets.inactive.fg_stroke = Stroke::new(1.0, p.body);
+    widgets.hovered.bg_fill = p.hover;
+    widgets.hovered.weak_bg_fill = p.hover;
+    widgets.hovered.bg_stroke = Stroke::new(1.0, p.pill_stroke);
+    widgets.hovered.fg_stroke = Stroke::new(1.0, p.ink);
+    widgets.active.bg_fill = p.accent_soft;
+    widgets.active.weak_bg_fill = p.accent_soft;
+    widgets.active.bg_stroke = Stroke::new(1.0, p.accent);
+    widgets.active.fg_stroke = Stroke::new(1.0, p.accent_dark);
+    widgets.open.bg_fill = p.hover;
+    widgets.open.weak_bg_fill = p.hover;
+    widgets.open.bg_stroke = Stroke::new(1.0, p.pill_stroke);
+    widgets.open.fg_stroke = Stroke::new(1.0, p.ink);
+    v
+}
+
 fn setup_egui(ctx: &egui::Context) {
-    ctx.set_theme(egui::ThemePreference::Light);
-    ctx.set_visuals(egui::Visuals::light());
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = vec2(8.0, 6.0);
-        style.spacing.button_padding = vec2(10.0, 6.0);
-        style.spacing.scroll.bar_width = 8.0;
-        style.spacing.scroll.floating = false;
-    });
+    install_fonts(ctx);
+    ctx.set_theme(egui::ThemePreference::System);
+    for (theme, dark) in [(egui::Theme::Light, false), (egui::Theme::Dark, true)] {
+        ctx.set_style_of(theme, {
+            let mut style = egui::Style::default();
+            style.visuals = theme_visuals(dark);
+            style.text_styles = [
+                (egui::TextStyle::Small, FontId::proportional(11.0)),
+                (egui::TextStyle::Body, FontId::proportional(13.0)),
+                (egui::TextStyle::Button, FontId::proportional(12.5)),
+                (egui::TextStyle::Heading, FontId::proportional(17.0)),
+                (egui::TextStyle::Monospace, FontId::monospace(12.0)),
+            ]
+            .into();
+            style.spacing.item_spacing = vec2(8.0, 6.0);
+            style.spacing.button_padding = vec2(10.0, 6.0);
+            style.spacing.interact_size = vec2(40.0, 28.0);
+            style.spacing.scroll.bar_width = 10.0;
+            style.spacing.scroll.floating = false;
+            style
+        });
+    }
 }
 
 fn expand_user_path(path: PathBuf) -> PathBuf {
@@ -3616,7 +3926,7 @@ impl RepoPicker {
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(GL_CANVAS)
+                    .fill(pal().canvas)
                     .inner_margin(Margin::symmetric(24, 24)),
             )
             .show(ui, |ui| {
@@ -3627,8 +3937,8 @@ impl RepoPicker {
                         Layout::top_down(Align::Min),
                         |ui| {
                             Frame::new()
-                                .fill(GL_SURFACE)
-                                .stroke(Stroke::new(1.0, GL_LINE))
+                                .fill(pal().surface)
+                                .stroke(Stroke::new(1.0, pal().line))
                                 .corner_radius(CornerRadius::same(12))
                                 .inner_margin(Margin::same(24))
                                 .shadow(Shadow {
@@ -3643,24 +3953,24 @@ impl RepoPicker {
                                         RichText::new("git-diff")
                                             .size(25.0)
                                             .strong()
-                                            .color(GL_INK),
+                                            .color(pal().ink),
                                     );
                                     ui.label(
                                         RichText::new("Open a Git repository")
                                             .size(13.0)
-                                            .color(GL_MUTED),
+                                            .color(pal().muted),
                                     );
                                     ui.add_space(16.0);
                                     ui.label(
                                         RichText::new("Repository path")
                                             .size(11.0)
                                             .strong()
-                                            .color(GL_BODY),
+                                            .color(pal().body),
                                     );
                                     ui.add_space(5.0);
                                     Frame::new()
-                                        .fill(GL_SUBTLE)
-                                        .stroke(Stroke::new(1.0, GL_LINE))
+                                        .fill(pal().subtle)
+                                        .stroke(Stroke::new(1.0, pal().line))
                                         .corner_radius(CornerRadius::same(6))
                                         .inner_margin(Margin::symmetric(10, 8))
                                         .show(ui, |ui| {
@@ -3688,9 +3998,9 @@ impl RepoPicker {
                                                     RichText::new("Open repository")
                                                         .size(11.5)
                                                         .strong()
-                                                        .color(Color32::WHITE),
+                                                        .color(on_accent()),
                                                 )
-                                                .fill(GL_ORANGE)
+                                                .fill(pal().accent)
                                                 .stroke(Stroke::NONE)
                                                 .corner_radius(CornerRadius::same(6))
                                                 .min_size(vec2(150.0, 30.0)),
@@ -3712,7 +4022,7 @@ impl RepoPicker {
                                     if let Some(error) = &self.error {
                                         ui.add_space(10.0);
                                         ui.label(
-                                            RichText::new(error).size(10.5).color(GL_ORANGE_DARK),
+                                            RichText::new(error).size(10.5).color(pal().accent_dark),
                                         );
                                     }
                                     ui.add_space(16.0);
@@ -3722,7 +4032,7 @@ impl RepoPicker {
                                         RichText::new("Recent repositories")
                                             .size(11.0)
                                             .strong()
-                                            .color(GL_MUTED),
+                                            .color(pal().muted),
                                     );
                                     ui.add_space(6.0);
                                     if self.recent.is_empty() {
@@ -3731,7 +4041,7 @@ impl RepoPicker {
                                                 "No recent repositories yet. Paste a path above, or use Open With in your file manager on a repository folder.",
                                             )
                                             .size(10.5)
-                                            .color(GL_FAINT),
+                                            .color(pal().faint),
                                         );
                                     } else {
                                         ScrollArea::vertical()
@@ -3747,10 +4057,10 @@ impl RepoPicker {
                                                                 RichText::new(label.as_ref())
                                                                     .monospace()
                                                                     .size(10.5)
-                                                                    .color(GL_BODY),
+                                                                    .color(pal().body),
                                                             )
-                                                            .fill(GL_SUBTLE)
-                                                            .stroke(Stroke::new(1.0, GL_LINE))
+                                                            .fill(pal().subtle)
+                                                            .stroke(Stroke::new(1.0, pal().line))
                                                             .corner_radius(CornerRadius::same(5))
                                                             .min_size(vec2(556.0, 28.0)),
                                                         )
@@ -3787,6 +4097,7 @@ impl RootApp {
 
 impl eframe::App for RootApp {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        set_palette_dark(ui.ctx().theme() == egui::Theme::Dark);
         match self {
             Self::Main(gui) => eframe::App::ui(gui.as_mut(), ui, frame),
             Self::Picker(picker) => {
