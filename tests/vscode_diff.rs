@@ -85,6 +85,8 @@ impl Cells {
             no_syntax: true,
             config: None,
             no_config: true,
+            size: None,
+            plain_diff: false,
         };
         let repo = Repo::discover(root).expect("repository");
         let mut app = App::new(repo, &cli).expect("app");

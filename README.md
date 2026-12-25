@@ -72,9 +72,25 @@ cargo build --release
 ./target/release/git-diff --no-syntax      # skip syntax colouring
 ./target/release/git-diff --no-config      # ignore the settings file
 ./target/release/git-diff --frame --no-config .   # one headless 120x40 screen
+./target/release/git-diff --frame --size 80x24 --no-config .  # smaller frame
+./target/release/git-diff --plain-diff --no-config .  # unified diff plain text
 cargo build --release --no-default-features  # smaller binary without syntect
+cargo build --release --features gui          # desktop GUI (git-diff-gui)
 cargo test                                   # unit + golden + cycle suites
 ```
+
+## Desktop GUI
+
+`cargo build --release --features gui` builds the optional `git-diff-gui`
+binary. It shares the TUI's repository, diff, staging and commit logic, with
+settings for every option exposed in the terminal, session restore, diff
+toolbar actions (copy line/patch, whitespace toggle, minimap), sync progress
+with a `Run in terminal` action for failed credentials, dismissible external
+change notices, a minimum window size of 800x600, and text zoom with
+`Ctrl+=` / `Ctrl+-` / `Ctrl+0`. `git-diff --plain-diff` prints the selected
+patch as a plain unified diff (file headers and `+`/`-` markers, no colours or
+TUI chrome) for screen readers and pipes. Headless frames support
+`--frame --size WxH` (for example `80x24`) for narrow terminals and snapshots.
 
 Without `--frame` the binary opens the interactive TUI (raw mode, alternate
 screen, mouse and colour detection). `--frame` renders one style-stripped
@@ -175,7 +191,7 @@ redraw while a value is cycled: switching `diff pane` shows the patch relaid out
 before you close anything. `space` (or `←`/`→`) changes the value under the
 cursor, and every change is
 applied and written immediately — diff pane
-(split/inline), colour (auto/always/never), theme (terminal by default, or vscode, kanagawa, kaolin, gruvbox, everforest, flexoki), mode (auto/dark/light), syntax colours,
+(split/inline), colour (auto/always/never), theme (terminal by default, or 17 editor palettes including vscode, kanagawa, gruvbox, nord, dracula, catppuccin, tokyonight, solarized, rosepine, zenburn, and highcontrast), mode (auto/dark/light), syntax colours,
 file watching, the diff minimap (off by default), colorblind-safe diff mode
 (symbols/underlines instead of washes) and active pane (border/dim/wash). The last one marks the pane
 that owns the keys: a full rule, a dimmed idle pane, or a background wash. `theme` and `mode` switch the colour scheme; the diff

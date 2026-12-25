@@ -73,6 +73,8 @@ impl Fixture {
             no_syntax: true,
             config,
             no_config,
+            size: None,
+            plain_diff: false,
         }
     }
 
@@ -388,6 +390,8 @@ fn composer_highlights_the_active_field_before_typing() {
         no_syntax: true,
         config: None,
         no_config: true,
+        size: None,
+        plain_diff: false,
     };
     let mut app = App::new(Repo::discover(&f.root).expect("repo"), &cli).expect("app");
     app.handle_key(key(KeyCode::Char('c')));

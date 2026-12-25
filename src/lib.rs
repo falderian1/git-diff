@@ -8,6 +8,7 @@ pub mod branches;
 pub mod cli;
 pub mod config;
 pub mod diff;
+pub mod diagnostics;
 pub mod editor;
 pub mod git;
 #[cfg(feature = "gui")]
@@ -63,7 +64,16 @@ pub fn resolve_repo(cli: &Cli) -> Result<Repo, git::repo::RepoError> {
 
 pub fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     let repo = resolve_repo(&cli)?;
-    if cli.frame {
+    if cli.plain_diff {
+        let rendered = render_plain_diff(&cli, repo)?;
+        let mut stdout = io::stdout().lock();
+        write!(stdout, "{rendered}")?;
+        stdout.flush()?;
+        if !rendered.ends_with('\n') {
+            writeln!(stdout)?;
+        }
+        Ok(())
+    } else if cli.frame {
         let rendered = render_frame(&cli, repo)?;
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "{rendered}")?;
@@ -72,6 +82,26 @@ pub fn run(cli: Cli) -> Result<(), Box<dyn Error>> {
     } else {
         run_tui(&cli, repo)
     }
+}
+
+/// Print the selected file's unified diff without colour, gutters or TUI
+/// chrome. Useful for screen readers, pipes and copy/paste.
+pub fn render_plain_diff(cli: &Cli, repo: Repo) -> Result<String, Box<dyn Error>> {
+    let mut app = App::new(repo, cli)?;
+    app.synchronous = true;
+    app.welcome = false;
+    app.select_first_entry();
+    let _ = app.tick();
+    if app.diff.is_none() {
+        app.handle_key(term::input::key_from_token("enter").expect("enter token"));
+    }
+    app.plain_diff_text().ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            "no diff to show for the selected file (working tree clean?)",
+        )
+        .into()
+    })
 }
 
 /// The interactive path needs a real terminal on both ends; failing here with a
@@ -110,7 +140,8 @@ pub fn render_frame(cli: &Cli, repo: Repo) -> Result<String, Box<dyn Error>> {
         }
     }
 
-    let mut terminal = Terminal::new(TestBackend::new(FRAME_WIDTH, FRAME_HEIGHT))?;
+    let (width, height) = cli.frame_size();
+    let mut terminal = Terminal::new(TestBackend::new(width, height))?;
     terminal.draw(|frame| ui::draw(frame, &mut app))?;
     Ok(buffer_text(terminal.backend().buffer()))
 }
@@ -118,6 +149,10 @@ pub fn render_frame(cli: &Cli, repo: Repo) -> Result<String, Box<dyn Error>> {
 fn run_tui(cli: &Cli, repo: Repo) -> Result<(), Box<dyn Error>> {
     require_terminal()?;
     let mut app = App::new(repo, cli)?;
+    // crossterm strips colour globally when NO_COLOR is set, even though the
+    // app's own policy (`--color always`) resolved the depth as colour-capable.
+    // Push the resolved policy down before the first draw.
+    crossterm::style::force_color_output(app.depth != term::theme::ColorDepth::Mono);
     let mut guard = TerminalGuard::enter()?;
 
     let backend = CrosstermBackend::new(io::stdout());

@@ -35,6 +35,13 @@ fn path_and_frame_flags_parse() {
 }
 
 #[test]
+fn plain_diff_flag_parses_without_frame() {
+    let cli = parse(&["--plain-diff", "--no-config", "."]);
+    assert!(cli.plain_diff);
+    assert!(!cli.frame);
+}
+
+#[test]
 fn keys_require_frame() {
     // A key replay in interactive mode would have no meaning; reject it instead
     // of silently ignoring the flag.
@@ -87,12 +94,14 @@ fn outside_a_repo_opens_the_last_remembered_repository() {
         no_syntax: false,
         config: Some(config.clone()),
         no_config: false,
+        size: None,
+        plain_diff: false,
     };
     let found = git_diff::resolve_repo(&cli).expect("fallback to last repo");
     assert_eq!(std::fs::canonicalize(found.workdir()).unwrap(), canonical);
 
     // From inside a repository, the current one always wins over the list.
-    let cli_inside = Cli { path: repo, ..cli };
+    let cli_inside = Cli { path: repo, size: None, ..cli };
     let current = git_diff::resolve_repo(&cli_inside).expect("current repo");
     assert_eq!(std::fs::canonicalize(current.workdir()).unwrap(), canonical);
 }

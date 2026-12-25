@@ -1,0 +1,16 @@
+pkgbase = git-diff
+	pkgdesc = VS Code style Git SCM in the terminal: diffs, staging, graph, conflict resolver
+	pkgver = 0.1.0
+	pkgrel = 4
+	url = https://github.com/ranxianglei/git-diff
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	makedepends = rust
+	depends = git
+	provides = git-diff
+	conflicts = git-diff-bin
+	options = !debug
+	options = !lto
+
+pkgname = git-diff

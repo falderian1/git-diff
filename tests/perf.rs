@@ -129,6 +129,8 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
         no_syntax: false,
         config: None,
         no_config: true,
+        size: None,
+        plain_diff: false,
     };
     let mut app = App::new(repo, &cli).expect("app");
     app.diff_layout = DiffLayout::Split;

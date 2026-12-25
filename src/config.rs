@@ -23,6 +23,35 @@ use crate::cli::{Cli, ColorMode, FocusStyle};
 use crate::diff::view::Layout as DiffLayout;
 use crate::term::theme::{ThemeFamily, ThemeMode};
 
+/// Keyboard layout preset.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeymapPreset {
+    /// Built-in vim-like bindings.
+    #[default]
+    Default,
+    /// Emacs-style Ctrl+N/P movement in lists.
+    Emacs,
+}
+
+impl KeymapPreset {
+    pub const ALL: [Self; 2] = [Self::Default, Self::Emacs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Emacs => "emacs",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Default => Self::Emacs,
+            Self::Emacs => Self::Default,
+        }
+    }
+}
+
 /// Old `palette` values accepted from pre-theme config files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -62,6 +91,8 @@ pub struct Config {
     /// Explicit sidebar width in columns; `None` uses the responsive default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<u16>,
+    /// Keyboard preset: default vim-like bindings, or Emacs Ctrl+N/P movement.
+    pub keymap: KeymapPreset,
 }
 
 impl Default for Config {
@@ -78,6 +109,7 @@ impl Default for Config {
             minimap: false,
             colorblind: false,
             sidebar_width: None,
+            keymap: KeymapPreset::Default,
         }
     }
 }
@@ -125,10 +157,11 @@ pub enum Setting {
     Minimap,
     Colorblind,
     Focus,
+    Keymap,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 9] = [
+    pub const ALL: [Setting; 10] = [
         Setting::DiffLayout,
         Setting::Color,
         Setting::Theme,
@@ -138,6 +171,7 @@ impl Setting {
         Setting::Minimap,
         Setting::Colorblind,
         Setting::Focus,
+        Setting::Keymap,
     ];
 
     pub fn label(self) -> &'static str {
@@ -151,6 +185,7 @@ impl Setting {
             Setting::Minimap => "minimap",
             Setting::Colorblind => "colorblind",
             Setting::Focus => "active pane",
+            Setting::Keymap => "keymap",
         }
     }
 
@@ -166,6 +201,7 @@ impl Setting {
             Setting::Minimap => "minimap",
             Setting::Colorblind => "a11y",
             Setting::Focus => "focus",
+            Setting::Keymap => "keymap",
         }
     }
 
@@ -180,6 +216,7 @@ impl Setting {
             Setting::Minimap => "one-column change-tick ruler at the right edge",
             Setting::Colorblind => "symbols and underlines instead of colour washes",
             Setting::Focus => "border, dim, or wash on the active pane",
+            Setting::Keymap => "default vim-like keys, or emacs Ctrl+N/P movement",
         }
     }
 
@@ -196,6 +233,7 @@ impl Setting {
             },
             Setting::Theme => config.theme.name(),
             Setting::Mode => config.mode.name(),
+            Setting::Keymap => config.keymap.name(),
             Setting::Focus => match config.focus {
                 FocusStyle::Border => "border",
                 FocusStyle::Dim => "dim",
@@ -237,6 +275,7 @@ impl Setting {
                     FocusStyle::Wash => FocusStyle::Border,
                 }
             }
+            Setting::Keymap => config.keymap = config.keymap.next(),
         }
         true
     }

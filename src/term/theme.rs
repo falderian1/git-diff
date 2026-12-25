@@ -77,17 +77,39 @@ pub enum ThemeFamily {
     #[serde(alias = "everforres")]
     Everforest,
     Flexoki,
+    Nord,
+    Dracula,
+    Catppuccin,
+    Tokyonight,
+    Onedark,
+    Monokai,
+    Solarized,
+    Ayu,
+    Rosepine,
+    Zenburn,
+    HighContrast,
     Terminal,
 }
 
 impl ThemeFamily {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 18] = [
         Self::Vscode,
         Self::Kanagawa,
         Self::Kaolin,
         Self::Gruvbox,
         Self::Everforest,
         Self::Flexoki,
+        Self::Nord,
+        Self::Dracula,
+        Self::Catppuccin,
+        Self::Tokyonight,
+        Self::Onedark,
+        Self::Monokai,
+        Self::Solarized,
+        Self::Ayu,
+        Self::Rosepine,
+        Self::Zenburn,
+        Self::HighContrast,
         Self::Terminal,
     ];
 
@@ -99,6 +121,17 @@ impl ThemeFamily {
             Self::Gruvbox => "gruvbox",
             Self::Everforest => "everforest",
             Self::Flexoki => "flexoki",
+            Self::Nord => "nord",
+            Self::Dracula => "dracula",
+            Self::Catppuccin => "catppuccin",
+            Self::Tokyonight => "tokyonight",
+            Self::Onedark => "onedark",
+            Self::Monokai => "monokai",
+            Self::Solarized => "solarized",
+            Self::Ayu => "ayu",
+            Self::Rosepine => "rosepine",
+            Self::Zenburn => "zenburn",
+            Self::HighContrast => "highcontrast",
             Self::Terminal => "terminal",
         }
     }
@@ -296,6 +329,155 @@ impl Scheme {
     }
 }
 
+fn blend(a: u32, b: u32, amount: u32) -> u32 {
+    let channel = |shift: u32| {
+        let x = ((a >> shift) & 0xff) as u32;
+        let y = ((b >> shift) & 0xff) as u32;
+        ((x * (100 - amount) + y * amount) / 100).min(255) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
+
+/// The ten additional editor palettes. Dark schemes use the family's own
+/// editor background and accents; light variants derive readable white
+/// surfaces with darker ink and conventional green/red diff washes.
+fn extra_scheme(family: ThemeFamily, dark: bool) -> Scheme {
+    let (
+        editor,
+        path,
+        dim,
+        faint,
+        accent,
+        added,
+        modified,
+        deleted,
+        renamed,
+        conflict,
+        branch,
+        add_bg,
+        del_bg,
+        selected,
+    ) = match family {
+        ThemeFamily::Nord => (
+            0x2e3440, 0xd8dee9, 0xaab2c0, 0x8892a4, 0x88c0d0, 0xa3be8c, 0xebcb8b, 0xbf616a,
+            0x81a1c1, 0xb48ead, 0x88c0d0, 0x3b4a3f, 0x4a3238, 0x434c5e,
+        ),
+        ThemeFamily::Dracula => (
+            0x282a36, 0xf8f8f2, 0xb0b4c8, 0x8f93a8, 0xbd93f9, 0x50fa7b, 0xf1fa8c, 0xff5555,
+            0x8be9fd, 0xff79c6, 0x8be9fd, 0x2a4a36, 0x4a2c33, 0x44475a,
+        ),
+        ThemeFamily::Catppuccin => (
+            0x1e1e2e, 0xcdd6f4, 0xa6adc8, 0x7f849c, 0xcba6f7, 0xa6e3a1, 0xf9e2af, 0xf38ba8,
+            0x89dceb, 0xf5c2e7, 0x89dceb, 0x2b3d35, 0x4a2e3b, 0x45475a,
+        ),
+        ThemeFamily::Tokyonight => (
+            0x1a1b26, 0xc0caf5, 0x9aa5ce, 0x737aa2, 0x7aa2f7, 0x9ece6a, 0xe0af68, 0xf7768e,
+            0x7dcfff, 0xbb9af7, 0x7aa2f7, 0x23352e, 0x402738, 0x33467c,
+        ),
+        ThemeFamily::Onedark => (
+            0x282c34, 0xabb2bf, 0x8b929e, 0x6b7280, 0x61afef, 0x98c379, 0xe5c07b, 0xe06c75,
+            0x56b6c2, 0xc678dd, 0x61afef, 0x2f3f2d, 0x422d31, 0x3e4451,
+        ),
+        ThemeFamily::Monokai => (
+            0x272822, 0xf8f8f2, 0xb3b1a8, 0x8a887f, 0xa6e22e, 0xa6e22e, 0xe6db74, 0xf92672,
+            0x66d9ef, 0xae81ff, 0x66d9ef, 0x353c20, 0x472331, 0x49483e,
+        ),
+        ThemeFamily::Solarized => (
+            0x002b36, 0x93a1a1, 0x9fb0b0, 0x7b9092, 0x268bd2, 0x859900, 0xb58900, 0xdc322f,
+            0x2aa198, 0x6c71c4, 0x268bd2, 0x1b3b2f, 0x4a2323, 0x073642,
+        ),
+        ThemeFamily::Ayu => (
+            0x0b0e14, 0xbfbdb6, 0x8a8f98, 0x5c6370, 0xffb454, 0xaad94c, 0xd4b45a, 0xf07178,
+            0x73b8ff, 0xd2a6ff, 0x73b8ff, 0x25321c, 0x3a2024, 0x1b2333,
+        ),
+        ThemeFamily::Rosepine => (
+            0x232136, 0xe0def4, 0xb0aec8, 0x908caa, 0xc4a7e7, 0x9ccfd8, 0xf6c177, 0xeb6f92,
+            0x3e8fb0, 0xc4a7e7, 0x3e8fb0, 0x2a3547, 0x44283a, 0x44415a,
+        ),
+        ThemeFamily::Zenburn => (
+            0x3f3f3f, 0xdcdccc, 0xa8a8a0, 0x82827c, 0x8cd0d3, 0x7f9f7f, 0xf0dfaf, 0xcc9393,
+            0x8cd0d3, 0xdc8cc3, 0x8cd0d3, 0x3f4a3f, 0x4a3638, 0x545454,
+        ),
+        ThemeFamily::HighContrast => (
+            0x000000, 0xffffff, 0xd8d8d8, 0xb8b8b8, 0x33ccff, 0x33ff88, 0xffd700, 0xff5555,
+            0x00e5ff, 0xff66ff, 0x00e5ff, 0x00331a, 0x4a1010, 0x0055aa,
+        ),
+        _ => (
+            0x1e1e1e, 0xd4d4d4, 0x9da5b4, 0x7b8392, 0x569cd6, 0x73c991, 0xd7ba7d, 0xf14c4c,
+            0x4ec9b0, 0xc586c0, 0x569cd6, 0x213a2e, 0x3d2224, 0x264f78,
+        ),
+    };
+    if dark {
+        let mut s = VSCODE_DARK;
+        s.editor = editor;
+        s.panel = blend(editor, 0xffffff, 6);
+        s.sidebar = blend(editor, 0x000000, 16);
+        s.chip = blend(editor, 0xffffff, 12);
+        s.input = s.sidebar;
+        s.focus_wash = blend(editor, 0xffffff, 8);
+        s.cursor_row = s.focus_wash;
+        s.path = path;
+        s.dim = dim;
+        s.faint = faint;
+        s.gutter = dim;
+        s.cursor = path;
+        s.accent = accent;
+        s.added = added;
+        s.modified = modified;
+        s.deleted = deleted;
+        s.renamed = renamed;
+        s.untracked = added;
+        s.conflict = conflict;
+        s.branch = branch;
+        s.add_bg = add_bg;
+        s.del_bg = del_bg;
+        s.add_word = blend(add_bg, added, 45);
+        s.del_word = blend(del_bg, deleted, 45);
+        s.selected = selected;
+        s.button_bg = accent;
+        s.button_fg = editor;
+        s.badge_bg = deleted;
+        s.badge_fg = editor;
+        s
+    } else {
+        let mut s = VSCODE_LIGHT;
+        let light_editor = blend(0xffffff, editor, 5);
+        let ink = blend(path, 0x111111, 72);
+        let light_dim = blend(ink, 0xffffff, 10);
+        let light_faint = blend(ink, 0xffffff, 16);
+        s.editor = light_editor;
+        s.panel = blend(0xffffff, editor, 8);
+        s.sidebar = blend(0xf4f4f4, editor, 8);
+        s.chip = blend(0xe6e6e6, editor, 8);
+        s.input = blend(0xf6f6f6, editor, 6);
+        s.focus_wash = blend(0xeef4fb, accent, 8);
+        s.cursor_row = blend(0xf5f5f5, editor, 6);
+        s.path = ink;
+        s.dim = light_dim;
+        s.faint = light_faint;
+        s.gutter = light_dim;
+        s.cursor = ink;
+        s.accent = blend(accent, 0x111111, 35);
+        s.added = blend(added, 0x14532d, 50);
+        s.modified = blend(modified, 0x7c4a03, 55);
+        s.deleted = blend(deleted, 0x8b1a1a, 40);
+        s.renamed = blend(renamed, 0x1e3a8a, 50);
+        s.untracked = s.added;
+        s.conflict = blend(conflict, 0x5b21b6, 40);
+        s.branch = blend(branch, 0x1e3a8a, 50);
+        s.add_bg = 0xdafbe1;
+        s.del_bg = 0xffebe9;
+        s.add_word = blend(s.add_bg, s.added, 35);
+        s.del_word = blend(s.del_bg, s.deleted, 35);
+        s.selected = blend(0xe8f2fb, accent, 18);
+        s.button_bg = s.accent;
+        s.button_fg = 0xffffff;
+        s.badge_bg = s.deleted;
+        s.badge_fg = 0xffffff;
+        s
+    }
+}
+
 const VSCODE_DARK: Scheme = Scheme {
     added: 0x73c991,
     modified: 0xe2c08d,
@@ -336,15 +518,15 @@ const VSCODE_LIGHT: Scheme = Scheme {
     untracked: 0x1a7f37,
     conflict: 0x8250df,
     branch: 0x0550ae,
-    dim: 0x6e7781,
-    faint: 0xa8a8a8,
+    dim: 0x57606a,
+    faint: 0x67707a,
     path: 0x3c3836,
     selected: 0xddf4ff,
     add_bg: 0xdafbe1,
     del_bg: 0xffebe9,
     add_word: 0xaceebb,
     del_word: 0xffcecb,
-    gutter: 0x6e7781,
+    gutter: 0x57606a,
     accent: 0x0969da,
     cursor: 0x1f2328,
     panel: 0xf6f8fa,
@@ -400,15 +582,15 @@ const KANAGAWA_LIGHT: Scheme = Scheme {
     untracked: 0x597b75,
     conflict: 0xb35b79,
     branch: 0x597b75,
-    dim: 0x8a8988,
-    faint: 0xa09f9f,
+    dim: 0x5b5950,
+    faint: 0x646259,
     path: 0x545464,
     selected: 0xc8d0d8,
     add_bg: 0xe2e8cf,
     del_bg: 0xf3dcd6,
     add_word: 0xc5d6a8,
     del_word: 0xeaa9a6,
-    gutter: 0x8a8988,
+    gutter: 0x5b5950,
     accent: 0xcc6d00,
     cursor: 0x545464,
     panel: 0xf2ecbc,
@@ -464,15 +646,15 @@ const KAOLIN_LIGHT: Scheme = Scheme {
     untracked: 0x4f7a3a,
     conflict: 0x8a4f9e,
     branch: 0x2f6f9f,
-    dim: 0x7c7264,
-    faint: 0xa1988b,
+    dim: 0x62594d,
+    faint: 0x6c6356,
     path: 0x3a342c,
     selected: 0xd9e4ec,
     add_bg: 0xe3efd8,
     del_bg: 0xf6dedb,
     add_word: 0xc4ddae,
     del_word: 0xebb7b1,
-    gutter: 0x8a7f71,
+    gutter: 0x62594d,
     accent: 0xb36b00,
     cursor: 0x2b2620,
     panel: 0xf6efe3,
@@ -528,15 +710,15 @@ const GRUVBOX_LIGHT: Scheme = Scheme {
     untracked: 0x427b58,
     conflict: 0x8f3f71,
     branch: 0x427b58,
-    dim: 0x7c6f64,
-    faint: 0x928374,
+    dim: 0x5c5247,
+    faint: 0x665b4f,
     path: 0x3c3836,
     selected: 0xd5c4a1,
     add_bg: 0xe9e1b5,
     del_bg: 0xf0d4c4,
     add_word: 0xcfd3a5,
     del_word: 0xdfb8aa,
-    gutter: 0xa89984,
+    gutter: 0x5c5247,
     accent: 0xaf3a03,
     cursor: 0x3c3836,
     panel: 0xf9f5d7,
@@ -592,15 +774,15 @@ const EVERFOREST_LIGHT: Scheme = Scheme {
     untracked: 0x8da101,
     conflict: 0xdf69ba,
     branch: 0x35a77c,
-    dim: 0x939f91,
-    faint: 0xa6b0a0,
+    dim: 0x5c6a5e,
+    faint: 0x626e62,
     path: 0x5c6a72,
     selected: 0xd9e2c4,
     add_bg: 0xe9f0cf,
     del_bg: 0xf8dedc,
     add_word: 0xd4e3b0,
     del_word: 0xf2bcb9,
-    gutter: 0xa6b0a0,
+    gutter: 0x5c6a5e,
     accent: 0xf57d26,
     cursor: 0x3d484d,
     panel: 0xf8f5e4,
@@ -656,15 +838,15 @@ const FLEXOKI_LIGHT: Scheme = Scheme {
     untracked: 0x66800b,
     conflict: 0x5e409d,
     branch: 0x24837b,
-    dim: 0x6f6d66,
-    faint: 0x9f9d96,
+    dim: 0x5c5a54,
+    faint: 0x65635d,
     path: 0x100f0f,
     selected: 0xdad8ce,
     add_bg: 0xe8f0d7,
     del_bg: 0xf6dedc,
     add_word: 0xd3e2b5,
     del_word: 0xedbcb8,
-    gutter: 0x9f9d96,
+    gutter: 0x5c5a54,
     accent: 0xbc5215,
     cursor: 0x100f0f,
     panel: 0xf2f0e5,
@@ -746,6 +928,20 @@ impl Theme {
             ),
             ThemeFamily::Flexoki => {
                 theme.apply_scheme(if dark { &FLEXOKI_DARK } else { &FLEXOKI_LIGHT }, dark)
+            }
+            ThemeFamily::Nord
+            | ThemeFamily::Dracula
+            | ThemeFamily::Catppuccin
+            | ThemeFamily::Tokyonight
+            | ThemeFamily::Onedark
+            | ThemeFamily::Monokai
+            | ThemeFamily::Solarized
+            | ThemeFamily::Ayu
+            | ThemeFamily::Rosepine
+            | ThemeFamily::Zenburn
+            | ThemeFamily::HighContrast => {
+                let scheme = extra_scheme(family, dark);
+                theme.apply_scheme(&scheme, dark)
             }
         }
         theme
@@ -1431,6 +1627,45 @@ mod tests {
                 "{} faint should be below dim",
                 family.name()
             );
+        }
+    }
+
+    #[test]
+    fn light_dim_text_clears_wcag_aa_on_every_palette() {
+        fn channel(v: u8) -> f32 {
+            let c = f32::from(v) / 255.0;
+            if c <= 0.03928 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        }
+        fn luminance(rgb: (u8, u8, u8)) -> f32 {
+            channel(rgb.0) * 0.2126 + channel(rgb.1) * 0.7152 + channel(rgb.2) * 0.0722
+        }
+        fn ratio(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+            let (la, lb) = (luminance(a), luminance(b));
+            (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        }
+        for family in ThemeFamily::ALL {
+            if family == ThemeFamily::Terminal {
+                continue;
+            }
+            let theme = Theme::with_theme(ColorDepth::TrueColor, family, ThemeMode::Light);
+            let Some(Color::Rgb(br, bg, bb)) = theme.editor_bg.bg else {
+                continue;
+            };
+            for (name, style) in [("dim", theme.dim), ("faint", theme.faint)] {
+                let Some(Color::Rgb(r, g, b)) = style.fg else {
+                    continue;
+                };
+                let got = ratio((r, g, b), (br, bg, bb));
+                assert!(
+                    got >= 4.5,
+                    "{} light {name} contrast {got:.2} is below 4.5",
+                    family.name()
+                );
+            }
         }
     }
 

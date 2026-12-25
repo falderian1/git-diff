@@ -1274,6 +1274,9 @@ pub struct App {
     pub hit_settings: Option<ratatui::layout::Rect>,
     /// The refresh glyph in the sidebar head, for click-to-refresh.
     pub hit_refresh: Option<ratatui::layout::Rect>,
+    pub hit_command: Option<ratatui::layout::Rect>,
+    pub welcome: bool,
+    pub tour: Option<usize>,
     /// Rows of the non-worktree lists, for click-to-select: `(area, place, row)`.
     pub hit_rows: Vec<(ratatui::layout::Rect, Place, usize)>,
     pub counts: Counts,
@@ -1510,6 +1513,9 @@ impl App {
             hit_places: Vec::new(),
             hit_settings: None,
             hit_refresh: None,
+            hit_command: None,
+            welcome: false,
+            tour: None,
             hit_rows: Vec::new(),
             counts: Counts::default(),
             rows: Vec::new(),
@@ -1630,7 +1636,7 @@ impl App {
                 "no filesystem watch — the list refreshes on r instead of by itself".to_owned(),
             );
         } else if app.can_save && first_visit {
-            app.notice = Some("new here?  ? lists the keys  ·  : runs a command".to_owned());
+            app.welcome = true;
         }
         Ok(app)
     }
@@ -2229,7 +2235,7 @@ impl App {
                         self.blame_path = path;
                         self.set_overlay(Overlay::Blame { offset: 0 });
                     }
-                    Err(err) => self.notice = Some(format!("blame failed: {err}")),
+                    Err(err) => self.notice = Some(crate::diagnostics::action_failed("blame", &err)),
                 },
                 ReadDone::CheckoutBlockers { name, result } => match result {
                     Ok(paths) if !paths.is_empty() => {
@@ -3140,7 +3146,40 @@ impl App {
 
     /// Handle one key press. Returns `true` if the screen needs a redraw.
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let key = if matches!(self.config.keymap, crate::config::KeymapPreset::Emacs)
+            && key.modifiers.contains(KeyModifiers::CONTROL)
+        {
+            match key.code {
+                KeyCode::Char('n') => KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+                KeyCode::Char('p') => KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+                _ => key,
+            }
+        } else {
+            key
+        };
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if self.welcome {
+            if ctrl && matches!(key.code, KeyCode::Char('c')) {
+                return self.ctrl_c();
+            }
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                self.welcome = false;
+            }
+            return true;
+        }
+        if let Some(step) = self.tour {
+            match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.tour = None,
+                KeyCode::Char('n') | KeyCode::Enter | KeyCode::Right => {
+                    self.tour = if step + 1 >= 4 { None } else { Some(step + 1) };
+                }
+                KeyCode::Char('p') | KeyCode::Left => {
+                    self.tour = Some(step.saturating_sub(1));
+                }
+                _ => {}
+            }
+            return true;
+        }
         if !self.overlay_navigation(&key) {
             self.notice = None;
         }
@@ -3188,6 +3227,10 @@ impl App {
             && !matches!(self.overlay, Some(Overlay::Jobs))
         {
             self.set_overlay(Overlay::Jobs);
+            return true;
+        }
+        if key.code == KeyCode::F(7) && !self.modal_overlay() {
+            self.tour = Some(0);
             return true;
         }
 
@@ -3500,9 +3543,7 @@ impl App {
             }
             KeyCode::Char('r') => {
                 if let Err(err) = self.refresh() {
-                    self.notice = Some(format!(
-                        "refresh failed: {err} — r retries; run the git command in a terminal if it persists"
-                    ));
+                    self.notice = Some(crate::diagnostics::failure("refresh", &err, crate::diagnostics::REFRESH_HINT));
                 }
             }
             KeyCode::Char(' ') => self.stage_selection(),
@@ -5208,9 +5249,7 @@ impl App {
                 self.history.close_inspector();
                 self.stash.close_peek();
                 if let Err(err) = self.refresh_quiet() {
-                    self.notice = Some(format!(
-                        "refresh failed: {err} — r retries; run the git command in a terminal if it persists"
-                    ));
+                    self.notice = Some(crate::diagnostics::failure("refresh", &err, crate::diagnostics::REFRESH_HINT));
                 }
             }
         }
@@ -5295,9 +5334,7 @@ impl App {
     fn reload_places(&mut self) {
         self.external_notice = None;
         if let Err(err) = self.refresh_quiet() {
-            self.notice = Some(format!(
-                "refresh failed: {err} — r retries; run the git command in a terminal if it persists"
-            ));
+            self.notice = Some(crate::diagnostics::failure("refresh", &err, crate::diagnostics::REFRESH_HINT));
         }
         // Only the visible place is reloaded after a write: the other places
         // reload on `enter_place`, so paying for history/branches/stash git
@@ -5818,7 +5855,7 @@ impl App {
             KeyCode::Char('u') => resolver.undo(),
             KeyCode::Char('s') => match resolver.save(&self.repo) {
                 Ok(()) => self.notice = Some(format!("saved {}", resolver.path)),
-                Err(err) => self.notice = Some(format!("save failed: {err}")),
+                Err(err) => self.notice = Some(crate::diagnostics::action_failed("save", &err)),
             },
             KeyCode::Char('m') => {
                 // Refuse before touching the file: saving with markers still
@@ -5848,7 +5885,7 @@ impl App {
                                 self.jobs.submit(Op::Stage(vec![path]));
                             }
                         }
-                        Err(err) => self.notice = Some(format!("save failed: {err}")),
+                        Err(err) => self.notice = Some(crate::diagnostics::action_failed("save", &err)),
                     }
                 }
             }
@@ -6502,7 +6539,7 @@ impl App {
                     self.blame_path = path;
                     self.set_overlay(Overlay::Blame { offset: 0 });
                 }
-                Err(err) => self.notice = Some(format!("blame failed: {err}")),
+                Err(err) => self.notice = Some(crate::diagnostics::action_failed("blame", &err)),
             }
             return;
         }
@@ -7456,7 +7493,7 @@ impl App {
                 if let Some(resolver) = self.resolver.as_mut() {
                     match resolver.save(repo) {
                         Ok(()) => self.notice = Some(format!("saved {}", resolver.path)),
-                        Err(err) => self.notice = Some(format!("save failed: {err}")),
+                        Err(err) => self.notice = Some(crate::diagnostics::action_failed("save", &err)),
                     }
                 }
                 true
@@ -7629,6 +7666,10 @@ impl App {
                 && row >= area.y
                 && row < area.y + area.height
         };
+        if self.welcome {
+            self.welcome = false;
+            return true;
+        }
         if matches!(self.overlay, Some(Overlay::CommitMenu { .. })) {
             if let Some((_, index)) = self
                 .hit_commit_items
@@ -7680,10 +7721,17 @@ impl App {
             && inside(area)
         {
             if let Err(err) = self.refresh() {
-                self.notice = Some(format!(
-                    "refresh failed: {err} — r retries; run the git command in a terminal if it persists"
-                ));
+                self.notice = Some(crate::diagnostics::failure("refresh", &err, crate::diagnostics::REFRESH_HINT));
             }
+            return true;
+        }
+        if let Some(area) = self.hit_command
+            && inside(area)
+        {
+            self.overlay = Some(Overlay::Palette {
+                query: String::new(),
+                selected: 0,
+            });
             return true;
         }
         // Editor tabs sit above the list's own hit map: a click on a tab (or
@@ -7881,6 +7929,8 @@ impl App {
             no_syntax: self.flags.no_syntax,
             config: self.cli_config.clone(),
             no_config: !self.can_save,
+            size: None,
+            plain_diff: false,
         };
         let repo = Repo::discover(&target)?;
         let mut fresh = App::new(repo, &cli)?;
@@ -8335,6 +8385,82 @@ impl App {
         };
         let path = entry.path.clone();
         self.copy_text(&path, "the path");
+    }
+
+    /// Copy the diff line under the cursor, without its gutter or marker.
+    pub fn copy_diff_line(&mut self) {
+        let Some(side) = self
+            .active_diff()
+            .and_then(|diff| diff.model.rows.get(diff.row))
+            .and_then(|row| row.side())
+        else {
+            self.notice = Some("no patch line under the cursor".to_owned());
+            return;
+        };
+        let text = side.text.to_string();
+        self.copy_text(&text, "the line");
+    }
+
+    /// Copy the active patch as unified diff text.
+    /// Render the active patch as a plain unified diff (headers, hunk headers
+    /// and `+`/`-` markers) for screen readers and pipes.
+    pub fn plain_diff_text(&self) -> Option<String> {
+        let diff = self.active_diff()?;
+        if diff.patch.hunks.is_empty() {
+            return None;
+        }
+        let path = diff.patch.display_path();
+        let old = diff.patch.old_path.as_deref().unwrap_or(path);
+        let new = diff.patch.new_path.as_deref().unwrap_or(path);
+        let mut text = format!("--- a/{old}\n+++ b/{new}\n");
+        for hunk in &diff.patch.hunks {
+            text.push_str(&hunk.header());
+            text.push('\n');
+            for line in &hunk.lines {
+                match line.kind {
+                    LineKind::Add => text.push('+'),
+                    LineKind::Del => text.push('-'),
+                    LineKind::Context => text.push(' '),
+                    LineKind::NoNewline => {
+                        text.push_str("\\ No newline at end of file\n");
+                        continue;
+                    }
+                }
+                text.push_str(&line.text);
+                text.push('\n');
+            }
+        }
+        Some(text)
+    }
+
+    pub fn copy_diff_patch(&mut self) {
+        let Some(diff) = self.active_diff() else {
+            self.notice = Some("no patch in the pane".to_owned());
+            return;
+        };
+        if diff.patch.hunks.is_empty() {
+            self.notice = Some("no patch in the pane".to_owned());
+            return;
+        }
+        let mut text = String::new();
+        for hunk in &diff.patch.hunks {
+            text.push_str(&hunk.header());
+            text.push('\n');
+            for line in &hunk.lines {
+                match line.kind {
+                    LineKind::Add => text.push('+'),
+                    LineKind::Del => text.push('-'),
+                    LineKind::Context => text.push(' '),
+                    LineKind::NoNewline => {
+                        text.push_str("\\ No newline at end of file\n");
+                        continue;
+                    }
+                }
+                text.push_str(&line.text);
+                text.push('\n');
+            }
+        }
+        self.copy_text(&text, "the patch");
     }
 
     fn copy_text(&mut self, text: &str, what: &str) {

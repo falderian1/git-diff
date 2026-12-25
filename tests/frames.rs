@@ -281,6 +281,8 @@ fn session_state_survives_a_restart() {
         no_syntax: false,
         config: Some(config.clone()),
         no_config: false,
+        size: None,
+        plain_diff: false,
     };
 
     let saved = git_diff::session::Session {
@@ -331,6 +333,8 @@ fn app_without_overrides(root: &Path) -> App {
         no_syntax: false,
         config: None,
         no_config: true,
+        size: None,
+        plain_diff: false,
     };
     App::new(
         Repo::discover(root).expect("fixture should be a repository"),
@@ -348,6 +352,8 @@ fn render_with(root: &Path, keys: Option<&str>, adjust: impl FnOnce(&mut Cli)) -
         no_syntax: false,
         config: None,
         no_config: true,
+        size: None,
+        plain_diff: false,
     };
     adjust(&mut cli);
     let repo = Repo::discover(root).expect("fixture should be a repository");
@@ -483,6 +489,8 @@ fn the_commit_inspector_paints_syntax_colours() {
         no_syntax: false,
         config: None,
         no_config: true,
+        size: None,
+        plain_diff: false,
     };
     let mut app = App::new(Repo::discover(&root).expect("repo"), &cli).expect("app");
     // This test asserts the RGB syntax palette; the default theme follows the
@@ -680,23 +688,49 @@ fn clicking_a_place_tab_switches_places() {
 }
 
 #[test]
+fn repositories_overlay_shows_workspace_status() {
+    let fixture = busy_repo();
+    let frame = render(&fixture.root, Some("ctrl-o"));
+    assert!(frame.contains("repositories"), "{frame}");
+    assert!(
+        frame.contains("changes"),
+        "the current repository should report dirty status:\n{frame}"
+    );
+}
+
+#[test]
+fn guided_tour_steps_forward_back_and_skips() {
+    let fixture = busy_repo();
+    let first = render(&fixture.root, Some("f7"));
+    assert!(first.contains("guided tour"), "{first}");
+    assert!(first.contains("Changes — the working tree"), "{first}");
+    let second = render(&fixture.root, Some("f7,enter"));
+    assert!(second.contains("Diff — review a change"), "{second}");
+    let back = render(&fixture.root, Some("f7,enter,p"));
+    assert!(back.contains("Changes — the working tree"), "{back}");
+    let skipped = render(&fixture.root, Some("f7,esc"));
+    assert!(!skipped.contains("guided tour"), "{skipped}");
+}
+
+#[test]
 fn focus_style_is_selectable_in_settings() {
     let fixture = busy_repo();
     let base = render(&fixture.root, Some("l"));
     assert!(!base.contains("┌"), "dim is the default:\n{base}");
 
-    // G goes to the last settings row, Enter cycles dim → wash → border.
-    let wash = render(&fixture.root, Some("f1,G,enter"));
+    // G goes to the last settings row (keymap); k selects focus above it.
+    // Enter cycles dim → wash → border.
+    let wash = render(&fixture.root, Some("f1,G,k,enter"));
     assert!(
         wash.contains("active pane"),
         "the new row is visible:\n{wash}"
     );
     assert!(wash.contains("wash"), "wash is selectable:\n{wash}");
 
-    let border = render(&fixture.root, Some("f1,G,enter,enter"));
+    let border = render(&fixture.root, Some("f1,G,k,enter,enter"));
     assert!(border.contains("border"), "border is selectable:\n{border}");
 
-    let bordered = render(&fixture.root, Some("f1,G,enter,enter,esc,l"));
+    let bordered = render(&fixture.root, Some("f1,G,k,enter,enter,esc,l"));
     assert!(
         bordered.contains("┌"),
         "border is drawn after switching:\n{bordered}"
@@ -1487,9 +1521,14 @@ fn settings_are_written_to_the_file_they_came_from() {
         no_syntax: false,
         config: Some(path.clone()),
         no_config: false,
+        size: None,
+        plain_diff: false,
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let mut app = git_diff::App::new(repo, &cli).expect("app");
+    assert!(app.welcome, "first visit should show the welcome panel");
+    app.handle_key(key(KeyCode::Esc));
+    assert!(!app.welcome);
     // `,` opens the screen on the first row; space cycles the diff pane.
     app.handle_key(key(KeyCode::Char(',')));
     app.handle_key(key(KeyCode::Char(' ')));
@@ -1516,6 +1555,8 @@ fn a_broken_settings_file_warns_instead_of_refusing_to_start() {
         no_syntax: false,
         config: Some(path),
         no_config: false,
+        size: None,
+        plain_diff: false,
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let frame = git_diff::render_frame(&cli, repo).expect("frame");

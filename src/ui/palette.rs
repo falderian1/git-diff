@@ -131,6 +131,156 @@ pub const COMMANDS: &[Command] = &[
         shown: "?",
         keys: &["?"],
     },
+    Command {
+        label: "stage or unstage selected file",
+        shown: "Space",
+        keys: &["1", "space"],
+    },
+    Command {
+        label: "stage the whole section",
+        shown: "S",
+        keys: &["1", "shift-s"],
+    },
+    Command {
+        label: "discard the whole section",
+        shown: "X",
+        keys: &["1", "shift-x"],
+    },
+    Command {
+        label: "amend the last commit",
+        shown: "a",
+        keys: &["1", "a"],
+    },
+    Command {
+        label: "show files hidden from status",
+        shown: "F4",
+        keys: &["f4"],
+    },
+    Command {
+        label: "blame the selected file",
+        shown: "B",
+        keys: &["1", "b"],
+    },
+    Command {
+        label: "hide file from status",
+        shown: "H",
+        keys: &["1", "shift-h"],
+    },
+    Command {
+        label: "history: branch at this commit",
+        shown: "b",
+        keys: &["2", "b"],
+    },
+    Command {
+        label: "history: tag at this commit",
+        shown: "t",
+        keys: &["2", "t"],
+    },
+    Command {
+        label: "history: cherry-pick this commit",
+        shown: "c",
+        keys: &["2", "c"],
+    },
+    Command {
+        label: "history: revert this commit",
+        shown: "v",
+        keys: &["2", "v"],
+    },
+    Command {
+        label: "history: reset to this commit",
+        shown: "x",
+        keys: &["2", "x"],
+    },
+    Command {
+        label: "history: check out this commit",
+        shown: "o",
+        keys: &["2", "o"],
+    },
+    Command {
+        label: "history: copy the commit id",
+        shown: "y",
+        keys: &["2", "y"],
+    },
+    Command {
+        label: "history: filter by message",
+        shown: "/",
+        keys: &["2", "slash"],
+    },
+    Command {
+        label: "history: filter by author",
+        shown: "a",
+        keys: &["2", "a"],
+    },
+    Command {
+        label: "history: filter by path",
+        shown: "p",
+        keys: &["2", "p"],
+    },
+    Command {
+        label: "branches: check out the selected ref",
+        shown: "Enter",
+        keys: &["3", "enter"],
+    },
+    Command {
+        label: "branches: create a new ref",
+        shown: "n",
+        keys: &["3", "n"],
+    },
+    Command {
+        label: "branches: merge into current branch",
+        shown: "m",
+        keys: &["3", "m"],
+    },
+    Command {
+        label: "branches: rebase into current branch",
+        shown: "b",
+        keys: &["3", "b"],
+    },
+    Command {
+        label: "branches: fetch",
+        shown: "f",
+        keys: &["3", "f"],
+    },
+    Command {
+        label: "branches: pull",
+        shown: "l",
+        keys: &["3", "l"],
+    },
+    Command {
+        label: "branches: push",
+        shown: "p",
+        keys: &["3", "p"],
+    },
+    Command {
+        label: "stash: stash changes",
+        shown: "s",
+        keys: &["4", "s"],
+    },
+    Command {
+        label: "stash: apply selected stash",
+        shown: "a",
+        keys: &["4", "a"],
+    },
+    Command {
+        label: "stash: pop selected stash",
+        shown: "p",
+        keys: &["4", "p"],
+    },
+    Command {
+        label: "stash: drop selected stash",
+        shown: "d",
+        keys: &["4", "d"],
+    },
+    Command {
+        label: "merge: continue the operation",
+        shown: "c",
+        keys: &["5", "c"],
+    },
+    Command {
+        label: "merge: abort the operation",
+        shown: "a",
+        keys: &["5", "a"],
+    },
 ];
 
 /// Case-insensitive substring, then subsequence: `gch` finds `go to changes`
@@ -266,5 +416,19 @@ mod tests {
     #[test]
     fn a_typo_matches_nothing() {
         assert_eq!(count("zzzqqq"), 0);
+    }
+
+    #[test]
+    fn every_command_replays_known_keys() {
+        for command in COMMANDS {
+            for token in command.keys {
+                assert!(
+                    crate::term::input::key_from_token(token).is_some(),
+                    "{}: {token} is not a key token",
+                    command.label
+                );
+            }
+        }
+        assert!(COMMANDS.len() >= 45);
     }
 }

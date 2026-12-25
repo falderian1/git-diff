@@ -83,6 +83,21 @@ pub fn draw(frame: &mut Frame, app: &mut App, selected: usize, area: Rect) {
             theme.path
         };
         let detail = parent(path);
+        let status = crate::git::Repo::discover(path)
+            .ok()
+            .and_then(|repo| repo.status().ok())
+            .map(|snapshot| {
+                if snapshot.entries.is_empty() {
+                    "clean".to_owned()
+                } else {
+                    format!("{} changes", snapshot.entries.len())
+                }
+            });
+        let detail = match status {
+            Some(status) if detail.is_empty() => status,
+            Some(status) => format!("{detail} · {status}"),
+            None => detail,
+        };
         let room = inner.width.saturating_sub(2) as usize;
         let label = name(path);
         let name_width = label.width().min(room.saturating_sub(4));

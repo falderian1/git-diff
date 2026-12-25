@@ -55,6 +55,10 @@ pub struct Cli {
     #[arg(long, value_name = "KEYS", requires = "frame")]
     pub keys: Option<String>,
 
+    /// Frame size for --frame, written as WIDTHxHEIGHT (default 120x40).
+    #[arg(long, value_name = "WxH", requires = "frame", value_parser = parse_size)]
+    pub size: Option<(u16, u16)>,
+
     /// Colour policy, overriding the settings file.
     #[arg(long, value_enum, value_name = "WHEN")]
     pub color: Option<ColorMode>,
@@ -70,9 +74,36 @@ pub struct Cli {
     /// Ignore the settings file: flags and defaults only, and nothing is written.
     #[arg(long)]
     pub no_config: bool,
+
+    /// Print the selected unified diff as plain text and exit.
+    #[arg(long)]
+    pub plain_diff: bool,
+}
+
+fn parse_size(raw: &str) -> Result<(u16, u16), String> {
+    let (width, height) = raw
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("expected WIDTHxHEIGHT, got {raw:?}"))?;
+    let width = width
+        .parse::<u16>()
+        .map_err(|_| format!("invalid frame width in {raw:?}"))?;
+    let height = height
+        .parse::<u16>()
+        .map_err(|_| format!("invalid frame height in {raw:?}"))?;
+    if !(20..=400).contains(&width) || !(8..=200).contains(&height) {
+        return Err(format!(
+            "frame size {width}x{height} out of range (width 20-400, height 8-200)"
+        ));
+    }
+    Ok((width, height))
 }
 
 impl Cli {
+    /// Pixel-free frame size for `--frame`, falling back to the legacy default.
+    pub fn frame_size(&self) -> (u16, u16) {
+        self.size.unwrap_or((crate::FRAME_WIDTH, crate::FRAME_HEIGHT))
+    }
+
     /// Tokens passed to `--keys`, in order. Unknown tokens are skipped by the
     /// caller with a warning rather than aborting the render.
     pub fn key_tokens(&self) -> Vec<String> {
@@ -98,5 +129,15 @@ mod tests {
     fn splits_and_drops_empty_fields() {
         assert_eq!(Cli::split_keys("j,, l ,"), vec!["j", "l"]);
         assert!(Cli::split_keys("").is_empty());
+    }
+
+    #[test]
+    fn frame_size_flag_parses_and_bounds() {
+        use clap::Parser as _;
+        let cli = Cli::try_parse_from(["git-diff", "--frame", "--size", "80x24"]).unwrap();
+        assert_eq!(cli.frame_size(), (80, 24));
+        assert!(Cli::try_parse_from(["git-diff", "--size", "80x24"]).is_err());
+        assert!(Cli::try_parse_from(["git-diff", "--frame", "--size", "10x24"]).is_err());
+        assert!(Cli::try_parse_from(["git-diff", "--frame", "--size", "nope"]).is_err());
     }
 }

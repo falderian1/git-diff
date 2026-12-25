@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, Paragraph};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::app::{App, Confirm, Focus, Group, Overlay, Place, Row};
@@ -293,8 +293,8 @@ fn place_counts(app: &App) -> [usize; 6] {
     ]
 }
 
-fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App) {
-    let theme = &app.theme;
+fn draw_title_bar(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = app.theme;
     if area.height == 0 || area.width == 0 {
         return;
     }
@@ -372,9 +372,16 @@ fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App) {
     if room >= center_w + 2 {
         let pad = (room - center_w) / 2;
         let tail = room - center_w - pad;
+        let box_x = area.x + left_w + pad;
         spans.push(Span::styled(" ".repeat(pad as usize), theme.sidebar_bg));
         spans.push(Span::styled(" ⌕ ", theme.dim.patch(theme.input_bg)));
         spans.push(Span::styled(center_label, theme.path.patch(theme.input_bg)));
+        app.hit_command = Some(Rect {
+            x: box_x,
+            y: area.y,
+            width: center_w.min((area.x + area.width).saturating_sub(box_x)),
+            height: 1,
+        });
         if tail > 0 {
             spans.push(Span::styled(" ".repeat(tail as usize), theme.sidebar_bg));
         }
@@ -1189,6 +1196,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.hit_rows.clear();
     app.hit_refresh = None;
     app.hit_settings = None;
+    app.hit_command = None;
 
     // Five rows of chrome: the main header, the place-tab strip, its bottom
     // border rule, the working body, and the status bar.
@@ -1306,6 +1314,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         },
     }
 
+    draw_welcome(frame, app, work);
+    draw_tour(frame, app, work);
     draw_footer(frame, app, chunks[4]);
 
     let commit_menu = match &app.overlay {
@@ -1758,7 +1768,7 @@ fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
         ));
         return;
     }
-    let line = footer_line(app);
+    let line = fit_footer_line(footer_line(app), area.width);
     let plain: String = line
         .spans
         .iter()
@@ -1768,6 +1778,133 @@ fn draw_footer(frame: &mut Frame, app: &mut App, area: Rect) {
     if app.overlay.is_none() {
         register_footer_hits(app, area, &plain);
     }
+}
+
+fn fit_footer_line(line: Line<'static>, width: u16) -> Line<'static> {
+    let used: usize = line.spans.iter().map(|span| span.content.width()).sum();
+    if used <= width as usize || width == 0 {
+        return line;
+    }
+    let budget = width.saturating_sub(1) as usize;
+    let ellipsis_style = line.spans.last().map(|s| s.style).unwrap_or_default();
+    let mut spans = Vec::new();
+    let mut left = budget;
+    for span in line.spans {
+        if left == 0 {
+            break;
+        }
+        let w = span.content.width();
+        if w <= left {
+            spans.push(span);
+            left -= w;
+        } else {
+            let mut clipped = String::new();
+            for ch in span.content.chars() {
+                let cw = unicode_width::UnicodeWidthChar::width(ch).unwrap_or(0);
+                if cw > left {
+                    break;
+                }
+                clipped.push(ch);
+                left -= cw;
+            }
+            spans.push(Span::styled(clipped, span.style));
+            break;
+        }
+    }
+    spans.push(Span::styled("…", ellipsis_style));
+    Line::from(spans)
+}
+
+fn draw_tour(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(step) = app.tour else {
+        return;
+    };
+    if area.width < 24 || area.height < 6 {
+        return;
+    }
+    let theme = app.theme;
+    let steps = [
+        (
+            "Changes — the working tree",
+            "j/k move · Space stages or unstages · x discards · c commits",
+        ),
+        (
+            "Diff — review a change",
+            "Enter opens the diff · n/p jumps blocks · W ignores whitespace · | splits",
+        ),
+        (
+            "History and graph — look back",
+            "2 history · 6 graph · Enter inspects a commit · y copies the sha",
+        ),
+        (
+            "Help and commands",
+            "? or F2 lists keys · : opens the command palette · F1 settings",
+        ),
+    ];
+    let (title, body) = steps[step.min(steps.len() - 1)];
+    let w = area.width.saturating_sub(4).min(66);
+    let h = 7u16.min(area.height.saturating_sub(2));
+    let box_area = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    frame.render_widget(Clear, box_area);
+    let lines = vec![
+        Line::from(Span::styled(title, theme.path.add_modifier(Modifier::BOLD))),
+        Line::from(""),
+        Line::from(body),
+        Line::from(""),
+        Line::from(Span::styled(
+            format!(
+                "{}/{} · n/Enter next · p back · Esc skips",
+                step + 1,
+                steps.len()
+            ),
+            theme.dim,
+        )),
+    ];
+    let para = Paragraph::new(lines)
+        .block(
+            Block::new()
+                .borders(Borders::ALL)
+                .border_style(theme.cursor_bar)
+                .title(" guided tour "),
+        )
+        .style(theme.panel);
+    frame.render_widget(para, box_area);
+}
+
+fn draw_welcome(frame: &mut Frame, app: &App, area: Rect) {
+    if !app.welcome || area.width < 20 || area.height < 6 {
+        return;
+    }
+    let theme = app.theme;
+    let w = area.width.saturating_sub(4).min(58);
+    let h = area.height.saturating_sub(2).min(11);
+    let box_area = Rect {
+        x: area.x + (area.width - w) / 2,
+        y: area.y + (area.height - h) / 2,
+        width: w,
+        height: h,
+    };
+    frame.render_widget(Clear, box_area);
+    let lines = vec![
+        Line::from(Span::styled("Welcome to git-diff", theme.path.add_modifier(Modifier::BOLD))),
+        Line::from(""),
+        Line::from("  review a diff   Enter opens the selected file"),
+        Line::from("  stage a change  space stages, x discards"),
+        Line::from("  commit          c commits what is staged"),
+        Line::from("  help            ? lists keys, F2 searches them"),
+        Line::from("  command palette : runs any command"),
+        Line::from(""),
+        Line::from(Span::styled("Esc or Enter starts · click anywhere to dismiss", theme.dim)),
+    ];
+    let para = Paragraph::new(lines)
+        .block(Block::new().borders(Borders::ALL).border_style(theme.cursor_bar).title(" git-diff "))
+        .style(theme.panel);
+    frame.render_widget(para, box_area);
 }
 
 /// Turn the visible footer key hints into click targets for the current place.

@@ -21,10 +21,10 @@
                         │   minimap         off        one-column change-tick ruler at the ri… │
                         │   colorblind      off        symbols and underlines instead of colo… │
                         │   active pane     dim        border, dim, or wash on the active pane │
+                        │   keymap          default    default vim-like keys, or emacs Ctrl+N… │
                         │  theme ██ ██ ██ ██ ██ ██  branch · change · add · delete · rename ·  │
                         │  space or ←/→ change · j/k move · / search · esc closes · ? keys     │
                         └──────────────────────────────────────────────────────────────────────┘
-
 
 
 

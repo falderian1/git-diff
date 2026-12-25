@@ -6,10 +6,12 @@ mod places;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::RwLock;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use eframe::egui;
+use ratatui::style::{Color as TuiColor, Style as TuiStyle};
 use egui::text::{LayoutJob, TextFormat};
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, ScrollArea,
@@ -27,10 +29,12 @@ use crate::git::stash::Scope;
 use crate::history::FilterKind;
 use crate::merge::Choice;
 use crate::syntax::{Segment, Source};
+use crate::term::theme::{ColorDepth, Theme as TuiTheme, ThemeMode};
 
 // ---- palettes --------------------------------------------------------------
 
 static DARK: AtomicBool = AtomicBool::new(false);
+static PALETTE: RwLock<Palette> = RwLock::new(LIGHT);
 
 #[derive(Clone, Copy)]
 pub struct Palette {
@@ -142,15 +146,81 @@ const DARK_THEME: Palette = Palette {
 };
 
 fn pal() -> Palette {
-    if DARK.load(Ordering::Relaxed) {
-        DARK_THEME
-    } else {
-        LIGHT
+    PALETTE.read().map(|palette| *palette).unwrap_or(LIGHT)
+}
+
+fn set_palette(palette: Palette) {
+    if let Ok(mut slot) = PALETTE.write() {
+        *slot = palette;
     }
 }
 
 fn set_palette_dark(dark: bool) {
     DARK.store(dark, Ordering::Relaxed);
+    set_palette(if dark { DARK_THEME } else { LIGHT });
+}
+
+fn style_fg(style: TuiStyle, fallback: Color32) -> Color32 {
+    match style.fg {
+        Some(TuiColor::Rgb(r, g, b)) => Color32::from_rgb(r, g, b),
+        _ => fallback,
+    }
+}
+
+fn style_bg(style: TuiStyle, fallback: Color32) -> Color32 {
+    match style.bg {
+        Some(TuiColor::Rgb(r, g, b)) => Color32::from_rgb(r, g, b),
+        _ => fallback,
+    }
+}
+
+fn palette_from_theme(theme: &TuiTheme, dark: bool) -> Palette {
+    let base = if dark { DARK_THEME } else { LIGHT };
+    let accent = style_fg(theme.cursor_bar, base.accent);
+    Palette {
+        canvas: style_bg(theme.sidebar_bg, base.canvas),
+        surface: style_bg(theme.editor_bg, base.surface),
+        subtle: style_bg(theme.panel, base.subtle),
+        ink: style_fg(theme.path, base.ink),
+        body: style_fg(theme.path, base.body),
+        muted: style_fg(theme.dim, base.muted),
+        faint: style_fg(theme.faint, base.faint),
+        accent,
+        accent_dark: accent,
+        accent_soft: style_bg(theme.focus_wash, base.accent_soft),
+        purple: style_fg(theme.conflict, base.purple),
+        blue: style_fg(theme.renamed, base.blue),
+        green: style_fg(theme.added, base.green),
+        green_soft: style_bg(theme.add_bg, base.green_soft),
+        green_text: style_fg(theme.added, base.green_text),
+        red: style_fg(theme.deleted, base.red),
+        red_soft: style_bg(theme.del_bg, base.red_soft),
+        red_text: style_fg(theme.deleted, base.red_text),
+        selected_bg: style_bg(theme.selected, base.selected_bg),
+        selected_text: style_fg(theme.selected, base.selected_text),
+        line_no: style_fg(theme.gutter, base.line_no),
+        faint_text: style_fg(theme.faint, base.faint_text),
+        hunk_text: style_fg(theme.renamed, base.hunk_text),
+        gutter_no: style_fg(theme.gutter, base.gutter_no),
+        diff_text: style_fg(theme.path, base.diff_text),
+        ..base
+    }
+}
+
+fn sync_theme_palette(ctx: &egui::Context, config: &crate::config::Config) {
+    let dark = match config.mode {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::Auto => ctx.theme() == egui::Theme::Dark,
+    };
+    DARK.store(dark, Ordering::Relaxed);
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    let theme = TuiTheme::with_theme(ColorDepth::TrueColor, config.theme, mode);
+    set_palette(palette_from_theme(&theme, dark));
 }
 
 fn on_accent() -> Color32 {
@@ -320,6 +390,9 @@ enum UiAction {
     DiffStageHunk,
     DiffDiscardVisual,
     DiffToggleVisual,
+    DiffCopyLine,
+    DiffCopyPatch,
+    DiffToggleWhitespace,
     Copy(String),
     OpenEditor,
     FilterOpen(FilterTarget),
@@ -341,6 +414,10 @@ enum UiAction {
     PaletteRun(usize),
     HelpOpen,
     HelpClose,
+    Zoom(f32),
+    DismissWelcome,
+    RunInTerminal,
+    DismissExternalNotice,
 }
 
 pub struct GuiApp {
@@ -359,6 +436,13 @@ pub struct GuiApp {
     commit_signoff: bool,
     last_notice: Option<String>,
     notice_deadline: Option<Instant>,
+    zoom: f32,
+}
+
+impl Drop for GuiApp {
+    fn drop(&mut self) {
+        self.app.save_session();
+    }
 }
 
 impl GuiApp {
@@ -381,6 +465,8 @@ impl GuiApp {
             no_syntax: false,
             config: None,
             no_config: false,
+            size: None,
+            plain_diff: false,
         };
         let mut app = App::new(repo, &cli).map_err(|err| err.to_string())?;
         if app
@@ -408,6 +494,7 @@ impl GuiApp {
             commit_signoff: false,
             last_notice: None,
             notice_deadline: None,
+            zoom: 1.0,
         };
         let _ = gui.app.tick();
         if gui.app.place == Place::Changes && gui.app.diff.is_none() {
@@ -427,6 +514,60 @@ impl GuiApp {
 
     fn send_ctrl(&mut self, ch: char) {
         self.send_key(KeyCode::Char(ch), KeyModifiers::CONTROL);
+    }
+
+    fn handle_keyboard(&mut self, ctx: &egui::Context) {
+        let events = ctx.input(|i| i.events.clone());
+        for event in events {
+            let egui::Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let command = modifiers.command || modifiers.ctrl;
+            if command
+                && matches!(
+                    key,
+                    egui::Key::P | egui::Key::O | egui::Key::R | egui::Key::Comma
+                )
+            {
+                continue;
+            }
+            if matches!(key, egui::Key::F1 | egui::Key::F2 | egui::Key::F3) {
+                continue;
+            }
+            if !command
+                && matches!(
+                    key,
+                    egui::Key::Num1
+                        | egui::Key::Num2
+                        | egui::Key::Num3
+                        | egui::Key::Num4
+                        | egui::Key::Num5
+                        | egui::Key::Num6
+                )
+            {
+                continue;
+            }
+            if command
+                && matches!(
+                    key,
+                    egui::Key::Equals
+                        | egui::Key::Plus
+                        | egui::Key::Minus
+                        | egui::Key::Num0
+                )
+            {
+                continue;
+            }
+            if let Some(event) = egui_key_event(key, modifiers) {
+                self.send_key(event.code, event.modifiers);
+            }
+        }
     }
 
     fn open_commit_modal(&mut self, intent: CommitIntent) {
@@ -612,7 +753,11 @@ impl GuiApp {
             UiAction::Refresh => {
                 let place = self.app.place;
                 if let Err(err) = self.app.refresh() {
-                    self.app.notice = Some(format!("refresh failed: {err}"));
+                    self.app.notice = Some(crate::diagnostics::failure(
+                        "refresh",
+                        err,
+                        crate::diagnostics::REFRESH_HINT,
+                    ));
                 }
                 self.app.enter_place(place);
                 let _ = self.app.tick();
@@ -676,6 +821,12 @@ impl GuiApp {
             }
             UiAction::DiffDiscardVisual => self.app.discard_visual(),
             UiAction::DiffToggleVisual => self.app.toggle_visual(),
+            UiAction::DiffCopyLine => self.app.copy_diff_line(),
+            UiAction::DiffCopyPatch => self.app.copy_diff_patch(),
+            UiAction::DiffToggleWhitespace => {
+                self.app.focus = Focus::Diff;
+                self.send_char('W');
+            }
             UiAction::Copy(text) => {
                 ctx.copy_text(text.clone());
                 self.app.notice = Some(format!("copied {text}"));
@@ -763,6 +914,25 @@ impl GuiApp {
             UiAction::HelpClose => {
                 self.help_open = false;
                 self.help_query.clear();
+            }
+            UiAction::Zoom(scale) => {
+                self.zoom = scale.clamp(0.75, 1.75);
+                ctx.set_zoom_factor(self.zoom);
+            }
+            UiAction::DismissWelcome => {
+                self.app.welcome = false;
+                self.app.notice = None;
+            }
+            UiAction::RunInTerminal => {
+                self.send_char('p');
+                if let Some(request) = self.app.take_passthrough() {
+                    let result = crate::git::sync::run_attached(&self.app.repo, &request);
+                    self.app.after_passthrough(result);
+                    let _ = self.app.tick();
+                }
+            }
+            UiAction::DismissExternalNotice => {
+                self.app.external_notice = None;
             }
         }
         ctx.request_repaint();
@@ -893,7 +1063,7 @@ impl GuiApp {
                     .auto_shrink([false, false])
                     .max_height(list_h)
                     .show(ui, |ui| {
-                        for setting in [Setting::DiffLayout, Setting::Syntax, Setting::Watch] {
+                        for setting in Setting::ALL {
                             let value = setting.value(&self.app.config);
                             Frame::new()
                                 .fill(pal().subtle)
@@ -1052,7 +1222,10 @@ impl GuiApp {
     }
 
     fn show_help(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
-        let text = crate::ui::help::plain_text(&self.app);
+        let text = format!(
+            "gui\n  Ctrl+= / Ctrl+-  zoom text\n  Ctrl+0          reset zoom\n\n{}",
+            crate::ui::help::plain_text(&self.app)
+        );
         egui::Modal::new(egui::Id::new("git-diff-help"))
             .frame(modal_window_frame())
             .show(ctx, |ui| {
@@ -1105,6 +1278,44 @@ impl GuiApp {
                             ui.label(RichText::new(line).monospace().size(11.0).color(pal().body));
                         }
                     });
+            });
+    }
+
+    fn show_welcome(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        if !self.app.welcome {
+            return;
+        }
+        egui::Modal::new(egui::Id::new("git-diff-welcome"))
+            .frame(modal_window_frame())
+            .show(ctx, |ui| {
+                ui.set_min_width(520.0);
+                ui.label(
+                    RichText::new("Welcome to git-diff")
+                        .size(22.0)
+                        .strong()
+                        .color(pal().ink),
+                );
+                ui.add_space(8.0);
+                for line in [
+                    "Review a diff — Enter opens the selected file",
+                    "Stage a change — Space stages, x discards",
+                    "Commit — c commits what is staged",
+                    "Help — ? lists keys, F2 searches them",
+                    "Command palette — Ctrl+P or the header box",
+                ] {
+                    ui.label(RichText::new(line).size(12.5).color(pal().body));
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Start reviewing").clicked() {
+                        actions.push(UiAction::DismissWelcome);
+                    }
+                    ui.label(
+                        RichText::new("Esc or Enter dismisses")
+                            .size(10.5)
+                            .color(pal().muted),
+                    );
+                });
             });
     }
 
@@ -1862,11 +2073,16 @@ impl GuiApp {
         }
 
         if matches!(self.app.overlay, Some(Overlay::Repos { .. })) {
-            let repos: Vec<String> = self
+            let repos: Vec<(String, Option<String>)> = self
                 .app
                 .recent_repos
                 .iter()
-                .map(|path| path.to_string_lossy().into_owned())
+                .map(|path| {
+                    (
+                        path.to_string_lossy().into_owned(),
+                        repo_status_label(path),
+                    )
+                })
                 .collect();
             let mut pick = None;
             let mut cancel = false;
@@ -1886,11 +2102,15 @@ impl GuiApp {
                         .auto_shrink([false, false])
                         .max_height(280.0)
                         .show(ui, |ui| {
-                            for (index, repo) in repos.iter().enumerate() {
+                            for (index, (repo, status)) in repos.iter().enumerate() {
+                                let label = match status {
+                                    Some(status) => format!("{repo}  ·  {status}"),
+                                    None => repo.clone(),
+                                };
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new(repo)
+                                            RichText::new(label)
                                                 .monospace()
                                                 .size(11.0)
                                                 .color(pal().body),
@@ -2004,10 +2224,66 @@ impl GuiApp {
         }
     }
 
-    fn show_notice(&self, ctx: &egui::Context) {
-        let Some(notice) = &self.app.notice else {
+    fn show_notice(&mut self, ctx: &egui::Context, actions: &mut Vec<UiAction>) {
+        if let Some(request) = self.app.auth.as_ref() {
+            let label = format!(
+                "{} needs a credential — run it in the terminal",
+                request.label()
+            );
+            egui::Area::new(egui::Id::new("git-diff-auth-banner"))
+                .order(egui::Order::Foreground)
+                .anchor(Align2::CENTER_TOP, vec2(0.0, 58.0))
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(pal().red_soft)
+                        .stroke(Stroke::new(1.0, pal().red))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(label).size(11.0).color(pal().ink));
+                                if ui
+                                    .button(RichText::new("Run in terminal").size(11.0))
+                                    .clicked()
+                                {
+                                    actions.push(UiAction::RunInTerminal);
+                                }
+                            });
+                        });
+                });
+        }
+        if let Some(notice) = self.app.external_notice.clone() {
+            egui::Area::new(egui::Id::new("git-diff-external-notice"))
+                .order(egui::Order::Foreground)
+                .anchor(Align2::RIGHT_TOP, vec2(-18.0, 58.0))
+                .show(ctx, |ui| {
+                    Frame::new()
+                        .fill(pal().accent_soft)
+                        .stroke(Stroke::new(1.0, pal().pill_stroke))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(notice).size(11.0).color(pal().ink));
+                                if ui.small_button("Refresh").clicked() {
+                                    actions.push(UiAction::Refresh);
+                                }
+                                if ui.small_button("×").clicked() {
+                                    actions.push(UiAction::DismissExternalNotice);
+                                }
+                            });
+                        });
+                });
+        }
+        let sync_label = self
+            .app
+            .sync
+            .as_ref()
+            .map(|sync| sync.label().to_owned());
+        if self.app.notice.is_none() && sync_label.is_none() {
             return;
-        };
+        }
+        let notice = self.app.notice.clone();
         egui::Area::new(egui::Id::new("git-diff-notice"))
             .order(egui::Order::Foreground)
             .anchor(Align2::RIGHT_BOTTOM, vec2(-18.0, -42.0))
@@ -2024,10 +2300,24 @@ impl GuiApp {
                         color: Color32::from_rgba_premultiplied(0, 0, 0, 35),
                     })
                     .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(notice).size(11.0).color(on_accent()))
-                                .wrap_mode(egui::TextWrapMode::Extend),
-                        );
+                        ui.vertical(|ui| {
+                            if let Some(sync) = &sync_label {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(sync).size(11.0).color(on_accent()),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                            }
+                            if let Some(notice) = &notice {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(notice).size(11.0).color(on_accent()),
+                                    )
+                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                );
+                            }
+                        });
                     });
             });
     }
@@ -2036,18 +2326,30 @@ impl GuiApp {
 impl eframe::App for GuiApp {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        set_palette_dark(ctx.theme() == egui::Theme::Dark);
+        sync_theme_palette(&ctx, &self.app.config);
         if self.app.tick() {
             ctx.request_repaint();
         }
         let now = Instant::now();
         if self.app.notice != self.last_notice {
             self.last_notice = self.app.notice.clone();
-            self.notice_deadline = self
-                .app
-                .notice
-                .as_ref()
-                .map(|_| now + Duration::from_secs(4));
+            let sticky = self.app.auth.is_some()
+                || self.app.notice.as_deref().is_some_and(|notice| {
+                    let lower = notice.to_lowercase();
+                    ["fail", "error", "cannot", "could not", "refused", "blocked"]
+                        .iter()
+                        .any(|word| lower.contains(word))
+                });
+            self.notice_deadline = self.app.notice.as_ref().and_then(|_| {
+                if sticky {
+                    None
+                } else {
+                    Some(now + Duration::from_secs(4))
+                }
+            });
+        }
+        if self.app.auth.is_some() {
+            self.notice_deadline = None;
         }
         if self.notice_deadline.is_some_and(|deadline| now >= deadline) {
             self.app.notice = None;
@@ -2055,7 +2357,8 @@ impl eframe::App for GuiApp {
             self.notice_deadline = None;
         }
 
-        let modal_open = self.settings_open
+        let modal_open = self.app.welcome
+            || self.settings_open
             || self.palette_open
             || self.help_open
             || self.filter_modal.is_some()
@@ -2063,7 +2366,16 @@ impl eframe::App for GuiApp {
 
         // Escape closes only the topmost layer: an app overlay first, then
         // the GUI modals one at a time.
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if self.app.welcome {
+            if ctx.input(|i| {
+                i.key_pressed(egui::Key::Escape)
+                    || i.key_pressed(egui::Key::Enter)
+                    || i.key_pressed(egui::Key::Space)
+            }) {
+                self.app.welcome = false;
+                self.app.notice = None;
+            }
+        } else if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if self.app.overlay.is_some() {
                 self.send_key(KeyCode::Esc, KeyModifiers::NONE);
             } else if self.filter_modal.is_some() {
@@ -2129,6 +2441,16 @@ impl eframe::App for GuiApp {
             }
         }
         let mut actions = Vec::new();
+        if ctx.input(|i| {
+            i.modifiers.command
+                && (i.key_pressed(egui::Key::Equals) || i.key_pressed(egui::Key::Plus))
+        }) {
+            actions.push(UiAction::Zoom(self.zoom + 0.1));
+        } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Minus)) {
+            actions.push(UiAction::Zoom(self.zoom - 0.1));
+        } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Num0)) {
+            actions.push(UiAction::Zoom(1.0));
+        }
         if !modal_open && !ctx.text_edit_focused() {
             let place_key = ctx.input(|i| {
                 if i.key_pressed(egui::Key::Num1) {
@@ -2151,8 +2473,12 @@ impl eframe::App for GuiApp {
                 actions.push(UiAction::Place(place));
             }
         }
+        if !modal_open && !ctx.text_edit_focused() {
+            self.handle_keyboard(&ctx);
+        }
 
         self.show_gitlab(ui, &mut actions);
+        self.show_welcome(&ctx, &mut actions);
         if self.settings_open {
             self.show_settings(&ctx, &mut actions);
         }
@@ -2166,10 +2492,10 @@ impl eframe::App for GuiApp {
             self.show_filter_modal(&ctx, &mut actions);
         }
         self.show_app_overlays(&ctx, &mut actions);
+        self.show_notice(&ctx, &mut actions);
         for action in actions {
             self.apply_action(action, &ctx);
         }
-        self.show_notice(&ctx);
 
         // Keep pending preview/refresh/background reads alive without
         // burning a core.
@@ -2232,6 +2558,73 @@ fn paint_stats_right(
         font,
         del_color,
     );
+}
+
+fn egui_key_event(
+    key: egui::Key,
+    modifiers: egui::Modifiers,
+) -> Option<crossterm::event::KeyEvent> {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let mut mods = KeyModifiers::NONE;
+    if modifiers.ctrl || modifiers.command {
+        mods |= KeyModifiers::CONTROL;
+    }
+    if modifiers.shift {
+        mods |= KeyModifiers::SHIFT;
+    }
+    if modifiers.alt {
+        mods |= KeyModifiers::ALT;
+    }
+    let name = format!("{key:?}");
+    let code = if name.len() == 1 && name.as_bytes()[0].is_ascii_alphabetic() {
+        let c = (name.as_bytes()[0] as char).to_ascii_lowercase();
+        KeyCode::Char(if modifiers.shift {
+            c.to_ascii_uppercase()
+        } else {
+            c
+        })
+    } else if let Some(digit) = name.strip_prefix("Num")
+        && digit.len() == 1
+    {
+        KeyCode::Char(digit.chars().next()?)
+    } else {
+        match key {
+            egui::Key::ArrowUp => KeyCode::Up,
+            egui::Key::ArrowDown => KeyCode::Down,
+            egui::Key::ArrowLeft => KeyCode::Left,
+            egui::Key::ArrowRight => KeyCode::Right,
+            egui::Key::Escape => KeyCode::Esc,
+            egui::Key::Tab => KeyCode::Tab,
+            egui::Key::Backspace => KeyCode::Backspace,
+            egui::Key::Enter => KeyCode::Enter,
+            egui::Key::Space => KeyCode::Char(' '),
+            egui::Key::Delete => KeyCode::Delete,
+            egui::Key::Home => KeyCode::Home,
+            egui::Key::End => KeyCode::End,
+            egui::Key::PageUp => KeyCode::PageUp,
+            egui::Key::PageDown => KeyCode::PageDown,
+            egui::Key::Colon => KeyCode::Char(':'),
+            egui::Key::Comma => KeyCode::Char(','),
+            egui::Key::Backslash => KeyCode::Char('\\'),
+            egui::Key::Slash => KeyCode::Char('/'),
+            egui::Key::Pipe => KeyCode::Char('|'),
+            egui::Key::Questionmark => KeyCode::Char('?'),
+            egui::Key::Exclamationmark => KeyCode::Char('!'),
+            egui::Key::OpenBracket => KeyCode::Char('['),
+            egui::Key::CloseBracket => KeyCode::Char(']'),
+            egui::Key::OpenCurlyBracket => KeyCode::Char('{'),
+            egui::Key::CloseCurlyBracket => KeyCode::Char('}'),
+            egui::Key::Backtick => KeyCode::Char('`'),
+            egui::Key::Minus => KeyCode::Char('-'),
+            egui::Key::Period => KeyCode::Char('.'),
+            egui::Key::Plus => KeyCode::Char('+'),
+            egui::Key::Equals => KeyCode::Char('='),
+            egui::Key::Semicolon => KeyCode::Char(';'),
+            egui::Key::Quote => KeyCode::Char('\''),
+            _ => return None,
+        }
+    };
+    Some(KeyEvent::new(code, mods))
 }
 
 fn modal_window_frame() -> Frame {
@@ -2553,6 +2946,13 @@ fn draw_nav_rail(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
         for (label, place, badge, shortcut) in tabs {
             let active = app.place == place;
             let (r, response) = ui.allocate_exact_size(vec2(64.0, 58.0), Sense::click());
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Button,
+                    true,
+                    format!("{label} ({shortcut})"),
+                )
+            });
             let p = ui.painter();
             if active {
                 p.rect_filled(r, CornerRadius::same(10), pal().accent_soft);
@@ -2712,11 +3112,9 @@ fn draw_changes_sidebar(
                 if sections.is_empty() {
                     ui.add_space(24.0);
                     ui.vertical_centered(|ui| {
-                        let text = if app.filter.trim().is_empty() {
-                            "Working tree clean"
-                        } else {
-                            "No files match this filter"
-                        };
+                        let text = crate::diagnostics::empty_worktree(
+                            !app.filter.trim().is_empty(),
+                        );
                         ui.label(RichText::new(text).size(12.0).color(pal().muted));
                     });
                 }
@@ -2908,6 +3306,13 @@ fn draw_section_header(ui: &mut Ui, section: &SectionView, actions: &mut Vec<UiA
 fn draw_file_row(ui: &mut Ui, file: &FileView, actions: &mut Vec<UiAction>) {
     let width = ui.available_width();
     let (rect, response) = ui.allocate_exact_size(vec2(width, 34.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::WidgetType::Button,
+            true,
+            format!("{} {} +{} -{}", file.indicator, file.path, file.added, file.removed),
+        )
+    });
     let p = ui.painter();
     if file.selected {
         p.rect_filled(rect, CornerRadius::ZERO, pal().blue_soft);
@@ -3165,7 +3570,15 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.add_space(14.0);
-            let (badge, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+            let (badge, badge_response) =
+                ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+            badge_response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::Label,
+                    true,
+                    format!("File status {status}"),
+                )
+            });
             let p = ui.painter();
             p.rect_filled(badge, CornerRadius::same(4), pal().subtle);
             p.rect_stroke(
@@ -3300,6 +3713,15 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                     pal().accent_dark,
                 );
             }
+            if diff.ignore_whitespace {
+                paint_pill(
+                    ui,
+                    "whitespace ignored",
+                    pal().accent_soft,
+                    pal().warn_stroke,
+                    pal().accent_dark,
+                );
+            }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 ui.spacing_mut().item_spacing = vec2(3.0, 4.0);
@@ -3359,6 +3781,45 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
                         actions.push(UiAction::FilterOpen(FilterTarget::DiffSearch));
                         ui.close();
                     }
+                    let whitespace_label = if diff.ignore_whitespace {
+                        "Show whitespace changes"
+                    } else {
+                        "Ignore whitespace"
+                    };
+                    if ui
+                        .button(RichText::new(whitespace_label).size(11.0))
+                        .clicked()
+                    {
+                        actions.push(UiAction::DiffToggleWhitespace);
+                        ui.close();
+                    }
+                    let minimap_label = if app.config.minimap {
+                        "Hide minimap"
+                    } else {
+                        "Show minimap"
+                    };
+                    if ui
+                        .button(RichText::new(minimap_label).size(11.0))
+                        .clicked()
+                    {
+                        actions.push(UiAction::ChangeSetting(Setting::Minimap, true));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui
+                        .button(RichText::new("Copy line").size(11.0))
+                        .clicked()
+                    {
+                        actions.push(UiAction::DiffCopyLine);
+                        ui.close();
+                    }
+                    if ui
+                        .button(RichText::new("Copy patch").size(11.0))
+                        .clicked()
+                    {
+                        actions.push(UiAction::DiffCopyPatch);
+                        ui.close();
+                    }
                     ui.separator();
                     if ui
                         .button(RichText::new("Reload patch").size(11.0))
@@ -3396,6 +3857,8 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
         Stroke::new(1.0, pal().line),
     );
 
+    let patch_top = ui.cursor().top();
+    let patch_right = ui.max_rect().right();
     let patch_h = ui.available_height().max(40.0);
     let clicked = if diff.model.layout == DiffLayout::Split {
         draw_diff_split(ui, diff, width, patch_h)
@@ -3410,6 +3873,13 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
             });
         clicked
     };
+    if app.config.minimap {
+        let rect = egui::Rect::from_min_size(
+            egui::pos2(patch_right - 9.0, patch_top + 3.0),
+            vec2(6.0, (patch_h - 6.0).max(10.0)),
+        );
+        paint_diff_minimap(ui, diff, rect);
+    }
     if let Some(row) = clicked {
         actions.push(UiAction::DiffRow(row));
     }
@@ -3418,6 +3888,35 @@ fn draw_changes_diff(ui: &mut Ui, app: &App, actions: &mut Vec<UiAction>) {
 // ---- diff rendering --------------------------------------------------------
 
 
+
+fn paint_diff_minimap(ui: &Ui, diff: &crate::app::DiffState, rect: egui::Rect) {
+    let total = diff.model.len().max(1);
+    let scale = rect.height() / total as f32;
+    let painter = ui.painter();
+    for (index, row) in diff.model.rows.iter().enumerate() {
+        let Some(side) = row.side() else {
+            continue;
+        };
+        let color = match side.kind {
+            LineKind::Add => pal().green,
+            LineKind::Del => pal().red,
+            LineKind::Context | LineKind::NoNewline => continue,
+        };
+        let y = rect.top() + index as f32 * scale;
+        let height = scale.max(1.0).min(rect.bottom() - y).max(1.0);
+        painter.rect_filled(
+            egui::Rect::from_min_size(egui::pos2(rect.left(), y), vec2(rect.width(), height)),
+            0.0,
+            color,
+        );
+    }
+    let cursor_y = rect.top() + (diff.row.min(total - 1) as f32 * scale).min(rect.height() - 2.0);
+    painter.rect_filled(
+        egui::Rect::from_min_size(egui::pos2(rect.left() - 1.0, cursor_y), vec2(rect.width() + 2.0, 2.0)),
+        0.0,
+        pal().accent,
+    );
+}
 
 fn syntax_segment<'a>(segments: &'a [Segment], offset: usize) -> Option<&'a Segment> {
     segments
@@ -3510,17 +4009,69 @@ fn paint_side_syntax(
     painter.galley(pos, galley, base_color);
 }
 
+fn diff_row_accessible_label(row: &DiffRow) -> String {
+    fn side_label(prefix: &str, side: &Side) -> String {
+        let kind = match side.kind {
+            LineKind::Add => "added",
+            LineKind::Del => "removed",
+            LineKind::Context => "context",
+            LineKind::NoNewline => "no newline",
+        };
+        let number = side
+            .no
+            .map(|no| format!(" line {no}"))
+            .unwrap_or_default();
+        let mut text: String = side.text.chars().take(120).collect();
+        if side.text.chars().count() > 120 {
+            text.push('…');
+        }
+        if text.trim().is_empty() {
+            format!("{prefix}{kind}{number}")
+        } else {
+            format!("{prefix}{kind}{number}: {text}")
+        }
+    }
+    match row {
+        DiffRow::Note(text) => format!("Diff note: {text}"),
+        DiffRow::Line { left, right } => match (left, right) {
+            (Some(left), Some(right))
+                if left.text == right.text && left.kind == right.kind =>
+            {
+                side_label("", left)
+            }
+            (Some(left), Some(right)) => format!(
+                "{}; {}",
+                side_label("old ", left),
+                side_label("new ", right)
+            ),
+            (Some(side), None) | (None, Some(side)) => side_label("", side),
+            (None, None) => "Diff line".to_owned(),
+        },
+    }
+}
+
 fn draw_diff_inline(ui: &mut Ui, diff: &crate::app::DiffState, width: f32) -> Option<usize> {
     let row_h = 23.0;
     let mut clicked = None;
     for (index, row) in diff.model.rows.iter().enumerate() {
         let (rect, response) = ui.allocate_exact_size(vec2(width, row_h), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                diff_row_accessible_label(row),
+            )
+        });
         let p = ui.painter();
         match row {
             DiffRow::Line { left, right } => {
                 let side = right.as_ref().or(left.as_ref());
                 let kind = side.map(|side| side.kind).unwrap_or(LineKind::Context);
-                let fill = pal().surface;
+                let fill = match kind {
+                    LineKind::Add => pal().green_soft,
+                    LineKind::Del => pal().red_soft,
+                    LineKind::Context | LineKind::NoNewline => pal().surface,
+                };
                 p.rect_filled(rect, CornerRadius::ZERO, fill);
                 let clipped = p.with_clip_rect(rect);
                 if let Some(side) = side {
@@ -3637,7 +4188,8 @@ fn draw_diff_split(
             let hunk_rows: std::collections::HashSet<usize> = hunks.iter().copied().collect();
             for (index, row) in diff.model.rows.iter().enumerate() {
                 if hunk_rows.contains(&index) {
-                    let (hunk_rect, _) = ui.allocate_exact_size(vec2(row_w, 25.0), Sense::hover());
+                    let (hunk_rect, hunk_response) =
+                        ui.allocate_exact_size(vec2(row_w, 25.0), Sense::hover());
                     let p = ui.painter();
                     p.rect_filled(hunk_rect, CornerRadius::ZERO, pal().subtle);
                     p.hline(
@@ -3653,6 +4205,13 @@ fn draw_diff_split(
                         .and_then(|row| row.side())
                         .and_then(|side| side.no)
                         .unwrap_or(1);
+                    hunk_response.widget_info(|| {
+                        egui::WidgetInfo::labeled(
+                            egui::WidgetType::Label,
+                            true,
+                            format!("Hunk {hunk_no} · line {start_line}"),
+                        )
+                    });
                     p.text(
                         egui::pos2(hunk_rect.left() + 8.0, hunk_rect.center().y),
                         Align2::LEFT_CENTER,
@@ -3662,6 +4221,13 @@ fn draw_diff_split(
                     );
                 }
                 let (rect, response) = ui.allocate_exact_size(vec2(row_w, 23.0), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::Button,
+                        true,
+                        diff_row_accessible_label(row),
+                    )
+                });
                 let p = ui.painter();
                 match row {
                     DiffRow::Line { left, right } => {
@@ -3711,7 +4277,11 @@ fn paint_split_side(
         painter.rect_filled(rect, CornerRadius::ZERO, pal().empty_bg);
         return;
     };
-    let fill = pal().surface;
+    let fill = match side.kind {
+        LineKind::Add => pal().green_soft,
+        LineKind::Del => pal().red_soft,
+        LineKind::Context | LineKind::NoNewline => pal().surface,
+    };
     painter.rect_filled(rect, CornerRadius::ZERO, fill);
     let clipped = painter.with_clip_rect(rect);
     if let Some(no) = side.no {
@@ -3900,6 +4470,19 @@ fn expand_user_path(path: PathBuf) -> PathBuf {
     path
 }
 
+fn repo_status_label(path: &std::path::Path) -> Option<String> {
+    Repo::discover(path)
+        .ok()
+        .and_then(|repo| repo.status().ok())
+        .map(|snapshot| {
+            if snapshot.entries.is_empty() {
+                "clean".to_owned()
+            } else {
+                format!("{} changes", snapshot.entries.len())
+            }
+        })
+}
+
 struct RepoPicker {
     path_input: String,
     error: Option<String>,
@@ -4051,10 +4634,16 @@ impl RepoPicker {
                                             .show(ui, |ui| {
                                                 for repo in &self.recent {
                                                     let label = repo.to_string_lossy();
+                                                    let text = match repo_status_label(repo) {
+                                                        Some(status) => {
+                                                            format!("{label}  ·  {status}")
+                                                        }
+                                                        None => label.into_owned(),
+                                                    };
                                                     if ui
                                                         .add(
                                                             egui::Button::new(
-                                                                RichText::new(label.as_ref())
+                                                                RichText::new(text)
                                                                     .monospace()
                                                                     .size(10.5)
                                                                     .color(pal().body),
@@ -4124,7 +4713,7 @@ pub fn run_gui(path: PathBuf) -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title("git-diff")
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([1040.0, 640.0]),
+            .with_min_inner_size([800.0, 600.0]),
         centered: true,
         ..Default::default()
     };
@@ -4133,4 +4722,63 @@ pub fn run_gui(path: PathBuf) -> eframe::Result {
         options,
         Box::new(move |cc| Ok(Box::new(RootApp::new(cc, path.clone())) as Box<dyn eframe::App>)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn side(no: u32, kind: LineKind, text: &str) -> Side {
+        Side {
+            no: Some(no),
+            text: Arc::from(text),
+            kind,
+            emphasis: Vec::new(),
+            source: (0, 0),
+        }
+    }
+
+    #[test]
+    fn diff_row_labels_describe_line_content() {
+        let added = DiffRow::Line {
+            left: None,
+            right: Some(side(4, LineKind::Add, "let x = 1;")),
+        };
+        assert_eq!(
+            diff_row_accessible_label(&added),
+            "added line 4: let x = 1;"
+        );
+        let removed = DiffRow::Line {
+            left: Some(side(9, LineKind::Del, "old")),
+            right: None,
+        };
+        assert_eq!(diff_row_accessible_label(&removed), "removed line 9: old");
+        let note = DiffRow::Note("binary file".to_owned());
+        assert_eq!(
+            diff_row_accessible_label(&note),
+            "Diff note: binary file"
+        );
+    }
+
+    #[test]
+    fn diff_row_labels_truncate_long_lines_and_describe_split_rows() {
+        let long = "x".repeat(130);
+        let split = DiffRow::Line {
+            left: Some(side(1, LineKind::Del, &long)),
+            right: Some(side(1, LineKind::Add, "short")),
+        };
+        let label = diff_row_accessible_label(&split);
+        assert!(label.starts_with("old removed line 1: "), "{label}");
+        assert!(label.contains('…'), "{label}");
+        assert!(label.ends_with("; new added line 1: short"), "{label}");
+        let context = DiffRow::Line {
+            left: Some(side(2, LineKind::Context, "same")),
+            right: Some(side(2, LineKind::Context, "same")),
+        };
+        assert_eq!(
+            diff_row_accessible_label(&context),
+            "context line 2: same"
+        );
+    }
 }

@@ -61,6 +61,8 @@ impl Fixture {
             no_syntax: true,
             config: None,
             no_config: true,
+            size: None,
+            plain_diff: false,
         };
         git_diff::render_frame(
             &cli,
@@ -78,6 +80,8 @@ impl Fixture {
             no_syntax: true,
             config: None,
             no_config: true,
+            size: None,
+            plain_diff: false,
         };
         App::new(
             git_diff::git::Repo::discover(&self.root).expect("repo"),

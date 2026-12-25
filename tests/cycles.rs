@@ -58,6 +58,8 @@ impl Fixture {
             no_syntax: true,
             config: None,
             no_config: true,
+            size: None,
+            plain_diff: false,
         };
         let repo = Repo::discover(&self.root).expect("repository");
         App::new(repo, &cli).expect("app")
@@ -1044,6 +1046,8 @@ fn settings_cycle_forward_and_back() {
         no_syntax: true,
         config: None,
         no_config: true,
+        size: None,
+        plain_diff: false,
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let mut h = Harness::new(App::new(repo, &cli).expect("app"), 100, 30);
@@ -1118,6 +1122,8 @@ fn a_saved_session_restores_selection_filter_and_open_diff() {
         no_syntax: true,
         config: Some(config),
         no_config: false,
+        size: None,
+        plain_diff: false,
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let app = App::new(repo, &cli).expect("app");
