@@ -20,8 +20,18 @@
 //! label on every block). A file hand-edited into per-block labels still
 //! resolves correctly, but its unresolved text normalises to the first labels.
 
+use serde::{Deserialize, Serialize};
+
+pub mod fine;
+pub mod recipes;
+pub mod result;
+
+pub use fine::{FineLine, FineMerge, FineSource};
+pub use result::ResultEditor;
+
 /// What one conflict block should resolve to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Choice {
     Unresolved,
     Ours,
@@ -82,8 +92,27 @@ pub struct Conflict {
     /// False for the two-way `<<<<<<<` / `=======` form, which carries no base.
     pub has_base: bool,
     pub choice: Choice,
+    /// Per-line override chosen with the fine merge picker. `Some` resolves
+    /// the block even when `choice` is `Unresolved`, and the lines render in
+    /// this exact order.
+    pub custom: Option<Vec<String>>,
     /// 0-based line in the file where the block began, for the UI.
     pub start: usize,
+}
+
+impl Conflict {
+    pub fn is_unresolved(&self) -> bool {
+        self.choice == Choice::Unresolved && self.custom.is_none()
+    }
+
+    /// The lines this conflict contributes to the result. Unresolved blocks
+    /// contribute none: their marker frame is emitted by `render_inner`.
+    pub fn resolved_lines(&self) -> Vec<&str> {
+        if let Some(custom) = &self.custom {
+            return custom.iter().map(String::as_str).collect();
+        }
+        chosen_lines(self)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +180,7 @@ pub fn parse(text: &str) -> File {
                 theirs: parsed.theirs,
                 has_base: parsed.has_base,
                 choice: Choice::Unresolved,
+                custom: None,
                 start: index,
             }));
             index = parsed.next;
@@ -346,7 +376,7 @@ impl File {
     pub fn unresolved(&self) -> usize {
         self.blocks
             .iter()
-            .filter(|block| matches!(block, Block::Conflict(conflict) if conflict.choice == Choice::Unresolved))
+            .filter(|block| matches!(block, Block::Conflict(conflict) if conflict.is_unresolved()))
             .count()
     }
 
@@ -363,10 +393,42 @@ impl File {
         match self.blocks.get_mut(index) {
             Some(Block::Conflict(conflict)) => {
                 conflict.choice = choice;
+                conflict.custom = None;
                 true
             }
             _ => false,
         }
+    }
+
+    /// Replace a conflict with an exact ordered set of lines from the fine
+    /// merge picker. The choice is snapped to the matching whole-side answer
+    /// when there is one, so recipes and the three columns still show it.
+    pub fn set_custom(&mut self, index: usize, lines: Vec<String>) -> bool {
+        let Some(Block::Conflict(conflict)) = self.blocks.get_mut(index) else {
+            return false;
+        };
+        conflict.choice = if lines.is_empty() {
+            Choice::Neither
+        } else if lines == conflict.ours {
+            Choice::Ours
+        } else if lines == conflict.theirs {
+            Choice::Theirs
+        } else if lines == conflict.base && conflict.has_base {
+            Choice::Base
+        } else if lines
+            == conflict
+                .ours
+                .iter()
+                .chain(conflict.theirs.iter())
+                .cloned()
+                .collect::<Vec<_>>()
+        {
+            Choice::Both
+        } else {
+            Choice::Unresolved
+        };
+        conflict.custom = Some(lines);
+        true
     }
 
     /// The text to write. `Unresolved` blocks keep their markers exactly as
@@ -400,7 +462,7 @@ impl File {
                     }
                 }
                 Block::Conflict(conflict) => {
-                    let unresolved = conflict.choice == Choice::Unresolved;
+                    let unresolved = conflict.is_unresolved();
                     if unresolved || keep_markers {
                         let start =
                             marker_line(START_MARKER, &self.ours_label, self.marker_crlf[0]);
@@ -427,14 +489,14 @@ impl File {
                                 emit(&mut out, self.eol, sep, &mut wrote, line);
                             }
                         } else {
-                            for line in chosen_lines(conflict) {
+                            for line in conflict.resolved_lines() {
                                 emit(&mut out, self.eol, sep, &mut wrote, line);
                             }
                         }
                         let end = marker_line(END_MARKER, &self.theirs_label, self.marker_crlf[3]);
                         emit(&mut out, self.eol, sep, &mut wrote, &end);
                     } else {
-                        for line in chosen_lines(conflict) {
+                        for line in conflict.resolved_lines() {
                             emit(&mut out, self.eol, sep, &mut wrote, line);
                         }
                     }
@@ -741,6 +803,42 @@ mid2
         let file = parse(DIFF3);
         assert_eq!(file.render_with_markers(), file.render());
         assert_eq!(file.render_with_markers(), DIFF3);
+    }
+
+    #[test]
+    fn a_custom_line_pick_resolves_and_renders_its_order() {
+        let mut file = parse(TWO_WAY);
+        assert_eq!(file.unresolved(), 1);
+        assert!(file.set_custom(1, vec!["theirs line".to_owned(), "ours line".to_owned()]));
+        assert_eq!(file.unresolved(), 0);
+        assert!(file.is_resolved());
+        assert_eq!(file.render(), "before\ntheirs line\nours line\nafter\n");
+        // Saving a custom pick inside markers still frames the exact lines.
+        assert_eq!(
+            file.render_with_markers(),
+            "before\n<<<<<<< HEAD\ntheirs line\nours line\n>>>>>>> feature\nafter\n"
+        );
+        // A normal whole-side choice replaces the fine pick.
+        assert!(file.choose(1, Choice::Ours));
+        assert_eq!(file.render(), "before\nours line\nafter\n");
+    }
+
+    #[test]
+    fn an_empty_custom_pick_resolves_to_neither() {
+        let mut file = parse(TWO_WAY);
+        assert!(file.set_custom(1, Vec::new()));
+        assert_eq!(file.unresolved(), 0);
+        assert_eq!(file.render(), "before\nafter\n");
+        let Block::Conflict(conflict) = file.block_at(1).expect("block 1") else {
+            panic!("block 1 should be a conflict");
+        };
+        assert_eq!(conflict.choice, Choice::Neither);
+        assert!(
+            conflict
+                .custom
+                .as_deref()
+                .is_some_and(|lines| lines.is_empty())
+        );
     }
 
     #[test]

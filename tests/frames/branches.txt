@@ -1,7 +1,7 @@
- repo — main                                    ⌕ main — repo                                    origin/main  ● watched
+ repo — main                                  ⌕ main — repo                                  origin/main  ○ not watched
  changes  history  branches  stash  merge  graph                                                                       ⚙
 ──────────────────━━━━━━━━━━────────────────────────────────────────────────────────────────────────────────────────────
- local:2  remotes:2  tags:1   / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  p push  P force
+ local:2  remotes:2  tags:1   / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  m merge  b rebase
 ▌ ● main  89b15f8
     feature ↑1 ↓0  90ddd3e
 
@@ -37,4 +37,4 @@
 
 
 
-main   enter checkout  n new  R rename  d delete  u undo  U upstream  p push  f fetch  l pull
+main   enter checkout  n new  R rename  d delete  u undo  U upstream  m merge  b rebase  C compare  p push  P force  f f

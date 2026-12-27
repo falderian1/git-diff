@@ -433,7 +433,9 @@ fn files_report_binary_entries_as_dashes() {
     write(&fixture.root, "blob.bin", "\0\0\0binary");
     fixture.git(&["add", "blob.bin"]);
     let repo = fixture.repo();
-    repo.stash_push(Scope::Staged, None)
+    // This checks numstat parsing for a binary entry; `git stash push --staged`
+    // rejects binary patches on older git (2.39), so use the normal stash.
+    repo.stash_push(Scope::Tracked, None)
         .expect("push the binary");
 
     let files = repo.stash_files("stash@{0}").expect("files should succeed");

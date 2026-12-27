@@ -42,7 +42,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect) {
         draw_legend(frame, app, theme, legend);
     }
 
-    if body.width >= MIN_DETAIL_WIDTH {
+    if body.width >= MIN_DETAIL_WIDTH && !app.zoomed {
         let columns = Layout::horizontal([
             Constraint::Length(list.width),
             Constraint::Length(GUTTER),
@@ -65,7 +65,7 @@ pub fn list_area(app: &App, work: Rect) -> Rect {
         height: work.height.saturating_sub(top),
         ..work
     };
-    if body.width >= MIN_DETAIL_WIDTH {
+    if body.width >= MIN_DETAIL_WIDTH && !app.zoomed {
         let min_detail = 20u16 + GUTTER;
         let width = (body.width as usize * 70 / 100)
             .max(52)
@@ -103,15 +103,42 @@ fn draw_header(frame: &mut Frame, app: &App, theme: Theme, area: Rect) {
     {
         spans.push(Span::styled(format!("  code:{pickaxe}"), theme.modified));
     }
+    if let Some(branch) = &history.filter.branch {
+        spans.push(Span::styled(format!("  ref:{branch}"), theme.modified));
+    }
+    if let Some(range) = &history.filter.range {
+        spans.push(Span::styled(format!("  range:{range}"), theme.modified));
+    }
+    if let Some(since) = &history.filter.since {
+        spans.push(Span::styled(format!("  since:{since}"), theme.modified));
+    }
+    if let Some(until) = &history.filter.until {
+        spans.push(Span::styled(format!("  until:{until}"), theme.modified));
+    }
+    if let Some((start, end)) = history.selected_range() {
+        spans.push(Span::styled(
+            format!(
+                "  range:{} commit{}",
+                end - start + 1,
+                if end == start { "" } else { "s" }
+            ),
+            theme.selected,
+        ));
+    }
     if history.loading {
         spans.push(Span::styled("  loading…", theme.dim));
     } else if !history.exhausted {
         spans.push(Span::styled("  j loads more", theme.dim));
     }
+    if app.zoomed {
+        spans.push(Span::styled("  zoom", theme.modified));
+    }
     let hint = if history.filtered() {
         "  a author  / message  p path  esc clear  enter inspect"
+    } else if app.zoomed {
+        "  enter inspect  a author  / message  p path  B/R/d/D filters  b/t refs  M style  z unzoom  esc back"
     } else {
-        "  enter inspect  a author  / message  p path  b/t branch/tag  esc back"
+        "  enter inspect  a author  / message  p path  B/R/d/D filters  b/t refs  M style  z zoom  esc back"
     };
     spans.push(Span::styled(hint, theme.dim));
     frame.render_widget(Paragraph::new(vec![Line::from(spans)]), area);
@@ -199,6 +226,28 @@ fn draw_legend(frame: &mut Frame, app: &App, theme: Theme, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+pub fn row_height(app: &App, index: usize) -> usize {
+    if app
+        .history
+        .graph
+        .rows
+        .get(index)
+        .is_some_and(|row| row_has_connector(app, row))
+    {
+        2
+    } else {
+        1
+    }
+}
+
+fn row_has_connector(app: &App, row: &crate::history::graph::Row) -> bool {
+    if app.config.graph_style == crate::config::GraphStyle::Diagonal {
+        !row.diagonal_connectors.is_empty()
+    } else {
+        !row.connectors.is_empty()
+    }
+}
+
 fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     let theme = app.theme;
     // Rows are either one line (commit only) or two (commit + connector).
@@ -206,6 +255,12 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     // the exact variable-height window is laid out below.
     let min_height = (area.height as usize / 2).max(1);
     app.history.ensure_visible(min_height);
+    let diagonal = app.config.graph_style == crate::config::GraphStyle::Diagonal;
+    let lane_width = if diagonal {
+        crate::history::graph::DIAGONAL_LANE_WIDTH
+    } else {
+        crate::history::graph::LANE_WIDTH
+    };
     let history = &app.history;
 
     if let Some(error) = &history.error {
@@ -237,7 +292,14 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
     }
 
     let selected_lane = history.graph.rows.get(history.selected).map(|row| row.lane);
+    let graph_width = if diagonal {
+        history.graph.diagonal_width
+    } else {
+        history.graph.width
+    };
+    let lane_count = graph_width.div_ceil(lane_width);
     let mut lines = Vec::with_capacity(area.height as usize);
+    let mut lane_hits: Vec<(Rect, usize)> = Vec::new();
     let mut shown = 0usize;
     let mut used = 0usize;
     let budget = area.height as usize;
@@ -246,10 +308,25 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
             .graph
             .rows
             .get(index)
-            .is_some_and(|row| !row.connectors.is_empty());
+            .is_some_and(|row| row_has_connector(app, row));
         let height = if connector { 2 } else { 1 };
         if used + height > budget {
             break;
+        }
+        for lane in 0..lane_count {
+            let x = area.x.saturating_add(1 + (lane * lane_width) as u16);
+            if x < area.x + area.width {
+                let room = (area.x + area.width - x) as usize;
+                lane_hits.push((
+                    Rect {
+                        x,
+                        y: area.y + used as u16,
+                        width: room.min(lane_width) as u16,
+                        height: height as u16,
+                    },
+                    lane,
+                ));
+            }
         }
         let selected = index == history.selected;
         lines.push(commit_line(app, index, area.width, selected, selected_lane));
@@ -260,7 +337,11 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         shown += 1;
     }
     app.history_height = shown.max(1);
+    let offset = history.offset;
+    let total = history.commits.len();
     frame.render_widget(Paragraph::new(lines), area);
+    app.hit_graph_lanes.extend(lane_hits);
+    crate::ui::layout::draw_scrollbar(frame, area, offset, shown.max(1), total, &theme);
 }
 
 /// Style graph cells by lane. The selected commit's lane stays bright while
@@ -270,6 +351,8 @@ fn graph_cells_spans(
     cells: &[char],
     node_column: Option<usize>,
     selected_lane: Option<usize>,
+    lane_width: usize,
+    hover_lane: Option<usize>,
 ) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut run = String::new();
@@ -280,16 +363,24 @@ fn graph_cells_spans(
             return;
         }
         let base = lane_style(theme, lane);
-        let style = match (selected_lane == Some(lane), node) {
+        let selected = selected_lane == Some(lane);
+        let hovered = hover_lane == Some(lane);
+        let style = match (selected || hovered, node) {
             (true, true) => base.add_modifier(Modifier::BOLD),
-            (true, false) => base,
+            (true, false) => {
+                if hovered && !selected {
+                    base.add_modifier(Modifier::UNDERLINED)
+                } else {
+                    base
+                }
+            }
             (false, true) => base,
             (false, false) => base.add_modifier(Modifier::DIM),
         };
         spans.push(Span::styled(std::mem::take(run), style));
     };
     for (column, cell) in cells.iter().enumerate() {
-        let lane = column / crate::history::graph::LANE_WIDTH;
+        let lane = column / lane_width;
         let node = node_column == Some(column) && *cell == crate::history::graph::NODE;
         if !run.is_empty() && (lane != run_lane || node != run_node) {
             flush(&mut spans, &mut run, run_lane, run_node);
@@ -314,25 +405,49 @@ fn commit_line(
     let Some(commit) = history.commits.get(index) else {
         return Line::default();
     };
+    let in_range = history
+        .selected_range()
+        .is_some_and(|(start, end)| index >= start && index <= end);
     let mut spans: Vec<Span<'static>> = vec![if selected {
         Span::styled("▌", theme.cursor_bar)
+    } else if in_range {
+        Span::styled("▪", theme.modified)
     } else {
         Span::raw(" ")
     }];
 
     let row = history.graph.rows.get(index);
     let mut graph_cells = 0usize;
+    let diagonal = app.config.graph_style == crate::config::GraphStyle::Diagonal;
     if let Some(row) = row {
-        spans.extend(graph_cells_spans(
-            theme,
-            &row.cells,
-            Some(row.node_column()),
-            selected_lane,
-        ));
-        graph_cells = history.graph.width.max(row.cells.len());
-        let pad = graph_cells.saturating_sub(row.cells.len());
-        if pad > 0 {
-            spans.push(Span::raw(" ".repeat(pad)));
+        if diagonal {
+            spans.extend(graph_cells_spans(
+                theme,
+                &row.diagonal_cells,
+                Some(row.diagonal_node_column()),
+                selected_lane,
+                crate::history::graph::DIAGONAL_LANE_WIDTH,
+                app.hover_lane,
+            ));
+            graph_cells = history.graph.diagonal_width.max(row.diagonal_cells.len());
+            let pad = graph_cells.saturating_sub(row.diagonal_cells.len());
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
+        } else {
+            spans.extend(graph_cells_spans(
+                theme,
+                &row.cells,
+                Some(row.node_column()),
+                selected_lane,
+                crate::history::graph::LANE_WIDTH,
+                app.hover_lane,
+            ));
+            graph_cells = history.graph.width.max(row.cells.len());
+            let pad = graph_cells.saturating_sub(row.cells.len());
+            if pad > 0 {
+                spans.push(Span::raw(" ".repeat(pad)));
+            }
         }
     }
     // Every row's subject starts after the widest lane, so the text column
@@ -379,15 +494,26 @@ fn connector_line(app: &App, index: usize, selected_lane: Option<usize>) -> Line
     let Some(row) = history.graph.rows.get(index) else {
         return Line::default();
     };
-    if row.connectors.is_empty() {
+    let diagonal = app.config.graph_style == crate::config::GraphStyle::Diagonal;
+    let (cells, lane_width) = if diagonal {
+        (
+            &row.diagonal_connectors,
+            crate::history::graph::DIAGONAL_LANE_WIDTH,
+        )
+    } else {
+        (&row.connectors, crate::history::graph::LANE_WIDTH)
+    };
+    if cells.is_empty() {
         return Line::default();
     }
     let mut spans = vec![Span::raw(" ")];
     spans.extend(graph_cells_spans(
         theme,
-        &row.connectors,
+        cells,
         None,
         selected_lane,
+        lane_width,
+        app.hover_lane,
     ));
     Line::from(spans)
 }
@@ -492,6 +618,25 @@ fn draw_detail(frame: &mut Frame, app: &mut App, area: Rect) {
                 },
                 joined,
                 "the refs",
+            ));
+        }
+    }
+    if let Some(base) = &app.web_base {
+        let link = crate::history::web_link(base, commit);
+        let start = lines.len();
+        push_field(&mut lines, "link", &link, width, &theme, theme.title);
+        let end = lines.len();
+        let y = area.y + start as u16;
+        let height = (end - start).min((area.y + area.height).saturating_sub(y) as usize);
+        if height > 0 {
+            copies.push((
+                Rect {
+                    y,
+                    height: height as u16,
+                    ..area
+                },
+                link,
+                "the commit link",
             ));
         }
     }

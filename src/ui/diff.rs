@@ -869,10 +869,15 @@ fn pane_chunk(
         _ => Source::New,
     };
     let segments = diff.styles.line(source, side.source.0, side.source.1);
+    let emphasis: &[std::ops::Range<usize>] = if diff.word_emphasis {
+        &side.emphasis
+    } else {
+        &[]
+    };
     let text = text_spans(
         &side.text,
         &segments,
-        &side.emphasis,
+        emphasis,
         base,
         theme,
         chunk * room,
@@ -886,6 +891,17 @@ fn pane_chunk(
     spans.extend(text);
     let used = gutter_used(numbers, true) + text_width;
     let padding = (width as usize).saturating_sub(used);
+    let mut padding = padding;
+    if first && let Some(blame) = blame_annotation(diff, side) {
+        let room = padding.saturating_sub(1);
+        let clipped = clip_annotation(&blame, room);
+        let clipped_width = clipped.width();
+        if clipped_width > 0 && clipped_width <= padding {
+            spans.push(Span::styled(" ".repeat(padding - clipped_width), base));
+            spans.push(Span::styled(clipped, theme.faint.patch(base)));
+            padding = 0;
+        }
+    }
     if padding > 0 {
         spans.push(Span::styled(" ".repeat(padding), base));
     }
@@ -979,10 +995,54 @@ fn pane(
     // The wash runs to the pane edge, which is what makes a block read as a
     // block rather than as coloured text.
     let padding = room.saturating_sub(text_width);
+    let mut padding = padding;
+    if let Some(blame) = blame_annotation(diff, side) {
+        let space = padding.saturating_sub(1);
+        let clipped = clip_annotation(&blame, space);
+        let clipped_width = clipped.width();
+        if clipped_width > 0 && clipped_width <= padding {
+            spans.push(Span::styled(" ".repeat(padding - clipped_width), base));
+            spans.push(Span::styled(clipped, theme.faint.patch(base)));
+            padding = 0;
+        }
+    }
     if padding > 0 {
         spans.push(Span::styled(" ".repeat(padding), base));
     }
     spans
+}
+
+/// Annotation for one line: only the new-side file has a blame line.
+fn blame_annotation(diff: &DiffState, side: &Side) -> Option<String> {
+    if !diff.inline_blame || side.kind == LineKind::Del {
+        return None;
+    }
+    let line = side.no? as usize;
+    let blame = diff.blame_lines.iter().find(|blame| blame.line == line)?;
+    let author: String = blame.author.chars().take(12).collect();
+    Some(format!("{author} · {}", crate::history::short(&blame.oid)))
+}
+
+fn clip_annotation(text: &str, room: usize) -> String {
+    if room < 4 || text.width() <= room {
+        return if text.width() <= room {
+            text.to_owned()
+        } else {
+            String::new()
+        };
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        let width = ch.width().unwrap_or(0);
+        if used + width + 1 > room {
+            break;
+        }
+        out.push(ch);
+        used += width;
+    }
+    out.push('…');
+    out
 }
 
 /// One line of text as styled spans: syntax colours, word emphasis, pan and

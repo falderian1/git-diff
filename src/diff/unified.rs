@@ -119,6 +119,64 @@ impl FilePatch {
     pub fn syntax_path(&self) -> &str {
         self.display_path()
     }
+
+    /// Rebuild a unified diff for copying to the clipboard or a patch file.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        let old = self.old_path.as_deref().unwrap_or(self.display_path());
+        let new = self.new_path.as_deref().unwrap_or(self.display_path());
+        out.push_str(&format!("diff --git a/{old} b/{new}\n"));
+        if self.binary {
+            out.push_str(&format!("Binary files a/{old} and b/{new} differ\n"));
+            return out;
+        }
+        out.push_str(&format!("--- a/{old}\n+++ b/{new}\n"));
+        for hunk in &self.hunks {
+            out.push_str(&hunk.header());
+            out.push('\n');
+            for line in &hunk.lines {
+                match line.kind {
+                    LineKind::Add => out.push('+'),
+                    LineKind::Del => out.push('-'),
+                    LineKind::Context => out.push(' '),
+                    LineKind::NoNewline => {
+                        out.push_str("\\ No newline at end of file\n");
+                        continue;
+                    }
+                }
+                out.push_str(&line.text);
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// Rebuild just one hunk as a standalone patch, for copying the block
+    /// under the diff cursor.
+    pub fn render_hunk(&self, index: usize) -> Option<String> {
+        let hunk = self.hunks.get(index)?;
+        let old = self.old_path.as_deref().unwrap_or(self.display_path());
+        let new = self.new_path.as_deref().unwrap_or(self.display_path());
+        let mut out = String::new();
+        out.push_str(&format!("diff --git a/{old} b/{new}\n"));
+        out.push_str(&format!("--- a/{old}\n+++ b/{new}\n"));
+        out.push_str(&hunk.header());
+        out.push('\n');
+        for line in &hunk.lines {
+            match line.kind {
+                LineKind::Add => out.push('+'),
+                LineKind::Del => out.push('-'),
+                LineKind::Context => out.push(' '),
+                LineKind::NoNewline => {
+                    out.push_str("\\ No newline at end of file\n");
+                    continue;
+                }
+            }
+            out.push_str(&line.text);
+            out.push('\n');
+        }
+        Some(out)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

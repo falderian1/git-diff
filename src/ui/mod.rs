@@ -10,10 +10,15 @@ pub mod history;
 pub mod jump;
 pub mod layout;
 pub mod merge;
+pub mod messages;
 pub mod palette;
+pub mod range_patch;
+pub mod recipes;
+pub mod reflog;
 pub mod repos;
 pub mod settings;
 pub mod stash;
+pub mod workspace;
 pub mod worktree;
 
 pub use layout::draw;

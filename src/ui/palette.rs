@@ -77,6 +77,11 @@ pub const COMMANDS: &[Command] = &[
         keys: &["1", "/"],
     },
     Command {
+        label: "filter history by selected commit author",
+        shown: "A",
+        keys: &["2", "shift-a"],
+    },
+    Command {
         label: "fetch",
         shown: "3 f",
         keys: &["3", "f"],
@@ -95,6 +100,36 @@ pub const COMMANDS: &[Command] = &[
         label: "undo last commit",
         shown: "ctrl-z",
         keys: &["ctrl-z"],
+    },
+    Command {
+        label: "redo last undo",
+        shown: "ctrl-y",
+        keys: &["1", "ctrl-y"],
+    },
+    Command {
+        label: "history of selected file",
+        shown: "L",
+        keys: &["1", "shift-l"],
+    },
+    Command {
+        label: "copy selected stash patch",
+        shown: "4 P",
+        keys: &["4", "shift-p"],
+    },
+    Command {
+        label: "compare selected ref with HEAD",
+        shown: "3 C",
+        keys: &["3", "shift-c"],
+    },
+    Command {
+        label: "stash with message",
+        shown: "4 m",
+        keys: &["4", "m"],
+    },
+    Command {
+        label: "new branch from stash",
+        shown: "4 b",
+        keys: &["4", "b"],
     },
     Command {
         label: "blame file",

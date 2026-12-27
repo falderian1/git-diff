@@ -195,6 +195,30 @@ impl Model {
             .find(|index| matches(&self.rows[*index]))
             .or_else(|| (0..from.min(self.rows.len())).find(|index| matches(&self.rows[*index])))
     }
+
+    /// Search backwards from `from`, wrapping once.
+    pub fn find_back(&self, needle: &str, from: usize) -> Option<usize> {
+        if needle.is_empty() || self.rows.is_empty() {
+            return None;
+        }
+        let matches = |row: &Row| match row {
+            Row::Line { left, right } => [left, right]
+                .into_iter()
+                .flatten()
+                .any(|side| side.text.contains(needle)),
+            Row::Note(text) => text.contains(needle),
+        };
+        let last = self.rows.len() - 1;
+        let start = from.min(last);
+        (0..=start)
+            .rev()
+            .find(|index| matches(&self.rows[*index]))
+            .or_else(|| {
+                (start + 1..=last)
+                    .rev()
+                    .find(|index| matches(&self.rows[*index]))
+            })
+    }
 }
 
 /// Build the rows for one view of a patch.

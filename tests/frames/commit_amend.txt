@@ -1,4 +1,4 @@
- repo — main                                          ⌕ main — repo                                           ● watched
+ repo — main                                        ⌕ main — repo                                         ○ not watched
  changes 5  history  branches  stash  merge  graph                                                                     ⚙
 ━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
  SOURCE CONTROL  AMEND               ⟳   Cargo.toml (Working Tree) ×
@@ -37,4 +37,4 @@
 
 
  esc cancel  signoff: off
-Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help
+Cargo.toml   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  L history  / filter  f2 help

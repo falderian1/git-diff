@@ -31,6 +31,10 @@ const HORIZONTAL: char = '┈';
 /// the next lane starts.
 pub const LANE_WIDTH: usize = 3;
 
+/// Compact visual columns per lane in the diagonal graph style: the lane
+/// column plus one diagonal stroke column.
+pub const DIAGONAL_LANE_WIDTH: usize = 2;
+
 /// One commit as the graph needs it: an id and the ids of its parents.
 #[derive(Debug, Clone, Copy)]
 pub struct Node<'a> {
@@ -48,12 +52,23 @@ pub struct Row {
     /// Connector row directly below the commit: routing strokes and vertical
     /// lanes leaving it. Empty when nothing continues below.
     pub connectors: Vec<char>,
+    /// Commit row for the optional diagonal style, with lanes two columns
+    /// apart and `|` for vertical strokes.
+    pub diagonal_cells: Vec<char>,
+    /// Connector row for the diagonal style: `\`, `/` and `|` strokes that
+    /// open, close and carry branches across the row.
+    pub diagonal_connectors: Vec<char>,
 }
 
 impl Row {
     /// Visual column of this row's commit dot.
     pub fn node_column(&self) -> usize {
         self.lane * LANE_WIDTH
+    }
+
+    /// Visual column of the commit dot in the diagonal style.
+    pub fn diagonal_node_column(&self) -> usize {
+        self.lane * DIAGONAL_LANE_WIDTH
     }
 }
 
@@ -62,6 +77,8 @@ impl Row {
 pub struct Graph {
     pub rows: Vec<Row>,
     pub width: usize,
+    /// Width to reserve for the diagonal graph style.
+    pub diagonal_width: usize,
 }
 
 const UP: u8 = 1;
@@ -101,6 +118,7 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
     let mut lanes: Vec<Option<String>> = Vec::new();
     let mut rows = Vec::with_capacity(nodes.len());
     let mut width = 0usize;
+    let mut diagonal_width = 0usize;
 
     for node in nodes {
         // Lanes arriving from the row above, before this commit reserves one.
@@ -292,15 +310,75 @@ pub fn build(nodes: &[Node<'_>]) -> Graph {
             connectors.clear();
         }
 
+        // Diagonal style: the same graph with one stroke column between lanes,
+        // so openings become `|\` and joins become `|/` like `git log --graph`.
+        let diagonal_columns = (lane_count - 1) * DIAGONAL_LANE_WIDTH + 1;
+        let diagonal_node = lane * DIAGONAL_LANE_WIDTH;
+        let mut diagonal_cells: Vec<char> = (0..diagonal_columns)
+            .map(|column| {
+                if column == diagonal_node {
+                    NODE
+                } else if column % DIAGONAL_LANE_WIDTH == 0
+                    && before
+                        .get(column / DIAGONAL_LANE_WIDTH)
+                        .is_some_and(Option::is_some)
+                {
+                    '|'
+                } else {
+                    ' '
+                }
+            })
+            .collect();
+        while diagonal_cells.last() == Some(&' ') {
+            diagonal_cells.pop();
+        }
+        if diagonal_cells.is_empty() {
+            diagonal_cells.push(NODE);
+        }
+        let mut diagonal_connectors = vec![' '; diagonal_columns];
+        let lane_bits = |index: usize| -> u8 { bits.get(index * LANE_WIDTH).copied().unwrap_or(0) };
+        for index in 0..lane_count {
+            let b = lane_bits(index);
+            if b & UP != 0 && b & DOWN != 0 {
+                diagonal_connectors[index * DIAGONAL_LANE_WIDTH] = '|';
+            }
+        }
+        for index in 0..lane_count.saturating_sub(1) {
+            let left = lane_bits(index);
+            let right = lane_bits(index + 1);
+            if left & RIGHT != 0 && right & LEFT != 0 {
+                let stroke = if right & UP != 0 { '/' } else { '\\' };
+                diagonal_connectors[index * DIAGONAL_LANE_WIDTH + 1] = stroke;
+            }
+        }
+        while diagonal_connectors.last() == Some(&' ') {
+            diagonal_connectors.pop();
+        }
+        if diagonal_connectors
+            .iter()
+            .all(|glyph| *glyph == '|' || *glyph == ' ')
+        {
+            diagonal_connectors.clear();
+        }
+
         width = width.max(cells.len()).max(connectors.len());
+        diagonal_width = diagonal_width
+            .max(diagonal_cells.len())
+            .max(diagonal_connectors.len());
         rows.push(Row {
             lane,
             cells,
             connectors,
+            diagonal_cells,
+            diagonal_connectors,
         });
     }
 
-    Graph { rows, width }
+    Graph {
+        rows,
+        width,
+        diagonal_width,
+    }
 }
 
 #[cfg(test)]
@@ -330,6 +408,22 @@ mod tests {
             .rows
             .iter()
             .map(|row| row.connectors.iter().collect())
+            .collect()
+    }
+
+    fn diagonal_cells(graph: &Graph) -> Vec<String> {
+        graph
+            .rows
+            .iter()
+            .map(|row| row.diagonal_cells.iter().collect())
+            .collect()
+    }
+
+    fn diagonal_connections(graph: &Graph) -> Vec<String> {
+        graph
+            .rows
+            .iter()
+            .map(|row| row.diagonal_connectors.iter().collect())
             .collect()
     }
 
@@ -558,5 +652,21 @@ mod tests {
         // inherits the lane; the loop this guards against is a lane pointing
         // back at the row above it.
         assert_eq!(cells(&graph), vec!["●", "●"]);
+    }
+
+    #[test]
+    fn diagonal_style_uses_multirow_ascii_connectors() {
+        let graph = graph(&[("a", &["b", "c"]), ("b", &["d"]), ("c", &["d"]), ("d", &[])]);
+        assert_eq!(diagonal_cells(&graph), vec!["●", "● |", "| ●", "●"]);
+        assert_eq!(diagonal_connections(&graph), vec!["|\\", "", "|/", ""]);
+        assert_eq!(graph.diagonal_width, 3);
+    }
+
+    #[test]
+    fn diagonal_style_keeps_a_linear_history_in_one_column() {
+        let graph = graph(&[("a", &["b"]), ("b", &["c"]), ("c", &[])]);
+        assert_eq!(diagonal_cells(&graph), vec!["●", "●", "●"]);
+        assert!(diagonal_connections(&graph).iter().all(String::is_empty));
+        assert_eq!(graph.diagonal_width, 1);
     }
 }

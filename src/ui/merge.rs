@@ -16,7 +16,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block as Widget, Borders, Paragraph};
 
 use crate::app::Resolver;
-use crate::merge::{Choice, Conflict};
+use crate::merge::{Choice, Conflict, FineMerge, FineSource, ResultEditor};
 use crate::term::theme::Theme;
 use crate::ui::layout::{GUTTER, plain_divider as divider};
 
@@ -80,6 +80,28 @@ pub fn draw(
         height: footer,
         ..inner
     };
+    if let Some(editor) = &resolver.editor {
+        draw_result_editor(frame, editor, theme, body);
+        draw_inner_footer(
+            frame,
+            inner,
+            footer,
+            "type to edit  enter newline  ctrl+s / f5 apply  esc cancel",
+            theme,
+        );
+        return;
+    }
+    if let Some(fine) = &resolver.fine {
+        draw_fine_merge(frame, fine, theme, body);
+        draw_inner_footer(
+            frame,
+            inner,
+            footer,
+            "j/k line  space pick  J/K order  o ours  t theirs  b both  r base  x clear  a all  enter apply  esc cancel",
+            theme,
+        );
+        return;
+    }
     // Below this width three columns of code are not columns, they are
     // confetti: the base pane folds away and the two sides share the screen.
     // The conflict itself is still readable, and the resolution keys are the
@@ -119,18 +141,11 @@ pub fn draw(
     }
 
     let keys = if resolver.unresolved() == 0 {
-        "j/k block  o ours  t theirs  b both  x neither  r base  u undo  s save  m save+stage  c continue  q quit"
+        "j/k block  v range  w words  o ours  t theirs  b both  x neither  r base  u undo  s save  m stage  f fine  E result  R recipe  A recipes  c continue  q quit"
     } else {
-        "j/k block  o ours  t theirs  b both  x neither  r base  u undo  s save  m save+stage  a abort  q quit"
+        "j/k block  v range  w words  o ours  t theirs  b both  x neither  r base  u undo  s save  m stage  f fine  E result  R recipe  A recipes  a abort  q quit"
     };
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(keys, theme.dim))),
-        Rect {
-            y: inner.y + footer,
-            height: 1,
-            ..inner
-        },
-    );
+    draw_inner_footer(frame, inner, footer, keys, theme);
     let clickable: [(&str, crate::app::MouseAction); 10] = [
         ("o ours", crate::app::MouseAction::MergeChoice(Choice::Ours)),
         (
@@ -165,6 +180,132 @@ pub fn draw(
             }
         }
     }
+}
+
+/// The one-line hint inside the resolver border.
+fn draw_inner_footer(frame: &mut Frame, inner: Rect, footer: u16, keys: &str, theme: &Theme) {
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(keys.to_owned(), theme.dim))),
+        Rect {
+            y: inner.y + footer,
+            height: 1,
+            ..inner
+        },
+    );
+}
+
+/// Full-width line picker: every candidate line from the three sides, with a
+/// checkbox or its 1-based result position, and the cursor on the current row.
+fn draw_fine_merge(frame: &mut Frame, fine: &FineMerge, theme: &Theme, area: Rect) {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut selected_top = 0usize;
+    for (index, line) in fine.lines.iter().enumerate() {
+        let selected = index == fine.cursor;
+        if selected {
+            selected_top = lines.len();
+        }
+        let prefix = if selected { "▌ " } else { "  " };
+        let check = match fine.order_position(index) {
+            Some(position) => format!("[{position}] "),
+            None => "[ ] ".to_owned(),
+        };
+        let source = format!("{:<7}", line.source.label());
+        let source_style = match line.source {
+            FineSource::Ours => theme.added,
+            FineSource::Base => theme.dim,
+            FineSource::Theirs => theme.modified,
+        };
+        let mut spans = vec![
+            Span::styled(prefix, if selected { theme.selected } else { theme.dim }),
+            Span::styled(
+                check,
+                if fine.order_position(index).is_some() {
+                    theme.title
+                } else {
+                    theme.dim
+                },
+            ),
+            Span::styled(source, source_style),
+            Span::styled(line.text.clone(), Style::default()),
+        ];
+        if selected {
+            for span in &mut spans {
+                span.style = theme.selected;
+            }
+        }
+        lines.push(Line::from(spans));
+    }
+    if lines.is_empty() {
+        lines.push(Line::from(Span::styled(
+            "  (no lines on any side — enter resolves to neither)",
+            theme.dim,
+        )));
+    }
+    let height = area.height as usize;
+    let scroll = selected_top.saturating_sub(height.saturating_sub(1) / 2);
+    frame.render_widget(
+        Paragraph::new(lines).scroll((scroll.min(u16::MAX as usize) as u16, 0)),
+        area,
+    );
+}
+
+/// Full-width editable result with line numbers and a visible cursor cell.
+fn draw_result_editor(frame: &mut Frame, editor: &ResultEditor, theme: &Theme, area: Rect) {
+    if area.height == 0 || area.width == 0 {
+        return;
+    }
+    let height = area.height as usize;
+    let scroll = editor.line.saturating_sub(height.saturating_sub(1));
+    let number_width = (editor.lines.len().max(1).to_string().len() + 1) as u16;
+    let text_width = area.width.saturating_sub(number_width).saturating_sub(1) as usize;
+    let pan = if editor.col >= text_width && text_width > 0 {
+        editor.col - text_width + 1
+    } else {
+        0
+    };
+    let mut lines: Vec<Line> = Vec::with_capacity(height);
+    for (offset, text) in editor.lines.iter().skip(scroll).take(height).enumerate() {
+        let number = scroll + offset + 1;
+        let mut spans = vec![
+            Span::styled(
+                format!("{number:>width$} ", width = number_width as usize - 1),
+                theme.dim,
+            ),
+            Span::raw(" "),
+        ];
+        let chars: Vec<char> = text.chars().collect();
+        if number - 1 == editor.line {
+            let cursor = editor.col.min(chars.len());
+            let before: String = chars
+                .iter()
+                .skip(pan)
+                .take(cursor.saturating_sub(pan))
+                .collect();
+            if !before.is_empty() {
+                spans.push(Span::raw(before));
+            }
+            if cursor < chars.len() {
+                spans.push(Span::styled(
+                    chars[cursor].to_string(),
+                    theme.selected.add_modifier(Modifier::REVERSED),
+                ));
+                let after: String = chars.iter().skip(cursor + 1).collect();
+                if !after.is_empty() {
+                    spans.push(Span::raw(after));
+                }
+            } else if text_width > 0 {
+                spans.push(Span::styled(
+                    " ",
+                    theme.selected.add_modifier(Modifier::REVERSED),
+                ));
+            }
+        } else {
+            let visible: String = chars.iter().skip(pan).collect();
+            spans.push(Span::raw(visible));
+        }
+        lines.push(Line::from(spans));
+    }
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn draw_side(
@@ -216,7 +357,10 @@ fn draw_side(
                 let chosen = wins(conflict.choice, side);
                 // Only the block under the cursor is painted; the rest stay
                 // readable but quiet, so a 20-block file is still scannable.
-                let base = if position == resolver.selected {
+                let in_range = resolver
+                    .selected_range()
+                    .is_some_and(|(start, end)| position >= start && position <= end);
+                let base = if position == resolver.selected || in_range {
                     Style::default().add_modifier(Modifier::BOLD)
                 } else {
                     theme.dim
@@ -237,8 +381,51 @@ fn draw_side(
                         theme.dim,
                     )));
                 }
-                for text in lines {
-                    rendered.push(Line::from(Span::styled(text.clone(), style)));
+                for (line_index, text) in lines.iter().enumerate() {
+                    if resolver.word_emphasis {
+                        let (other, ranges) = match side {
+                            Side::Ours => {
+                                let other = conflict.theirs.get(line_index).map(String::as_str);
+                                let regions = other
+                                    .map(|other| {
+                                        let (ours, _) = crate::diff::word::emphasis(text, other);
+                                        ours
+                                    })
+                                    .unwrap_or_default();
+                                (other, regions)
+                            }
+                            Side::Theirs => {
+                                let other = conflict.ours.get(line_index).map(String::as_str);
+                                let regions = other
+                                    .map(|other| {
+                                        let (_, theirs) = crate::diff::word::emphasis(other, text);
+                                        theirs
+                                    })
+                                    .unwrap_or_default();
+                                (other, regions)
+                            }
+                            Side::Base => {
+                                let other = conflict.ours.get(line_index).map(String::as_str);
+                                let regions = other
+                                    .map(|other| {
+                                        let (base, _) = crate::diff::word::emphasis(text, other);
+                                        base
+                                    })
+                                    .unwrap_or_default();
+                                (other, regions)
+                            }
+                        };
+                        let _ = other;
+                        rendered.push(Line::from(emphasized_spans(
+                            text,
+                            &ranges,
+                            style,
+                            theme,
+                            line_index == 0 && chosen,
+                        )));
+                    } else {
+                        rendered.push(Line::from(Span::styled(text.clone(), style)));
+                    }
                 }
                 ranges.push((position, start_line, rendered.len()));
                 position += 1;
@@ -277,6 +464,39 @@ fn draw_side(
     }
     let paragraph = Paragraph::new(rendered).scroll((scroll.min(u16::MAX as usize) as u16, 0));
     frame.render_widget(paragraph, inner);
+}
+
+/// Split a line into spans, underlining/bolding the word-diff ranges.
+fn emphasized_spans(
+    text: &str,
+    ranges: &[std::ops::Range<usize>],
+    base: Style,
+    theme: &Theme,
+    strong: bool,
+) -> Vec<Span<'static>> {
+    if ranges.is_empty() {
+        return vec![Span::styled(text.to_owned(), base)];
+    }
+    let mut spans = Vec::new();
+    let mut cursor = 0usize;
+    for range in ranges {
+        if range.start > cursor {
+            spans.push(Span::styled(text[cursor..range.start].to_owned(), base));
+        }
+        let end = range.end.min(text.len());
+        if end > range.start {
+            let mut style = base.add_modifier(Modifier::BOLD | Modifier::UNDERLINED);
+            if strong {
+                style = style.fg(theme.modified.fg.unwrap_or_default());
+            }
+            spans.push(Span::styled(text[range.start..end].to_owned(), style));
+        }
+        cursor = cursor.max(end);
+    }
+    if cursor < text.len() {
+        spans.push(Span::styled(text[cursor..].to_owned(), base));
+    }
+    spans
 }
 
 /// Did this block resolve to this side? `Both` keeps two columns lit because

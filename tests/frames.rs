@@ -276,11 +276,15 @@ fn session_state_survives_a_restart() {
     let cli = Cli {
         path: fixture.root.clone(),
         frame: false,
+        json: false,
         keys: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: Some(config.clone()),
         no_config: false,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
 
     let saved = git_diff::session::Session {
@@ -326,11 +330,15 @@ fn app_without_overrides(root: &Path) -> App {
     let cli = Cli {
         path: root.to_path_buf(),
         frame: true,
+        json: false,
         keys: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
         no_config: true,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     App::new(
         Repo::discover(root).expect("fixture should be a repository"),
@@ -343,11 +351,15 @@ fn render_with(root: &Path, keys: Option<&str>, adjust: impl FnOnce(&mut Cli)) -
     let mut cli = Cli {
         path: root.to_path_buf(),
         frame: true,
+        json: false,
         keys: keys.map(str::to_owned),
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
         no_config: true,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     adjust(&mut cli);
     let repo = Repo::discover(root).expect("fixture should be a repository");
@@ -478,11 +490,15 @@ fn the_commit_inspector_paints_syntax_colours() {
     let cli = Cli {
         path: root.clone(),
         frame: false,
+        json: false,
         keys: None,
         color: Some(ColorMode::Always),
         no_syntax: false,
         config: None,
         no_config: true,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     let mut app = App::new(Repo::discover(&root).expect("repo"), &cli).expect("app");
     // This test asserts the RGB syntax palette; the default theme follows the
@@ -1482,11 +1498,15 @@ fn settings_are_written_to_the_file_they_came_from() {
     let cli = Cli {
         path: fixture.root.clone(),
         frame: false,
+        json: false,
         keys: None,
         color: None,
         no_syntax: false,
         config: Some(path.clone()),
         no_config: false,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let mut app = git_diff::App::new(repo, &cli).expect("app");
@@ -1508,6 +1528,7 @@ fn a_broken_settings_file_warns_instead_of_refusing_to_start() {
     let cli = Cli {
         path: fixture.root.clone(),
         frame: false,
+        json: false,
         // No keys: a keypress clears the notice by design, and the notice is
         // the thing under test. `--frame` ignores settings files by contract,
         // so the broken file is read through the normal app path.
@@ -1516,6 +1537,9 @@ fn a_broken_settings_file_warns_instead_of_refusing_to_start() {
         no_syntax: false,
         config: Some(path),
         no_config: false,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let frame = git_diff::render_frame(&cli, repo).expect("frame");
@@ -3191,6 +3215,34 @@ fn graph_merge_connector_rows_align_under_the_node_column() {
         "the legend should name both lanes:\n{frame}"
     );
     assert_snapshot("graph_merge.txt", &frame);
+}
+
+#[test]
+fn graph_diagonal_style_draws_multirow_connectors_and_zoom_fills_pane() {
+    let fixture = merge_graph_repo();
+    let frame = render(&fixture.root, Some("6,M"));
+    assert!(
+        frame.contains("|\\") && frame.contains("|/"),
+        "diagonal style should draw ascii merge and join connectors:\n{frame}"
+    );
+    assert!(
+        !frame.contains("├┈┈╮"),
+        "diagonal style should not keep compact rounded corners:\n{frame}"
+    );
+    assert!(
+        frame.contains("● HEAD→main") && frame.contains("● feature"),
+        "the lane legend still names both branches:\n{frame}"
+    );
+
+    let zoomed = render(&fixture.root, Some("6,z"));
+    assert!(
+        zoomed.contains("zoom"),
+        "the zoom chip is missing:\n{zoomed}"
+    );
+    assert!(
+        !zoomed.contains("commit details"),
+        "zooming the graph should hide the detail column:\n{zoomed}"
+    );
 }
 
 #[test]

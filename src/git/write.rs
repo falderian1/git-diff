@@ -468,6 +468,51 @@ impl Repo {
 
         Ok(oid.trim().to_owned())
     }
+
+    /// The object id of the tree currently recorded in the index. Doing this
+    /// once after an undo snapshots staged content without touching files.
+    pub fn index_tree(&self) -> Result<String, RepoError> {
+        let text = self.git().run_text(&["write-tree"])?;
+        Ok(text.trim().to_owned())
+    }
+
+    /// Restore the commit a soft undo moved HEAD away from, but only while
+    /// HEAD and the staged index are still exactly where that undo left them.
+    /// Moving HEAD forward over unrelated staged edits would turn them into a
+    /// misleading diff, so that case is refused with a sentence instead.
+    pub fn redo_commit(
+        &self,
+        oid: &str,
+        expected_head: Option<&str>,
+        expected_index: &str,
+    ) -> Result<String, RepoError> {
+        let invalid = |message: String| {
+            RepoError::Git(GitError::Spawn {
+                argv: vec!["reset".to_owned(), "--soft".to_owned(), oid.to_owned()],
+                source: io::Error::new(io::ErrorKind::InvalidInput, message),
+            })
+        };
+        let oid = self
+            .resolve_full_rev(oid)
+            .map_err(|_| invalid("the undone commit no longer exists".to_owned()))?;
+        let current = self.resolve_full_rev("HEAD").ok();
+        if current.as_deref() != expected_head {
+            return Err(invalid(
+                "HEAD moved since that undo — redo is no longer available".to_owned(),
+            ));
+        }
+        match self.index_tree() {
+            Ok(index) if index == expected_index => {}
+            _ => {
+                return Err(invalid(
+                    "the index changed since that undo — stage or commit first".to_owned(),
+                ));
+            }
+        }
+        self.git().run_ok(&["reset", "--soft", &oid])?;
+        let short = self.resolve_rev(&oid)?;
+        Ok(format!("redid commit {short}"))
+    }
 }
 
 /// Refuse a path that would join outside the worktree. `merge.rs` validates

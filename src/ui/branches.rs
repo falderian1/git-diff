@@ -86,12 +86,14 @@ fn draw_header(
     } else {
         let hint = match branches.section {
             Section::Local => {
-                "  / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  p push  P force  ?"
+                "  / filter  enter checkout  n new  R rename  d delete  u undo  U upstream  m merge  b rebase  p push  P force  f fetch  l pull  ?"
             }
             Section::Remotes => {
-                "  / filter  f fetch  P prune  n add  R rename  U url  d remove  p push current  ?"
+                "  / filter  f fetch  P prune  l pull  n add  R rename  U url  d remove  p push current  ?"
             }
-            Section::Tags => "  / filter  n new tag  d delete  p push tag  enter explains  ?",
+            Section::Tags => {
+                "  / filter  n new tag  N annotated  enter checkout  d delete  y copy  C compare  p push tag  ?"
+            }
         };
         spans.push(Span::styled(hint, theme.dim));
     }
@@ -147,6 +149,7 @@ fn draw_body(frame: &mut Frame, app: &App, branches: &Branches, theme: &Theme, a
         lines.push(row_line(app, branches, index, selected, area.width));
     }
     frame.render_widget(Paragraph::new(lines), area);
+    crate::ui::layout::draw_scrollbar(frame, area, branches.offset, height, branches.len(), theme);
 }
 
 fn row_line(

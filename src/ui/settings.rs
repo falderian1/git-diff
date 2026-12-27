@@ -66,7 +66,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, selected: usize) {
     let title = if app.can_save {
         " settings  ·  saved as you change them "
     } else {
-        " settings  ·  read only (--no-config or --frame) "
+        " settings  ·  read only (--no-config, --frame or --json) "
     };
     let block = Block::bordered()
         .title(title)
@@ -207,7 +207,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, selected: usize) {
             app.settings_query.trim()
         )
     } else {
-        " space or ←/→ change · j/k move · / search · esc closes · ? keys".to_owned()
+        " space/←/→ change · j/k · / search · R reset · esc closes · ? keys".to_owned()
     };
     let footer_y = inner.y + (lines.len() as u16).min(inner.height.saturating_sub(1));
     if let Some(byte) = footer.find("/ search") {

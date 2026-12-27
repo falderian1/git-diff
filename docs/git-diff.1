@@ -65,13 +65,33 @@ and the only thing it keeps between runs is the settings in SETTINGS below.
 Repository to open. Defaults to the current directory; the nearest enclosing
 repository upward is used.
 .TP
+.BI \-\-repo " PATH"
+Explicit repository target, overriding PATH and the remembered repository.
+.TP
+.B \-\-init
+Run
+.B git init
+at the target (creating it if needed), then open it.
+.TP
+.BI \-\-clone " URL"
+Run
+.B git clone
+into PATH, then open the new repository.
+.TP
 .B \-\-frame
 Render one frame, print it to stdout, exit. Needs no terminal, so it works over
 a pipe, in CI and in tests.
 .TP
+.B \-\-json
+Print the current repository state as pretty JSON and exit. Read-only; works
+with
+.BR \-\-keys .
+.TP
 .BI \-\-keys " KEYS"
 Replay keys before rendering
-.BR \-\-frame .
+.B \-\-frame
+or exporting
+.BR \-\-json .
 Comma separated: single characters plus
 .BR space ,
 .BR enter ,
@@ -101,41 +121,6 @@ or
 The keys are real: replaying
 .B space
 stages a file.
-.TP
-.BI \-\-structure " classic|section-rail|horizontal-band|stacked-workbench"
-How the file lists sit around the patch for this run, overriding the settings
-file.
-.B classic
-is one list beside the patch;
-.B section\-rail
-puts the buckets in a rail with one bucket's files in the column;
-.B horizontal\-band
-puts file chips in a band above a full-width patch; and
-.B stacked\-workbench
-keeps unstaged and staged lists in two permanent panes sharing one cursor.
-.TP
-.BI \-\-chrome " ledger|breadcrumb|signal-deck"
-How the header and footer present places for this run, overriding the settings
-file.
-.B ledger
-is a ruled manifest with the repository and every place, its digit and its
-count;
-.B breadcrumb
-ends a repo/branch path in the current place and lists the full switcher; and
-.B signal\-deck
-draws five pressed keycaps with counts.
-.TP
-.BI \-\-frame\-style " tight|line|air|heavy"
-How the header, body and footer are held apart for this run, overriding the
-settings file.
-.B tight
-uses no air and no rule;
-.B line
-uses one dim rule;
-.B air
-adds a blank row above the rule; and
-.B heavy
-uses an accented double rule.
 .TP
 .BI \-\-color " auto|always|never"
 Colour policy for this run, overriding the settings file.
@@ -173,7 +158,8 @@ syntax colouring,
 file watching,
 the overview minimap (off by default),
 .B colorblind-safe diff mode (symbols and underlines instead of washes)
-and active pane (border, dim or wash).
+and active pane (border, dim or wash), plus word emphasis, fold context,
+inline blame and graph style.
 A change applies at once and is written at once to
 .IR $XDG_CONFIG_HOME/git-diff/config.toml
 (or
@@ -187,7 +173,11 @@ so it survives a restart. The file is TOML with
 .BR watch ,
 .BR focus ,
 .B minimap ,
-.B colorblind
+.B colorblind ,
+.B word_emphasis ,
+.B fold_context ,
+.B inline_blame ,
+.B graph_style
 and an optional
 .B sidebar_width
 set with
@@ -246,7 +236,15 @@ switch place: changes, history, branches, stash, merge, graph.
 .B Ctrl+P
 opens the fuzzy jump for files, commits, refs and commands;
 .B Ctrl+O
-switches between recently opened repositories;
+opens the workspace picker for repositories and submodules (on a submodule row
+.B u
+updates it and
+.B s
+syncs its URL);
+.B Ctrl+PgUp / PgDn
+cycles open workspace tabs;
+.B Ctrl+W
+closes the current workspace tab;
 .B {
 and
 .B }
@@ -293,11 +291,38 @@ discards,
 .B m
 marks,
 .B enter
-opens the diff (an unmerged file opens the resolver).
+opens the diff (an unmerged file opens the resolver),
+.B y
+copies the path and
+.B Y
+copies the whole selected file patch.
+.B Ctrl+Z
+undoes the last commit and
+.B Ctrl+Y
+redoes that undo while HEAD and the index still match.
+.B ]t
+/
+.B [t
+cycle the open editor tabs;
+.B ]f
+/
+.B [f
+step files in an inspector or stash peek too.
+.B B
+blames the file; in the blame view
+.B y
+copies the selected line's commit id,
+.B enter
+opens that commit in the history inspector and
+.B L
+opens the file's history.
+.B L
+opens the history filtered to the selected file's path.
 .PP
 In the history and graph places,
 .B enter
-opens the commit inspector and puts the keys in it,
+opens the commit inspector and puts the keys in it — or previews the marked
+range patch when two commits are marked —
 .B tab
 moves between the commit list and the inspector,
 .B esc
@@ -305,11 +330,35 @@ closes the inspector and
 .B gg
 /
 .B ge
-jump to the newest or oldest commit. In the inspector,
+jump to the newest or oldest commit.
+.B V
+marks a range anchor,
+.B Y
+copies the range summary,
+.B P
+copies the full patch (the cumulative range patch when a range is marked) and
+In the graph place,
+.B M
+toggles between compact rounded lanes and multi-row diagonal connectors,
+.B z
+zooms the graph to the full pane, and hovering over a lane highlights it.
+.B L
+opens the reflog, where
+.B b
+creates a branch at the selected entry and
+.B o
+checks it out detached.
+.B T
+creates an annotated tag at the selected commit (prompting for name and
+message).
+.B A
+filters by the selected commit's author without a prompt. In the inspector,
 .B j
 /
 .B k
-move between changed files and
+move between changed files,
+.B L
+opens history for the selected file and
 .B w
 switches between the commit's own patch and the commit applied to the worktree.
 .PP
@@ -328,6 +377,11 @@ hands the keys back to the list,
 /
 .B p
 jump between change blocks,
+.B N
+walks backward through search matches (or previous hunks when no search is
+active),
+.B U
+copies the hunk under the cursor as a standalone patch,
 .B |
 switches split and inline,
 .B /
@@ -338,6 +392,14 @@ folds or unfolds unchanged context,
 toggles ignore-whitespace (view-only: staging is refused while active),
 .B T
 wraps long lines,
+.B E
+toggles word emphasis,
+.B B
+toggles inline blame,
+.B Y
+copies the patch,
+.B c
+copies the current line,
 .B space
 stages the block,
 .B v
@@ -351,8 +413,14 @@ The resolver takes
 ours,
 .B t
 theirs,
+.B O
+ours for every block,
+.B T
+theirs for every block,
 .B b
 both,
+.B B
+both reversed (theirs then ours),
 .B x
 neither,
 .B r
@@ -363,19 +431,57 @@ to undo,
 to save,
 .B m
 to save and stage,
+.B R
+to save the conflict choices as a named recipe,
+.B A
+to apply a saved recipe,
 .B c
 to continue the operation and
 .B a
 to abort it.
+.B v
+starts a block range and
+.B w
+toggles word emphasis.
+.B f
+opens the fine-merge line picker for the selected block, where
+.B space
+picks individual lines from ours, base and theirs,
+.B J
+/
+.B K
+reorder the picked lines and
+.B Enter
+applies the interleaved result;
+.B E
+opens the directly editable merged result once every block is decided
+(
+.B Ctrl+S
+or
+.B F5
+applies it,
 .B Esc
-leaves the resolver for the changes list without quitting; modify/delete
-conflicts show the surviving side against the deletion, so
+cancels).
+.B Esc
+leaves the resolver for the changes list without quitting;
+.B n
+/
+.B N
+move to the next/previous conflicted file; modify/delete conflicts show the
+surviving side against the deletion, so
 .B o
 or
 .B t
 can choose either outcome.
 .PP
 In the commit composer,
+.B Ctrl+R
+opens a picker of recent commit messages and reuses the selected subject and
+body,
+.B Ctrl+U
+clears the active field and
+.B Ctrl+W
+deletes the previous word.
 .B Ctrl+Enter
 submits the message;
 .B F5
@@ -386,6 +492,47 @@ are the fallbacks for terminals that cannot send Ctrl+Enter as its own key.
 or
 .B Esc
 cancels the draft.
+.PP
+In the branches/remotes/tags place,
+.B C
+compares the selected ref with HEAD and shows the patch since the merge base,
+.B N
+in the tags section creates an annotated tag,
+.B y
+copies the selected ref name and
+.B enter
+on a tag checks out its commit detached.
+.B u
+undoes the last delete, recreating a deleted tag with its annotation.
+In the remotes section,
+.B f
+,
+.B P
+,
+.B l
+and
+.B p
+act on the selected remote, with
+.B l
+naming its branch too.
+In the stash place,
+.B m
+creates a stash with a custom message at the remembered scope
+(inside the scope menu,
+.B m
+prompts for the message using the just-chosen scope),
+.B b
+creates and switches to a branch from the selected stash,
+.B P
+copies the selected stash patch,
+.B y
+copies the selected stash reference, and inside the peek
+.B y
+copies the file patch,
+.B Y
+copies the file path and
+.B U
+copies the current hunk.
 .SH EDITOR
 .B e
 opens the file under the cursor, at the line the cursor is on when a patch is
@@ -452,4 +599,5 @@ opening the editor beside this program.
 .BR git-status (1),
 .BR git-diff (1)
 .SH BUGS
-Report them on the project's issue tracker; `--frame` renders the screen you saw.
+Report them on the project's issue tracker; `--frame` renders the screen you
+saw and `--json` exports the repository state.

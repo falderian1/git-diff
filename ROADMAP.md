@@ -58,44 +58,116 @@ design pass). Tags: `[QoL]` daily convenience, `[Nice]` delight / edge value,
 - **[Done]** Fuzzy jump, external-change notice, resizable sidebar, settings
   swatch/search, mouse double-click/tab wheel/detail copy, and help search +
   copy.
-- **[QoL, M] Richer History/Graph filters** — filter by branch/ref, commit
+- **[Done]** Richer History/Graph filters — filter by branch/ref, commit
   range (`A..B`), date (`--since/--until`), and combine with author/message/
   path/code; show filter chips in header.
-- **[QoL, M] Commit composer** — preserve drafts across place switches and
+- **[Done]** Commit composer — preserve drafts across place switches and
   restarts; editable caret in subject/body; co-author trailers; staged summary
   already present; hint when index has nothing to commit.
 - **[Done]** Session restore: per-repo place/filter/selected file/open diff/diff
   row; starting outside a repo opens the last remembered repository.
-- **[QoL, M] Session restore (extras)** — selected commit, zoom state and
+- **[Done]** Session restore (extras) — selected commit, zoom state and
   scroll offsets across restarts.
 
 ## 2 · Nice-to-have
 
-- **[Nice, M] More graph shapes** — optional multi-row diagonal connectors
+- **[Done]** More graph shapes — optional multi-row diagonal connectors
   like `git log --graph` (`|\`, `|/`), branch-lane highlight on hover/select,
-  and a graph zoom view; keep the current compact rounded style as default.
-- **[Nice, M] Interactive graph range** — select two commits with `v`/`V` to
+  and a graph zoom view; the compact rounded style stays the default.
+- **[Done]** Interactive graph range — select two commits with `v`/`V` to
   inspect the range patch, cherry-pick or copy a summary.
-- **[Nice, M] Diff extras** — inline blame toggle, word-level emphasis
+- **[Done]** Diff extras — inline blame toggle, word-level emphasis
   toggle, context folding thresholds, copy patch/file/line, jump to next
   changed file, binary/image metadata preview.
-- **[Nice, M] History power** — multi-select commits for cherry-pick/revert;
+- **[Done]** History power — multi-select commits for cherry-pick/revert;
   squash/fixup only behind explicit confirmation; reflog / undo history view.
-- **[Nice, M] Merge extras** — word-level merge for fine conflicts, apply
+- **[Done]** Merge extras — word-level merge for fine conflicts, apply
   one side to a selected block range, save conflict resolutions as reusable
-  recipes.
-- **[Nice, S] Stash enhancements** — rename/drop-message edit, preview hunk
+  recipes, fine-merge per-line picker with interleaving, directly editable
+  result pane.
+- **[Done]** Stash enhancements — rename/drop-message edit, preview hunk
   stats without full open, partial stash apply.
 - **[Done]** Recent repository switcher (`Ctrl+O` popup, sessions kept per
   repo, list persisted in `repos.toml`).
-- **[Nice, L] Workspace awareness** — submodule list/status and optional
-  multi-repo sidebar/tabs still open.
-- **[Nice, L] Integrations (opt-in)** — open file at line in `$EDITOR`,
-  terminal handoff for interactive rebase, optional CI/branch status line,
+- **[Done]** Workspace awareness — submodule list/status and persistent
+  multi-repo sidebar tabs (`Ctrl+PgUp`/`PgDn` cycle, `Ctrl+W` close, `Ctrl+O`
+  picker) saved in `workspace.toml`.
+- **[Done]** Integrations (opt-in) — open file at line in `$EDITOR`,
+  terminal handoff for interactive rebase, optional CI status line,
   GitLab/GitHub MR link from commit message (never required, no network on
   startup).
-- **[Nice, S] Export/share** — copy selected commit as patch/markdown,
+- **[Done]** Export/share — copy selected commit as patch/markdown,
   copy graph as text, `--json`/`--frame` examples for scripts and bug reports.
+
+## 3 · Follow-up phases
+
+- **[Done]** File history — `L` in Changes filters History to the selected
+  path and jumps there.
+- **[Done]** Compare ref — `C` on a branch, remote branch or tag shows its
+  changes against HEAD in the range-patch overlay.
+- **[Done]** Branch from stash — `b` in Stash prompts a branch name and runs
+  `git stash branch`.
+- **[Done]** Stash extras — `m` creates a named stash with the remembered
+  scope, `P` copies the selected stash patch, and `y` copies a file patch in
+  the peek.
+- **[Done]** Submodule actions — `u` updates/initialises and `s` syncs the
+  selected submodule from the workspace picker.
+- **[Done]** Reflog actions — `b` creates a branch at an undo-history entry,
+  `o` checks it out detached.
+- **[Done]** Resolver bulk choices — `O`/`T` take ours/theirs in every conflict
+  block at once.
+- **[Done]** Composer recent messages — `Ctrl+R` opens a picker over recent
+  commit messages and reuses subject and body.
+- **[Done]** Annotated tags — `T` in History/Graph and `N` in the tags section
+  prompt for name and annotation.
+- **[Done]** Blame navigation — select a line, `y` copies its commit id and
+  `Enter` opens that commit in the History inspector.
+
+## 4 · Follow-up phases II
+
+- **[Done]** Filter exclusions — `!word` removes matching paths from the
+  Changes filter while include words still all have to match.
+- **[Done]** Tag checkout and ref copy — Enter on a tag checks out its commit
+  detached; `y` copies the selected branch, remote or tag name.
+- **[Done]** File history everywhere — `L` from the inspector file column or
+  the blame view filters History to that path.
+- **[Done]** Resolver previous file — `N` walks `n`'s conflict order
+  backwards, wrapping across all unmerged files.
+- **[Done]** Reversed union — `B` takes theirs then ours as an ordered custom
+  resolution, including for the active block range.
+- **[Done]** Redo commit — `Ctrl+Y` restores the last soft-undone commit while
+  HEAD and the index still match, and refuses safely otherwise.
+- **[Done]** Editor tab cycling — `]t`/`[t` walks open file tabs with wrap.
+- **[Done]** Scope-menu named stash — `m` inside the stash scope menu prompts
+  for a message while preserving the just-chosen scope.
+- **[Done]** List patch copy — `Y` copies the staged, worktree or untracked
+  file patch without opening the diff pane.
+- **[Done]** Quick author filter — `A` in History/Graph filters by the
+  selected commit's author with no prompt.
+
+## 5 · Follow-up phases III
+
+- **[Done]** CLI repository lifecycle — `--repo PATH` overrides the target,
+  `--init` initialises a new repository before opening it, and `--clone URL`
+  clones into PATH and opens the result.
+- **[Done]** Reset settings — `R` in the F1 popup resets all stored settings to
+  defaults and applies them live.
+- **[Done]** Backward search — `N` walks previous search matches (or previous
+  hunks when no query is active) in diffs and the inspector.
+- **[Done]** Hunk copy — `U` copies the current hunk as a standalone patch from
+  a diff, inspector, or stash peek.
+- **[Done]** Tag delete undo — `u` recreates the last deleted tag with its
+  annotation intact.
+- **[Done]** Recent repo cleanup — `d` removes a non-current repository from
+  the `Ctrl+O` recent list and persists `repos.toml`.
+- **[Done]** Stash copy details — `y` copies the selected stash reference and
+  `Y` in the peek copies the selected file path.
+- **[Done]** Selected-remote sync — in the remotes section `f`, `P`, `l`, and `p`
+  act on the selected remote (pull also names its branch).
+- **[Done]** File stepping everywhere — `]f`/`[f` cycles files in the commit
+  inspector and stash peek as well as Changes.
+- **[Done]** Composer line editing — `Ctrl+U` clears the active field and
+  `Ctrl+W` deletes the previous word.
 
 ## Non-goals
 

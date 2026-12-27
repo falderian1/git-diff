@@ -80,11 +80,15 @@ impl Cells {
         let cli = Cli {
             path: root.to_path_buf(),
             frame: true,
+            json: false,
             keys: keys.map(str::to_owned),
             color: Some(ColorMode::Always),
             no_syntax: true,
             config: None,
             no_config: true,
+            repo: None,
+            init: false,
+            clone_url: None,
         };
         let repo = Repo::discover(root).expect("repository");
         let mut app = App::new(repo, &cli).expect("app");

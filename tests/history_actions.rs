@@ -123,6 +123,59 @@ fn added_lines(patch: &git_diff::diff::unified::FilePatch) -> Vec<String> {
 }
 
 #[test]
+fn full_range_patch_spans_from_the_oldest_parent_to_the_newest() {
+    let fixture = Fixture::new();
+    fixture.write("old.txt", "old\n");
+    fixture.git(&["add", "old.txt"]);
+    fixture.git(&["commit", "-m", "first"]);
+    let first = fixture.full("HEAD");
+
+    fixture.write("kept.txt", "first\n");
+    fixture.git(&["add", "kept.txt"]);
+    fixture.git(&["commit", "-m", "second"]);
+    let second = fixture.full("HEAD");
+
+    fixture.write("kept.txt", "second\n");
+    fixture.git(&["commit", "-am", "third"]);
+    let third = fixture.full("HEAD");
+
+    let repo = fixture.repo();
+    // A root commit diffs against the empty tree: the range shows the
+    // cumulative final state, not the intermediate edits.
+    let root = repo
+        .full_range_patch(&first, &third)
+        .expect("root range patch");
+    assert!(root.contains("diff --git a/old.txt b/old.txt"), "{root}");
+    assert!(root.contains("+old"), "{root}");
+    assert!(root.contains("+second"), "{root}");
+    assert!(!root.contains("-first"), "{root}");
+
+    // A mid-history range starts at the parent of its oldest commit, so the
+    // first commit stays out of the diff. Intermediate commits collapse into
+    // the cumulative final state.
+    let middle = repo
+        .full_range_patch(&second, &third)
+        .expect("middle range patch");
+    assert!(!middle.contains("old.txt"), "{middle}");
+    assert!(
+        middle.contains("diff --git a/kept.txt b/kept.txt"),
+        "{middle}"
+    );
+    assert!(middle.contains("+second"), "{middle}");
+    assert!(!middle.contains("-first"), "{middle}");
+
+    // A one-commit range compares against that commit's parent, so the edit
+    // itself is visible.
+    let single = repo
+        .full_range_patch(&third, &third)
+        .expect("single-commit range patch");
+    assert!(single.contains("-first"), "{single}");
+    assert!(single.contains("+second"), "{single}");
+
+    assert!(repo.full_range_patch("not-a-rev", &third).is_err());
+}
+
+#[test]
 fn diff_commit_shows_the_change_and_honours_a_path() {
     let fixture = Fixture::new();
     fixture.write("a.txt", "one\n");

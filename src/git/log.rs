@@ -51,6 +51,14 @@ pub struct LogFilter {
     /// `-S<text>`: only commits whose diff changes the number of occurrences of
     /// the text — the pickaxe, which finds code by what it added or removed.
     pub pickaxe: Option<String>,
+    /// A branch, tag or ref limiting the history (`main`, `origin/main`).
+    pub branch: Option<String>,
+    /// A revision range such as `main..feature`.
+    pub range: Option<String>,
+    /// `--since=<date>`.
+    pub since: Option<String>,
+    /// `--until=<date>`.
+    pub until: Option<String>,
 }
 
 impl LogFilter {
@@ -65,6 +73,10 @@ impl LogFilter {
             && self.grep.as_deref().is_none_or(str::is_empty)
             && self.path.as_deref().is_none_or(str::is_empty)
             && self.pickaxe.as_deref().is_none_or(str::is_empty)
+            && self.branch.as_deref().is_none_or(str::is_empty)
+            && self.range.as_deref().is_none_or(str::is_empty)
+            && self.since.as_deref().is_none_or(str::is_empty)
+            && self.until.as_deref().is_none_or(str::is_empty)
     }
 }
 
@@ -227,6 +239,23 @@ impl Repo {
         // Filters are built into their own argv entries; nothing is ever
         // concatenated into a command line.
         let mut filters: Vec<String> = Vec::new();
+        for (label, value) in [
+            ("branch", filter.branch.as_deref()),
+            ("range", filter.range.as_deref()),
+        ] {
+            if let Some(value) = value.filter(|value| !value.is_empty()) {
+                if value.starts_with('-') {
+                    return Err(RepoError::Git(GitError::Spawn {
+                        argv: vec!["log".to_owned(), value.to_owned()],
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidInput,
+                            format!("refusing {label} {value:?}: leading `-` reads as an option"),
+                        ),
+                    }));
+                }
+                filters.push(value.to_owned());
+            }
+        }
         if let Some(author) = filter.author.as_deref().filter(|value| !value.is_empty()) {
             filters.push(format!("--author={author}"));
         }
@@ -235,6 +264,12 @@ impl Repo {
         }
         if let Some(text) = filter.pickaxe.as_deref().filter(|value| !value.is_empty()) {
             filters.push(format!("-S{text}"));
+        }
+        if let Some(since) = filter.since.as_deref().filter(|value| !value.is_empty()) {
+            filters.push(format!("--since={since}"));
+        }
+        if let Some(until) = filter.until.as_deref().filter(|value| !value.is_empty()) {
+            filters.push(format!("--until={until}"));
         }
         if let Some(path) = filter.path.as_deref().filter(|value| !value.is_empty()) {
             filters.push("--".to_owned());
@@ -259,6 +294,22 @@ impl Repo {
     /// `--line-porcelain` repeats the full metadata for every line, which is
     /// wasteful to read but trivial to parse — no state has to survive from one
     /// hunk to the next, so a line can never be attributed to the wrong commit.
+    /// Latest commit messages, newest first, for the composer picker.
+    pub fn recent_messages(&self, count: usize) -> Result<Vec<String>, RepoError> {
+        if !self.head_exists()? {
+            return Ok(Vec::new());
+        }
+        let format = "--format=%B%x1e";
+        let max = format!("-n{}", count.max(1));
+        let text = self.git().run_text(&["log", &max, "--no-color", format])?;
+        Ok(text
+            .split('\x1e')
+            .map(str::trim)
+            .filter(|message| !message.is_empty())
+            .map(str::to_owned)
+            .collect())
+    }
+
     pub fn blame(&self, path: &str) -> Result<Vec<BlameLine>, RepoError> {
         let args = self.args_with_path(
             &[
@@ -266,7 +317,6 @@ impl Repo {
                 "core.quotePath=false",
                 "blame",
                 "--line-porcelain",
-                "--end-of-options",
                 "--",
             ],
             path,

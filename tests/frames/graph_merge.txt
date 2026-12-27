@@ -1,7 +1,7 @@
- repo — main                                          ⌕ main — repo                                           ● watched
+ repo — main                                        ⌕ main — repo                                         ○ not watched
  changes  history  branches  stash  merge  graph                                                                       ⚙
 ──────────────────────────────────────────━━━━━━━───────────────────────────────────────────────────────────────────────
- graph  4 commits  enter inspect  a author  / message  p path  b/t branch/tag  esc back
+ graph  4 commits  enter inspect  a author  / message  p path  B/R/d/D filters  b/t refs  M style  z zoom  esc back
  ● HEAD→main  ● feature
 ▌●     HEAD→main Merge branch 'feature'                                              │  commit details
  ├┈┈╮                                                                                │
@@ -37,4 +37,4 @@
                                                                                      │
                                                                                      │
                                                                                      │
-57d4ea7 Merge branch 'feature'   esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert
+57d4ea7 Merge branch 'feature'   esc back  enter inspect range  a author  / message  p path  B/R/d/D filters  V range  Y

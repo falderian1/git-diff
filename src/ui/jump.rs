@@ -6,10 +6,8 @@
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Paragraph};
-use ratatui::{
-    text::{Line, Span},
-};
 
 use crate::app::App;
 use crate::branches::Section;

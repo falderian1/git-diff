@@ -20,6 +20,10 @@ pub enum FilterKind {
     Path,
     /// The pickaxe: find commits by the code they added or removed.
     Pickaxe,
+    Branch,
+    Range,
+    Since,
+    Until,
 }
 
 impl FilterKind {
@@ -29,6 +33,10 @@ impl FilterKind {
             Self::Author => "filter author",
             Self::Path => "filter path",
             Self::Pickaxe => "search code",
+            Self::Branch => "filter branch/ref",
+            Self::Range => "filter range",
+            Self::Since => "filter since date",
+            Self::Until => "filter until date",
         }
     }
 
@@ -38,6 +46,10 @@ impl FilterKind {
             Self::Author => " author name or email",
             Self::Path => " commits touching this path",
             Self::Pickaxe => " text added or removed by the commit (-S)",
+            Self::Branch => " branch, tag or ref (e.g. main, origin/main)",
+            Self::Range => " revision range (e.g. main..feature)",
+            Self::Since => " date or git date expression (e.g. 2.weeks.ago)",
+            Self::Until => " date or git date expression (e.g. yesterday)",
         }
     }
 }
@@ -68,6 +80,8 @@ pub struct History {
     pub loading: bool,
     pub exhausted: bool,
     pub filter: LogFilter,
+    /// Anchor commit index for a visual range selection (`V`).
+    pub range_anchor: Option<usize>,
     pub inspector: Option<Inspector>,
     /// Last error from `git log`, shown instead of a list.
     pub error: Option<String>,
@@ -183,6 +197,7 @@ impl History {
             loading: false,
             exhausted: false,
             filter: LogFilter::default(),
+            range_anchor: None,
             inspector: None,
             error: None,
             load_error_latch: false,
@@ -322,6 +337,10 @@ impl History {
             FilterKind::Author => &mut self.filter.author,
             FilterKind::Path => &mut self.filter.path,
             FilterKind::Pickaxe => &mut self.filter.pickaxe,
+            FilterKind::Branch => &mut self.filter.branch,
+            FilterKind::Range => &mut self.filter.range,
+            FilterKind::Since => &mut self.filter.since,
+            FilterKind::Until => &mut self.filter.until,
         };
         *slot = if value.is_empty() {
             None
@@ -333,23 +352,36 @@ impl History {
 
     pub fn clear_filters(&mut self, repo: &Repo) {
         self.filter = LogFilter::default();
+        self.range_anchor = None;
         self.reload(repo);
     }
 
+    /// Selected commit index range `(oldest, newest)` while `V` is active.
+    pub fn selected_range(&self) -> Option<(usize, usize)> {
+        let anchor = self.range_anchor?;
+        Some((anchor.min(self.selected), anchor.max(self.selected)))
+    }
+
     pub fn open_inspector(&mut self, repo: &Repo, layout: DiffLayout) {
-        self.layout = layout;
         let Some(oid) = self.selected_commit().map(|commit| commit.oid.clone()) else {
             return;
         };
+        self.open_inspector_oid(repo, &oid, layout);
+    }
+
+    /// Open a commit by object id even when it is not on the loaded page (used
+    /// when jumping from a blame line).
+    pub fn open_inspector_oid(&mut self, repo: &Repo, oid: &str, layout: DiffLayout) {
+        self.layout = layout;
         let mut inspector = Inspector {
-            oid: oid.clone(),
+            oid: oid.to_owned(),
             detail: None,
             error: None,
             selected: 0,
             offset: 0,
             patch: None,
         };
-        match repo.commit_detail(&oid) {
+        match repo.commit_detail(oid) {
             Ok(detail) => inspector.detail = Some(detail),
             Err(err) => inspector.error = Some(err.to_string()),
         }
@@ -551,6 +583,57 @@ fn civil_from_unix(seconds: i64) -> (i64, u32, u32, u32, u32) {
     let hour = (rem / 3600) as u32;
     let minute = ((rem % 3600) / 60) as u32;
     (year, m as u32, d as u32, hour, minute)
+}
+
+/// Web link for a commit (and its MR/PR when the message names one).
+pub fn web_link(base: &str, commit: &Commit) -> String {
+    let base = base.trim_end_matches('/');
+    let message = format!("{} {}", commit.subject, commit.body);
+    let lower = message.to_ascii_lowercase();
+    if base.to_ascii_lowercase().contains("gitlab") || lower.contains("merge request") {
+        if let Some(number) = token_number(&message, '!', "merge request") {
+            return format!("{base}/-/merge_requests/{number}");
+        }
+        if base.to_ascii_lowercase().contains("gitlab") {
+            return format!("{base}/-/commit/{}", commit.oid);
+        }
+    }
+    if let Some(number) = pull_request_number(&message, &lower) {
+        return format!("{base}/pull/{number}");
+    }
+    format!("{base}/commit/{}", commit.oid)
+}
+
+fn token_number(message: &str, sigil: char, context: &str) -> Option<String> {
+    if !message.to_ascii_lowercase().contains(context) {
+        return None;
+    }
+    for token in message.split_whitespace() {
+        let token = token.trim_matches(|c: char| "()[],.;".contains(c));
+        if let Some(digits) = token.strip_prefix(sigil)
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(digits.to_owned());
+        }
+    }
+    None
+}
+
+fn pull_request_number(message: &str, lower: &str) -> Option<String> {
+    if !lower.contains("pull request") && !lower.contains("merge request") {
+        return None;
+    }
+    for token in message.split_whitespace() {
+        let token = token.trim_matches(|c: char| "()[],.;".contains(c));
+        if let Some(digits) = token.strip_prefix('#')
+            && !digits.is_empty()
+            && digits.chars().all(|c| c.is_ascii_digit())
+        {
+            return Some(digits.to_owned());
+        }
+    }
+    None
 }
 
 #[cfg(test)]

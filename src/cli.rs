@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use clap::{Parser, ValueEnum};
+use clap::{ArgGroup, Parser, ValueEnum};
 use serde::{Deserialize, Serialize};
 
 /// How the pane that owns the keys is marked.
@@ -33,7 +33,8 @@ pub enum ColorMode {
     name = "git-diff",
     version,
     about = "VS Code-style Git SCM in the terminal",
-    long_about = None
+    long_about = None,
+    group(ArgGroup::new("headless").args(["frame", "json"]).multiple(true))
 )]
 pub struct Cli {
     /// Repository path (defaults to the current directory).
@@ -47,12 +48,19 @@ pub struct Cli {
     #[arg(long)]
     pub frame: bool,
 
-    /// Keys to replay before rendering --frame, comma separated.
+    /// Print the current repository state as JSON and exit.
+    ///
+    /// Works without a pty and never writes settings, session state or recent
+    /// repositories, so it is safe for scripts and CI.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Keys to replay before rendering --frame or --json, comma separated.
     ///
     /// Accepts single characters plus `space`, `enter`, `esc`, `tab`, `up`,
     /// `down`, `left`, `right`, `home`, `end`, `pageup`, `pagedown`, and any of
     /// those prefixed with `ctrl-` (e.g. `j,j,space,ctrl-c`).
-    #[arg(long, value_name = "KEYS", requires = "frame")]
+    #[arg(long, value_name = "KEYS", requires = "headless")]
     pub keys: Option<String>,
 
     /// Colour policy, overriding the settings file.
@@ -70,6 +78,18 @@ pub struct Cli {
     /// Ignore the settings file: flags and defaults only, and nothing is written.
     #[arg(long)]
     pub no_config: bool,
+
+    /// Repository path, overriding the positional PATH and the remembered repo.
+    #[arg(long, value_name = "PATH")]
+    pub repo: Option<PathBuf>,
+
+    /// Initialise a repository at PATH (creating it when needed) and open it.
+    #[arg(long, conflicts_with = "clone_url")]
+    pub init: bool,
+
+    /// Clone this URL into PATH and open the new repository.
+    #[arg(long = "clone", value_name = "URL", conflicts_with = "init")]
+    pub clone_url: Option<String>,
 }
 
 impl Cli {

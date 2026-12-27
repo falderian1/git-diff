@@ -395,3 +395,93 @@ mod tests {
         assert_eq!(Operation::ApplyMailbox.label(), "AM");
     }
 }
+
+/// One submodule entry from `git submodule status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Submodule {
+    /// `' '` in sync, `'+'` different commit, `'-'` uninitialised, `'U'` conflict.
+    pub status: char,
+    pub oid: String,
+    pub path: String,
+}
+
+impl Repo {
+    /// Update a submodule (and initialise it when needed).
+    pub fn update_submodule(&self, path: &str) -> Result<String, RepoError> {
+        let args = ["submodule", "update", "--init", "--recursive", "--", path];
+        self.git().run_ok(&args)?;
+        Ok(format!("updated submodule {path}"))
+    }
+
+    /// Copy submodule URLs from `.gitmodules` into `.git/config`.
+    pub fn sync_submodule(&self, path: &str) -> Result<String, RepoError> {
+        let args = ["submodule", "sync", "--recursive", "--", path];
+        self.git().run_ok(&args)?;
+        Ok(format!("synchronised submodule {path}"))
+    }
+
+    /// Submodule paths and their checkout status from `git submodule status`.
+    pub fn submodules(&self) -> Result<Vec<Submodule>, RepoError> {
+        let output = self
+            .git
+            .run_ok(&["-c", "core.quotePath=false", "submodule", "status"])?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let mut chars = line.chars();
+            let Some(first) = chars.next() else { continue };
+            let (status, rest) = if matches!(first, ' ' | '+' | '-' | 'U') {
+                (first, &line[first.len_utf8()..])
+            } else {
+                (' ', line)
+            };
+            let mut parts = rest.splitn(2, ' ');
+            let Some(oid) = parts.next() else { continue };
+            let Some(tail) = parts.next() else { continue };
+            let path = tail.split_whitespace().next().unwrap_or(tail).to_owned();
+            if path.is_empty() {
+                continue;
+            }
+            out.push(Submodule {
+                status,
+                oid: oid.to_owned(),
+                path,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// One reflog entry shown in the undo-history overlay.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReflogEntry {
+    pub oid: String,
+    pub selector: String,
+    pub subject: String,
+    pub time: i64,
+}
+
+impl Repo {
+    /// `git reflog` newest first, for the undo-history view.
+    pub fn reflog(&self) -> Result<Vec<ReflogEntry>, RepoError> {
+        let text =
+            self.git
+                .run_text(&["reflog", "--date=unix", "--format=%H%x00%gd%x00%gs%x00%ct"])?;
+        let mut out = Vec::new();
+        for line in text.lines() {
+            let mut parts = line.split('\0');
+            let (Some(oid), Some(selector), Some(subject), Some(ts)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            out.push(ReflogEntry {
+                oid: oid.to_owned(),
+                selector: selector.to_owned(),
+                subject: subject.to_owned(),
+                time: ts.parse().unwrap_or(0),
+            });
+        }
+        Ok(out)
+    }
+}

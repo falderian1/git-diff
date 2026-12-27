@@ -13,8 +13,8 @@ use crate::git::jobs::JobState;
 use crate::git::status::Head;
 use crate::term::theme::Theme;
 use crate::ui::{
-    branches, commit, diff, graph, help, history, jump, merge, palette, repos, settings, stash,
-    worktree,
+    branches, commit, diff, graph, help, history, jump, merge, palette, range_patch, recipes,
+    reflog, repos, settings, stash, worktree,
 };
 
 /// The sidebar is sized for real paths (`src/parse/normalize.rs` fits) without
@@ -43,6 +43,37 @@ pub(crate) fn sidebar_width(width: u16, diff_open: bool, configured: Option<u16>
 /// Three cells between panes: air, a rule, air. The rule stays heavy while the
 /// pane on its left owns the keys, so focus is still visible at a glance.
 pub(crate) const GUTTER: u16 = 3;
+
+/// One-column scrollbar on the right edge of a scrollable pane. No-op when
+/// every row already fits, so short lists keep their full width untouched.
+pub(crate) fn draw_scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    offset: usize,
+    visible: usize,
+    total: usize,
+    theme: &Theme,
+) {
+    if area.height == 0 || area.width == 0 || visible == 0 || total <= visible {
+        return;
+    }
+    let height = area.height as usize;
+    let thumb = ((visible * height) / total).clamp(1, height);
+    let max_offset = total.saturating_sub(visible).max(1);
+    let pos = offset.min(max_offset) * (height - thumb) / max_offset;
+    let x = area.x + area.width - 1;
+    for row in 0..height {
+        if let Some(cell) = frame.buffer_mut().cell_mut((x, area.y + row as u16)) {
+            if row >= pos && row < pos + thumb {
+                cell.set_symbol("┃");
+                cell.set_style(theme.selected);
+            } else {
+                cell.set_symbol("│");
+                cell.set_style(theme.dim);
+            }
+        }
+    }
+}
 
 /// One cell of the patch seam: a sign from the focused patch, or a pointer at
 /// its cursor row that leans toward the pane holding the keys.
@@ -293,8 +324,8 @@ fn place_counts(app: &App) -> [usize; 6] {
     ]
 }
 
-fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App) {
-    let theme = &app.theme;
+fn draw_title_bar(frame: &mut Frame, area: Rect, app: &mut App) {
+    let theme = app.theme;
     if area.height == 0 || area.width == 0 {
         return;
     }
@@ -314,6 +345,12 @@ fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App) {
     ];
 
     let mut right: Vec<Span<'static>> = Vec::new();
+    if let Some(ci) = &app.ci_status {
+        right.push(Span::styled(
+            format!("ci:{ci}  "),
+            theme.modified.patch(theme.sidebar_bg),
+        ));
+    }
     if let Some(upstream) = &app.snapshot.upstream {
         right.push(Span::styled(
             format!("{upstream}  "),
@@ -357,8 +394,18 @@ fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App) {
             theme.dim.patch(theme.sidebar_bg),
         ));
     }
-    right.push(Span::styled("● ", theme.added.patch(theme.sidebar_bg)));
-    right.push(Span::styled("watched ", theme.dim.patch(theme.sidebar_bg)));
+    let (watch_glyph, watch_word, watch_style) = if app.watch.is_some() {
+        ("● ", "watched ", theme.added)
+    } else if app.config.watch && !app.synchronous {
+        ("○ ", "watch failed ", theme.deleted)
+    } else {
+        ("○ ", "not watched ", theme.dim)
+    };
+    right.push(Span::styled(
+        watch_glyph,
+        watch_style.patch(theme.sidebar_bg),
+    ));
+    right.push(Span::styled(watch_word, theme.dim.patch(theme.sidebar_bg)));
 
     let text_w =
         |spans: &[Span<'_>]| -> u16 { spans.iter().map(|span| span.content.width() as u16).sum() };
@@ -373,6 +420,16 @@ fn draw_title_bar(frame: &mut Frame, area: Rect, app: &App) {
         let pad = (room - center_w) / 2;
         let tail = room - center_w - pad;
         spans.push(Span::styled(" ".repeat(pad as usize), theme.sidebar_bg));
+        let command_x = area.x + left_w + pad;
+        app.mouse_hits.push((
+            Rect {
+                x: command_x,
+                y: area.y,
+                width: center_w,
+                height: 1,
+            },
+            crate::app::MouseAction::OpenPalette,
+        ));
         spans.push(Span::styled(" ⌕ ", theme.dim.patch(theme.input_bg)));
         spans.push(Span::styled(center_label, theme.path.patch(theme.input_bg)));
         if tail > 0 {
@@ -1133,8 +1190,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             draw_hidden(frame, app, area, *selected);
             return;
         }
-        Some(Overlay::Blame { offset }) => {
-            draw_blame(frame, app, area, *offset);
+        Some(Overlay::Blame { selected, offset }) => {
+            draw_blame(frame, app, area, *selected, *offset);
             return;
         }
         Some(Overlay::Help { offset }) => {
@@ -1155,6 +1212,31 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
         Some(Overlay::Repos { selected }) => {
             repos::draw(frame, app, *selected, area);
+            return;
+        }
+        Some(Overlay::Reflog { selected }) => {
+            reflog::draw(frame, app, *selected, area);
+            return;
+        }
+        Some(Overlay::Recipes { selected }) => {
+            let selected = *selected;
+            recipes::draw(frame, app, selected, area);
+            return;
+        }
+        Some(Overlay::MessagePicker { selected }) => {
+            let selected = *selected;
+            crate::ui::messages::draw(frame, app, selected, area);
+            return;
+        }
+        Some(Overlay::RangePatch {
+            title,
+            patch,
+            offset,
+        }) => {
+            let title = title.clone();
+            let patch = patch.clone();
+            let offset = *offset;
+            range_patch::draw(frame, app, &title, &patch, offset, area);
             return;
         }
         Some(Overlay::Prompt(_)) => {
@@ -1189,6 +1271,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.hit_rows.clear();
     app.hit_refresh = None;
     app.hit_settings = None;
+    app.hit_graph_lanes.clear();
+    app.hit_workspace_tabs.clear();
+    app.hit_workspace_close.clear();
 
     // Five rows of chrome: the main header, the place-tab strip, its bottom
     // border rule, the working body, and the status bar.
@@ -1205,7 +1290,12 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_header_rule(frame, chunks[2], app);
 
     let body = chunks[3];
-    let work = body;
+    let mut work = body;
+    if app.workspace_tabs.len() > 1 && body.width > 26 {
+        let parts = Layout::horizontal([Constraint::Length(20), Constraint::Min(1)]).split(body);
+        crate::ui::workspace::draw(frame, parts[0], app);
+        work = parts[1];
+    }
     match app.place {
         Place::Changes if app.zoomed && app.diff.is_some() => {
             // Zoomed: the patch takes the whole workspace and the list folds
@@ -1241,13 +1331,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 let mut y = 0usize;
                 let budget = area.height as usize;
                 for index in app.history.offset..app.history.commits.len() {
-                    let connector = app
-                        .history
-                        .graph
-                        .rows
-                        .get(index)
-                        .is_some_and(|row| !row.connectors.is_empty());
-                    let height = if connector { 2 } else { 1 };
+                    let height = graph::row_height(app, index);
                     if y + height > budget {
                         break;
                     }
@@ -1482,7 +1566,7 @@ fn draw_scope(frame: &mut Frame, app: &mut App, area: Rect) {
         mark(crate::git::stash::Scope::Untracked, "u untracked too"),
         Line::from(""),
         Line::from(Span::styled(
-            " s/t/u choose  ·  enter stashes  ·  esc cancel",
+            " s/t/u choose  ·  m message  ·  enter stashes  ·  esc cancel",
             theme.dim,
         )),
     ];
@@ -1510,17 +1594,21 @@ fn draw_scope(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 /// `git blame`, one row per file line: who wrote it, and when.
-fn draw_blame(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
+fn draw_blame(frame: &mut Frame, app: &mut App, area: Rect, selected: usize, offset: usize) {
     let theme = app.theme;
     let mut lines = vec![Line::from(vec![
         Span::styled(" blame ", theme.title),
         Span::styled(app.blame_path.clone(), Style::default()),
-        Span::styled("  ·  j/k scroll · esc closes", theme.dim),
+        Span::styled(
+            "  ·  j/k select · enter commit · y copy id · L history · esc closes",
+            theme.dim,
+        ),
     ])];
     let body = area.height.saturating_sub(1) as usize;
     let entries = app.blame.as_deref().unwrap_or(&[]);
+    let selected = selected.min(entries.len().saturating_sub(1));
     let offset = offset.min(entries.len().saturating_sub(body));
-    for entry in entries.iter().skip(offset).take(body) {
+    for (index, entry) in entries.iter().enumerate().skip(offset).take(body) {
         let width = area.width as usize;
         // The commit column is fixed so the code starts where the eye expects
         // it; whatever does not fit is cut, because the line below it is the
@@ -1541,12 +1629,29 @@ fn draw_blame(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
             used += w;
             text.push(ch);
         }
+        let row_style = if index == selected {
+            theme.selected
+        } else {
+            Style::default()
+        };
         lines.push(Line::from(vec![
-            Span::styled(stamp, theme.dim),
-            Span::styled(text, Style::default()),
+            Span::styled(stamp, theme.dim.patch(row_style)),
+            Span::styled(text, row_style),
         ]));
     }
     frame.render_widget(Paragraph::new(lines), area);
+    draw_scrollbar(
+        frame,
+        Rect {
+            y: area.y + 1,
+            height: area.height.saturating_sub(1),
+            ..area
+        },
+        offset,
+        body,
+        entries.len(),
+        &theme,
+    );
     app.mouse_hits.push((
         Rect { height: 1, ..area },
         crate::app::MouseAction::CloseOverlay,
@@ -1974,7 +2079,7 @@ fn footer_line(app: &App) -> Line<'static> {
     if app.filtering {
         return Line::from(Span::styled(
             format!(
-                "/{}_   enter keep   esc clear   (words must all match)",
+                "/{}_   enter keep   esc clear   (words include · !word excludes)",
                 app.filter
             ),
             Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
@@ -1996,9 +2101,9 @@ fn footer_line(app: &App) -> Line<'static> {
         } else if app.history.inspector.is_some() {
             "esc back  tab patch  j/k file  enter open  a author  / message  p path  y sha"
         } else if app.place == Place::Graph {
-            "esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert"
+            "esc back  enter inspect range  a author  / message  p path  B/R/d/D filters  V range  Y markdown  P patch  X graph  O link  L reflog"
         } else {
-            "esc back  enter inspect  a author  / message  p path  b/t branch/tag  c pick  v revert  x reset"
+            "esc back  enter inspect range  a author  / message  p path  B/R/d/D filters  V range  c pick  v revert  x reset  S squash  I rebase  L reflog"
         };
         let label = app
             .history
@@ -2014,12 +2119,14 @@ fn footer_line(app: &App) -> Line<'static> {
     if app.place == Place::Branches {
         let keys = match app.branches.section {
             crate::branches::Section::Local => {
-                "enter checkout  n new  R rename  d delete  u undo  U upstream  p push  f fetch  l pull"
+                "enter checkout  n new  R rename  d delete  u undo  U upstream  m merge  b rebase  C compare  p push  P force  f fetch  l pull"
             }
             crate::branches::Section::Remotes => {
-                "enter new branch from it  f fetch  P prune  n add  R rename  U url  d remove  p push"
+                "enter new branch  f fetch  P prune  n add  R rename  U url  d remove  C compare  p push"
             }
-            crate::branches::Section::Tags => "enter explains  n new tag  d delete  p push tag",
+            crate::branches::Section::Tags => {
+                "enter checkout  n new tag  N annotated  d delete  y copy  C compare  p push tag"
+            }
         };
         let label = app
             .branches
@@ -2038,20 +2145,28 @@ fn footer_line(app: &App) -> Line<'static> {
             .as_ref()
             .map(|resolver| resolver.title().trim().to_owned())
             .unwrap_or_else(|| "no conflicts".to_owned());
+        let keys = match app.resolver.as_ref() {
+            Some(resolver) if resolver.editor.is_some() => {
+                "   type to edit  enter newline  ctrl+s / f5 apply  esc cancel"
+            }
+            Some(resolver) if resolver.fine.is_some() => {
+                "   j/k line  space pick  J/K order  enter apply  esc cancel"
+            }
+            _ => {
+                "   j/k block  v range  w words  o ours  t theirs  b both  B both reversed  x neither  r base  u undo  O all ours  T all theirs  s save  m stage  f fine  E result  e edit  n next  N prev  R recipe  A recipes  c continue  a abort"
+            }
+        };
         return Line::from(vec![
             Span::styled(label, theme.title),
-            Span::styled(
-                "   o ours  t theirs  b both  x neither  r base  u undo  s save  m save+stage  c continue  a abort",
-                theme.dim,
-            ),
+            Span::styled(keys, theme.dim),
         ]);
     }
 
     if app.place == Place::Stash {
         let keys = if app.stash.peek.is_some() {
-            "esc list  j/k file  | layout  q quit"
+            "esc list  j/k file  A apply file  y copy file patch  | layout  q quit"
         } else {
-            "esc back  enter peek  s stash  a apply  p pop  d drop  r refresh"
+            "esc back  enter peek  s stash  m message  b branch  a apply  p pop  P copy patch  d drop  R rename  u undo  r refresh"
         };
         let label = app
             .stash
@@ -2081,11 +2196,11 @@ fn footer_line(app: &App) -> Line<'static> {
 
     let keys = match app.focus {
         Focus::Diff => {
-            "q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  | layout  / find"
+            "q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  E words  B blame  Y patch  c line  ]f file  | layout  / find"
         }
         Focus::Worktree if app.rows.is_empty() => "q quit  r refresh  c commit (nothing staged)",
         Focus::Worktree => {
-            "q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help"
+            "q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  L history  / filter  f2 help"
         }
         Focus::Inspector => {
             "tab files  z zoom  esc close  j/k line  n/p hunk  f fold  w vs worktree  | layout  / find"

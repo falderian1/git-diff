@@ -16,7 +16,7 @@ use crate::git::log::Commit;
 use crate::history::{History, Inspector, relative, short, timestamp};
 use crate::term::theme::Theme;
 use crate::ui::diff as diffpane;
-use crate::ui::layout::{GUTTER, divider, focus_treatment, pane_area};
+use crate::ui::layout::{GUTTER, divider, draw_scrollbar, focus_treatment, pane_area};
 
 /// Commit id column; the only column every width keeps.
 const SHA_WIDTH: usize = 7;
@@ -86,6 +86,14 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         ));
     }
     frame.render_widget(Paragraph::new(lines), body);
+    draw_scrollbar(
+        frame,
+        body,
+        history.offset,
+        height,
+        history.commits.len(),
+        theme,
+    );
 }
 
 fn draw_list_header(frame: &mut Frame, history: &History, theme: &Theme, area: Rect) {
@@ -116,6 +124,28 @@ fn draw_list_header(frame: &mut Frame, history: &History, theme: &Theme, area: R
         && !pickaxe.is_empty()
     {
         spans.push(Span::styled(format!("  code:{pickaxe}"), theme.modified));
+    }
+    if let Some(branch) = &history.filter.branch {
+        spans.push(Span::styled(format!("  ref:{branch}"), theme.modified));
+    }
+    if let Some(range) = &history.filter.range {
+        spans.push(Span::styled(format!("  range:{range}"), theme.modified));
+    }
+    if let Some(since) = &history.filter.since {
+        spans.push(Span::styled(format!("  since:{since}"), theme.modified));
+    }
+    if let Some(until) = &history.filter.until {
+        spans.push(Span::styled(format!("  until:{until}"), theme.modified));
+    }
+    if let Some((start, end)) = history.selected_range() {
+        spans.push(Span::styled(
+            format!(
+                "  range:{} commit{}",
+                end - start + 1,
+                if end == start { "" } else { "s" }
+            ),
+            theme.selected,
+        ));
     }
     if history.loading {
         spans.push(Span::styled("  loading…", theme.dim));
@@ -222,9 +252,14 @@ fn commit_line(app: &App, index: usize, width: u16, selected: bool) -> Line<'sta
         .map(|row| row.lane)
         .unwrap_or(0);
 
+    let in_range = history
+        .selected_range()
+        .is_some_and(|(start, end)| index >= start && index <= end);
     let mut spans: Vec<Span<'static>> = vec![
         if selected {
             Span::styled("▌", theme.cursor_bar)
+        } else if in_range {
+            Span::styled("▪", theme.modified)
         } else {
             Span::raw(" ")
         },
@@ -521,6 +556,7 @@ pub(crate) fn draw_inspector(frame: &mut Frame, app: &mut App, area: Rect) {
             files_area,
             on_files,
             &mut file_hits,
+            app.web_base.as_deref(),
         );
         diffpane::draw_patch(
             frame,
@@ -586,6 +622,7 @@ fn draw_inspector_side(
     area: Rect,
     focused: bool,
     hits: &mut Vec<(Rect, usize)>,
+    web_base: Option<&str>,
 ) {
     let [strip, area] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(area);
     let mut title = vec![Span::styled(if focused { "▌ " } else { "  " }, theme.title)];
@@ -639,6 +676,19 @@ fn draw_inspector_side(
             Span::styled("Refs:   ", theme.dim),
             Span::styled(detail.commit.refs.join(", "), theme.branch),
         ]));
+    }
+    if let Some(base) = web_base {
+        let link = crate::history::web_link(base, &detail.commit);
+        for (index, text) in wrap_text(&link, area.width.saturating_sub(9) as usize)
+            .into_iter()
+            .enumerate()
+        {
+            let lead = if index == 0 { "Link:   " } else { "        " };
+            lines.push(Line::from(vec![
+                Span::styled(lead, theme.dim),
+                Span::styled(text, theme.title),
+            ]));
+        }
     }
     lines.push(Line::default());
     let wrap = area.width.saturating_sub(2) as usize;

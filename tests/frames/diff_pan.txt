@@ -1,4 +1,4 @@
- repo — main                                          ⌕ main — repo                                           ● watched
+ repo — main                                        ⌕ main — repo                                         ○ not watched
  changes 1  history  branches  stash  merge  graph                                                                     ⚙
 ━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
  SOURCE CONTROL              ⟳ ▌ wide.txt (Working Tree) ×
@@ -37,4 +37,4 @@
 
 
  j/k move  space stage  c commi
-wide.txt   q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  | l
+wide.txt   q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  E w

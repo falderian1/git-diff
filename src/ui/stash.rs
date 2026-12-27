@@ -74,6 +74,7 @@ fn draw_list(frame: &mut Frame, app: &mut App, area: Rect) {
         lines.push(row_line(app, view, view == stash.selected, body.width));
     }
     frame.render_widget(Paragraph::new(lines), body);
+    crate::ui::layout::draw_scrollbar(frame, body, stash.offset, height, stash.len(), theme);
 }
 
 fn draw_header(

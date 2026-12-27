@@ -271,7 +271,14 @@ fn list_lines(
                         Span::styled("Untracked".to_owned(), theme.dim),
                     ];
                     row_lines.push(lines.len());
-                    lines.push(with_cursor(spans, Vec::new(), selected, theme, width, vscode));
+                    lines.push(with_cursor(
+                        spans,
+                        Vec::new(),
+                        selected,
+                        theme,
+                        width,
+                        vscode,
+                    ));
                     continue;
                 }
                 if vscode {

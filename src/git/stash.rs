@@ -188,6 +188,56 @@ impl Repo {
         Err(invalid(&args, message))
     }
 
+    /// Give a stash a new message without touching its content.
+    ///
+    /// `git stash store` adds the same commit at the top of the reflog with the
+    /// new message; the old entry is then dropped (indices shift by one after
+    /// the store, so drop `index + 1`).
+    pub fn rename_stash(
+        &self,
+        reference: &str,
+        oid: &str,
+        message: &str,
+    ) -> Result<String, RepoError> {
+        let reference = stash_reference(Some(reference))?.unwrap_or_default();
+        if message.trim().is_empty() {
+            return Err(invalid(&["stash", "store"], "a stash needs a message"));
+        }
+        let entries = self.stash_list()?;
+        let index = entries
+            .iter()
+            .find(|entry| entry.reference == reference)
+            .map(|entry| entry.index)
+            .ok_or_else(|| invalid(&["stash", "store"], format!("there is no {reference}")))?;
+        self.git().run_ok(&["stash", "store", "-m", message, oid])?;
+        let old = format!("stash@{{{}}}", index + 1);
+        self.git().run_ok(&["stash", "drop", &old])?;
+        Ok(format!("renamed {reference} to {message}"))
+    }
+
+    /// Create a branch from the selected stash, switch to it, and restore the
+    /// stashed changes there (`git stash branch`).
+    pub fn stash_branch(&self, name: &str, reference: &str) -> Result<String, RepoError> {
+        self.validate_ref(name, "branch")?;
+        let reference = stash_reference(Some(reference))?.unwrap_or_default();
+        let args = ["stash", "branch", name, reference];
+        let output = self.git().run_ok(&args)?;
+        Ok(report(&output))
+    }
+
+    /// Apply a single-file patch extracted from a stash to both index and worktree.
+    pub fn apply_index(&self, patch: &str) -> Result<String, RepoError> {
+        if patch.trim().is_empty() {
+            return Err(invalid(&["apply"], "nothing to apply"));
+        }
+        let args = ["apply", "--whitespace=nowarn", "--index"];
+        let mut check = args.to_vec();
+        check.push("--check");
+        self.git().run_ok_with_input(&check, patch.as_bytes())?;
+        self.git().run_ok_with_input(&args, patch.as_bytes())?;
+        Ok("applied the selected stash file".to_owned())
+    }
+
     /// Drop without applying.
     pub fn stash_drop(&self, reference: &str) -> Result<String, RepoError> {
         let reference = stash_reference(Some(reference))?.unwrap_or_default();

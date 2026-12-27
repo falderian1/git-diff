@@ -23,8 +23,9 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
   without stealing the keys.
 - **History** — dense paged log with a simple coloured marker, ref pills,
   dates, `+x −y`, filters by author, message, path and code (`git log -S`), a
-  commit inspector whose file patches open in that same diff pane, and
-  checkout/branch/tag/cherry-pick/revert/reset.
+  commit inspector whose file patches open in that same diff pane, file history
+  straight from Changes (`L`), and checkout/branch/tag/cherry-pick/revert/reset
+  plus annotated tags (`T`).
 - **Graph** — the topology gets its own roomy place: spaced coloured lanes,
   hollow nodes and clean corners on the left, the selected commit's full
   details (sha, author, date, parents, refs, stats, message) beside it, and the
@@ -32,28 +33,39 @@ diffs with intra-line emphasis, a commit graph, branches/remotes/tags/stash and 
 - **Branches, remotes, tags, stash** — tracking state, checkout with a dirty-tree
   check, rename/delete/set-upstream, merge/rebase with conflict handoff, fetch,
   push (`--force-with-lease`), pull with progress in the footer and a terminal
-  hand-off when git needs to ask for credentials, plus stash push/apply/pop/drop
-  and a two-pane peek. Both lists filter by name (`/`), and both deletes undo
-  with one key (`u`): the branch's name goes back on its commit, the dropped
-  stash back on the stack with its message.
-- **The bits that are chores** — copy a path, append it to `.gitignore`, hide it
-  from `status` (assume-unchanged / skip-worktree) with `F4` to bring it back,
-  rename or delete it, blame it, stage or discard a whole section from the
-  cursor, and undo the last discard.
+  hand-off when git needs to ask for credentials, compare any branch/remote/tag
+  against HEAD (`C`), plus stash push/apply/pop/drop, named stashes (`m`),
+  branch from stash (`b`), patch copy (`P`/`y`) and a two-pane peek. Both lists
+  filter by name (`/`), and both deletes undo with one key (`u`): the branch's
+  name goes back on its commit, the dropped stash back on the stack with its
+  message.
+- **The bits that are chores** — copy a path or the whole file patch (`y`/`Y`),
+  append it to `.gitignore`, hide it from `status` (assume-unchanged /
+  skip-worktree) with `F4` to bring it back, rename or delete it, blame it
+  (`L` history from blame or the inspector), stage or discard a whole section
+  from the cursor, and undo the last discard.
 - **Merge** — three columns (ours · base · theirs) with every conflict block,
-  base text rebuilt from the index stages, block choices, `$EDITOR` for finer
-  merges, save/save-and-stage, continue and a yes/no abort. Under a hundred
-  columns the base folds away and the two sides take the screen.
+  base text rebuilt from the index stages, block choices, block ranges, word
+  emphasis, a fine-merge line picker that interleaves individual lines from the
+  three sides (`f`), a directly editable result pane (`E`), `$EDITOR` handoff,
+  save/save-and-stage, continue and a yes/no abort. Save choices as named
+  recipes (`R`) and apply them to later conflicts (`A`); recipes persist in the
+  repository's git dir. Under a hundred columns the base folds away and the two
+  sides take the screen.
 
 `?` (or `F2`) shows the keys for wherever you are (`/` searches them, `y` copies
 the reference), `F1` the settings (`/` searches them; a live colour swatch shows
-the active theme). `Ctrl+P` fuzzy-jumps to a file, commit, ref or command, `Ctrl+O` switches
-between recently opened repositories (started outside any repo, git-diff opens
-the last one from `repos.toml`);
+the active theme; `R` resets everything to defaults). `Ctrl+P` fuzzy-jumps to a file, commit, ref or command; `Ctrl+O` opens the
+workspace picker for repositories and submodules (started outside any repo,
+git-diff opens the last one from `repos.toml`; on a submodule row `u` updates it
+and `s` syncs its URL; on a recent repository row `d` removes stale entries). With more than one repository
+open a sidebar lists the tabs: `Ctrl+PgUp`/`PgDn` cycle them and `Ctrl+W`
+closes the current tab. The tab set persists in `workspace.toml`;
 `{`/`}` resize the sidebar (saved in config; drag the divider with the mouse).
 The repository is watched and names files that changed on disk — press `r` to
 refresh and keep your place; `--frame` renders one screen headlessly, which is
-how the snapshot suite and any bug report work.
+how the snapshot suite and any bug report work, and `--json` exports the current
+state for scripts.
 
 Future polish and nice-to-have ideas live in [ROADMAP.md](ROADMAP.md).
 
@@ -72,22 +84,27 @@ cargo build --release
 ./target/release/git-diff --no-syntax      # skip syntax colouring
 ./target/release/git-diff --no-config      # ignore the settings file
 ./target/release/git-diff --frame --no-config .   # one headless 120x40 screen
+./target/release/git-diff --json --no-config .    # repository state as JSON
+./target/release/git-diff --init ./new-repo       # git init, then open it
+./target/release/git-diff --clone URL ./target    # git clone, then open it
+./target/release/git-diff --repo ~/src/thing      # explicit repo path
 cargo build --release --no-default-features  # smaller binary without syntect
 cargo test                                   # unit + golden + cycle suites
 ```
 
-Without `--frame` the binary opens the interactive TUI (raw mode, alternate
-screen, mouse and colour detection). `--frame` renders one style-stripped
-120x40 screen and exits; `--keys` replays comma-separated keys first (side
+Without `--frame` or `--json` the binary opens the interactive TUI (raw mode,
+alternate screen, mouse and colour detection). `--frame` renders one
+style-stripped 120x40 screen and exits; `--json` prints a pretty JSON snapshot
+of the repository, place, changes, history, branches, stash, submodules and
+merge state, then exits. `--keys` replays comma-separated keys first (side
 effects included — replay against a scratch clone). In a non-tty environment
-without `--frame` the binary prints a diagnostic and exits 1.
+without `--frame`/`--json` the binary prints a diagnostic and exits 1.
 
 The overrides are one-off: `--color`, `--config`/`--no-config` and
-`--no-syntax`. With
-`--no-config` (and with `--frame`) no settings or session files are read or
-written.
+`--no-syntax`. With `--no-config`, `--frame` or `--json` no settings or session
+files are read or written.
 
-When the commit composer is open, `Ctrl+Enter` submits; on terminals without the kitty keyboard protocol that cannot send it as a distinct key, `F5` (or `Alt+Enter`) submits instead.
+When the commit composer is open, `Ctrl+Enter` submits; on terminals without the kitty keyboard protocol that cannot send it as a distinct key, `F5` (or `Alt+Enter`) submits instead. `Ctrl+R` opens a picker of recent commit messages and `Enter` reuses the chosen subject and body; `Ctrl+U` clears the active field and `Ctrl+W` deletes the previous word.
 
 The diff pane follows the cursor: moving in the file list reads that file's
 patch into the pane without taking the keys from the list, so `j j j` walks three
@@ -102,12 +119,16 @@ first/last (`G` too) · `Ctrl+F`/`Ctrl+B` a page, `PageDown`/`PageUp` 10 rows ·
 `/` filter the list by path · `Esc` clear the filter ·
 `Enter`/`l` open the file (an unmerged file opens the resolver) ·
 `Space` stage or unstage · `S`/`X` stage/discard the whole section · `x` discard
-(a single file asks `y`/`n`, and `u` puts it back) · `y` copy the path · `R`/`D` rename or delete the file ·
+(a single file asks `y`/`n`, and `u` puts it back) · `y` copy the path ·
+`Y` copy the selected file's whole patch · `R`/`D` rename or delete the file ·
 `i` write its path into `.gitignore` · `H`/`W` hide it from `status`
 (assume-unchanged / skip-worktree), `F4` lists what is hidden so it can be
-brought back, and `B` blames the file
+brought back, `B` blames the file (then `Enter` opens the selected line's commit
+in the inspector, `y` copies its id and `L` opens the file's history), and `L`
+opens the file's own history
 · `m` mark (with `Shift+J`/`Shift+K` to extend) · `c` commit · `a` amend ·
-`Ctrl+Z` undo the last commit · `e` open the file in `$EDITOR` · `F3` job log ·
+`Ctrl+Z` undo the last commit · `Ctrl+Y` redo that undo when HEAD and the index
+still match · `e` open the file in `$EDITOR` · `F3` job log ·
 `Ctrl+K` cancel queued writes · `F1` settings · `:` command palette (type a
 command's name and press Enter) · `?` (or `F2`) the keys for
 wherever you are. `F1` settings cover the diff layout (split or inline), colour,
@@ -125,9 +146,10 @@ wheel — or `Shift` with the wheel — scrolls the patch left and right. `Ctrl`
 with the wheel jumps between change blocks, the mouse spelling of
 `Ctrl+J`/`Ctrl+K`.
 
-The place, selected file, file filter and open patch are saved per repository on
-quit and restored on the next start. `--no-config` and `--frame` neither read nor
-write that state.
+The place, selected file, file filter, open patch, zoom, scroll offsets and
+in-progress commit drafts are saved per repository on quit and restored on the
+next start. `--no-config`, `--frame` and `--json` neither read nor write that
+state.
 
 Long lines do not have to be guessed at: in the patch `>`/`<` scroll sideways
 eight columns (`l`/`→` too), `Shift+H`/`Shift+L` go half a screen, `0` returns to
@@ -144,7 +166,8 @@ worktree list, where `Shift+J`/`Shift+K` have always extended the marks.
 
 `/` narrows the file list: every whitespace-separated word has to appear in the
 path (or in a rename's old path), case-insensitively, so `/src diff` leaves
-`src/ui/diff.rs` and nothing else. The header counts what survived (`/core
+`src/ui/diff.rs` and nothing else; a word prefixed with `!` excludes paths
+containing it (`/src !test`). The header counts what survived (`/core
 1/4`), `Enter` keeps the filter and hands the keys back to the list, `Esc`
 clears it, and a pattern that hides everything says so instead of leaving a
 patch on screen from the file you were on. Staging, marks and discard work on
@@ -194,6 +217,10 @@ watch = true
 theme = "terminal"
 mode = "auto"
 focus = "dim"
+  word_emphasis = true
+  fold_context = 3
+  inline_blame = false
+  graph_style = "compact"
 # minimap = true
 # colorblind = true
 ```
@@ -218,26 +245,38 @@ study sets under `docs/redesigns/` and `docs/redesigns-v2/` are kept only as
 history. None is shipped with the binary.
 
 Keys, history: `j`/`k` move (the next page loads before you reach the bottom) ·
-`gg`/`ge` oldest/newest · `Enter` open the inspector and put the keys in it ·
-`z` zoom the inspector ·
+`gg`/`ge` oldest/newest · `Enter` open the inspector and put the keys in it, or
+preview the marked range patch · `z` zoom the inspector ·
 `Tab` move between the commit list and the inspector · `Tab`/`Shift+Tab` ·
-`a` filter by author ·
+`a` filter by author · `A` filter by the selected commit's author ·
 `/` filter by message · `p` filter by path · `s` search code (the pickaxe,
-`git log -S`) · `Esc` clear the filters, then
-leave the place · `b` new branch here · `t` new tag here · `c` cherry-pick ·
+`git log -S`) · `B`/`R` filter by branch/range · `d`/`D` filter since/until ·
+`Esc` clear the filters, then
+leave the place · `b` new branch here · `t` new tag here · `T` annotated tag here ·
+`c` cherry-pick ·
 `v` revert · `x` reset (soft/mixed/hard) · `o` check out this commit (detached)
-· `y` copy the sha (OSC 52, so it lands in your real clipboard) · `w` open the
-inspector showing what applying the commit now would do.
+· `y` copy the sha (OSC 52, so it lands in your real clipboard) · `V` mark a
+range anchor · `Y` copy the range summary/markdown · `P` copy the full patch
+(for a marked range, the cumulative range patch) · `O` copy the commit/MR link ·
+`S`/`F` squash/fixup HEAD into its parent · `I` interactive rebase from here ·
+`L` reflog · `w` open the inspector showing what applying the commit now would
+do. In the range patch overlay, `j`/`k`/page scroll, `y` copies the patch and
+`Esc` closes.
 
-Keys, graph: the same navigation, filters, inspector and actions as history.
-The left column draws the topology with spaced coloured lanes; the right column
-pins the selected commit's sha, author, date, parents, refs, stats and message.
+Keys, graph: the same navigation, filters, inspector, range and actions as
+history. The left column draws the topology with spaced coloured lanes; `M`
+switches between the default compact rounded lanes and true multi-row diagonal
+connectors (`|\`, `|/`). Hovering or selecting a commit highlights its branch
+lane, `z` zooms the graph to the full pane and hides the details, and `X`
+copies the graph as text. The right column pins the selected commit's sha,
+author, date, parents, refs, stats and message.
 
 Keys, inspector: `j`/`k` scroll the patch lines · `Tab` (or `h`) hand the keys
 to the changed-file column, where `j`/`k` pick a file; `Tab` again returns ·
 `n`/`p` next/previous change block · `PgDn`/`PgUp` a page ·
 `z` zooms the patch to the full width ·
 `w` toggle between the commit's own patch and "commit vs worktree" ·
+`L` open history filtered to the selected file's path ·
 `|` cycle split/inline · `/` search inside the patch · `z` zoom the patch ·
 `Esc` close it. The pane that owns the keys is marked by accent and weight:
 the editor tab and breadcrumb brighten when the patch has the keys, and the
@@ -245,35 +284,57 @@ idle pane dims (or takes the border/wash, per the `active pane` setting).
 
 Keys, branches: `Tab`/`Shift+Tab` cycle local → remotes → tags · `j`/`k` move ·
 `Enter` check out (a remote branch asks for a local name and creates the
-tracking branch) · `n` new — a branch on HEAD, a remote (name, then url), or a
+tracking branch; a tag checks out its commit detached) · `y` copy the selected
+ref name · `n` new — a branch on HEAD, a remote (name, then url), or a
 tag at the selected ref · `R` rename · `d` delete (typed; a branch ahead of its
-upstream is force-deleted) · `u` undo the last delete — the name goes back on
-the commit it pointed at, no confirmation · `U` set or clear the upstream (a
+upstream is force-deleted; deleting a tag can be undone with `u`) · `u` undo the
+last delete — the name goes back on the commit it pointed at, no confirmation,
+and deleted tags return with their annotation · `U` set or clear the upstream (a
 remote's url in the remotes section) · `m` merge into the current branch · `b`
-rebase the current branch onto it · `/` filter the list by name (`Enter` keeps
+rebase the current branch onto it · `C` compare the selected ref with HEAD ·
+`N` in the tags section creates an annotated tag · `/` filter the list by name (`Enter` keeps
 it, `Esc` clears it), every list remembers nothing between visits ·
 `f` fetch · `p` push the current branch · `P` force-push with
-`--force-with-lease` (confirmed) · `l` pull · `r` reload. The checked-out branch
-sits at the top, and deleting it is refused with a sentence instead of git's
+`--force-with-lease` (confirmed) · `l` pull · `r` reload. On a remotes row `f`,
+`P`, `l` and `p` target that selected remote (and `l` pulls its branch). The
+checked-out branch sits at the top, and deleting it is refused with a sentence instead of git's
 error.
 
 Keys, stash: `j`/`k` move · `Enter` peek (two panes: the stash's files, and the
 selected file's patch in the same diff view) · `s` new stash — a scope menu
-appears: `s` staged only, `t` tracked, `u` untracked too, `Enter` stashes · `a`
+appears: `s` staged only, `t` tracked, `u` untracked too, `m` takes a message
+for the chosen scope, `Enter` stashes · `m` new stash with a custom message at
+the remembered scope · `b` create and switch
+to a branch from the selected stash · `P` copy the selected stash patch · `y`
+copy the selected stash reference (`stash@{0}`) · `a`
 apply · `p` pop · `d` drop (typed — the only stash action that loses data) ·
-`u` undo the last drop (`git stash store` puts the commit back at the top,
-with its message) · `/` filter the list by message · `r` reload. Inside the
-peek: `j`/`k` file · `|` layout · `Esc` back to the list.
+`R` rename the message · `u` undo the last drop (`git stash store` puts the
+commit back at the top, with its message) · `/` filter the list by message · `r`
+reload. Inside the peek: `j`/`k` file · `A` applies just that file's patch · `y`
+copies that file's patch · `Y` copies its path · `U` copies the current hunk ·
+`|` layout · `Esc` back to the list. The reflog
+overlay (`L` in history) can also create a branch at the selected entry (`b`)
+or check it out detached (`o`).
 
 Keys, merge: the three columns are ours (`HEAD`), base and theirs — under a
 hundred columns the base folds away and the two sides share the screen — with
 three lines of shared context above each conflict block — the block under the cursor
 is painted, the rest stay dim. `j`/`k`/`g`/`G` move between blocks · `o` ours ·
-`t` theirs · `b` both (ours then theirs) · `x` neither · `r` base · `u` undo the
-decision · `s` save to the file · `m` save and `git add` it (that is what marks
-it resolved) · `e` open the file in `$EDITOR` for a merge finer than whole
-sides · `n` next conflicted file · `c` continue the merge/rebase ·
-`a` abort (asks yes/no — the resolution work goes) · `Esc` leaves the resolver for Changes without quitting. Modify/delete conflicts show the surviving side against the deletion, so `o`/`t` can choose either outcome.
+`t` theirs · `O` all blocks ours · `T` all blocks theirs · `b` both (ours then
+theirs) · `B` both reversed (theirs then ours) · `x` neither · `r` base · `u` undo the
+decision · `v` select a block range · `w` toggle word emphasis · `s` save to
+the file · `m` save and `git add` it (that is what marks it resolved) · `R`
+save the file's conflict choices as a named recipe · `A` apply a saved recipe
+(`j`/`k`, `Enter`, `d` deletes in the recipes popup) · `e` open the file in
+`$EDITOR` · `f` open the fine-merge line picker for the selected block (pick
+lines from ours/base/theirs with `space`; `J`/`K` reorder them, `o`/`t`/`r`/`b`/
+`x`/`a` pick sides, `Enter` applies, `Esc` cancels) · `E` open the directly
+editable result once every block is decided (`Enter` newline, `Ctrl+S`/`F5`
+applies, `Esc` cancels) · `n`/`N` next/previous conflicted file · `c`
+continue the merge/rebase · `a` abort (asks yes/no — the resolution work goes)
+· `Esc` leaves the resolver for Changes without quitting. Modify/delete
+conflicts show the surviving side against the deletion, so `o`/`t` can choose
+either outcome.
 
 git writes two-way markers, which carry no common ancestor, so the base column
 would be empty for an ordinary merge. The base text is rebuilt from the index
@@ -293,13 +354,17 @@ Keys, diff pane: `j`/`k` move · `Ctrl+D`/`Ctrl+U` half page ·
 `Ctrl+F`/`Ctrl+B` a page, `PageDown`/`PageUp` 10 rows · `Shift+J`/`Shift+K` half a
 page · `gg`/`ge` start/end (`G` too)
 · `Ctrl+j`/`Ctrl+k` (or `Ctrl+l`/`Ctrl+h`) next/previous change block, landed at the top of the pane with two lines of context above it; `]h`/`[h` and `n`/`p` do the same
-· `Tab` moves the keys back to the list · `z` zoom the patch ·
+· `N` previous search match when a search is active · `Tab` moves the keys back to the list · `z` zoom the patch ·
 `n` next match or next hunk · `p` previous hunk · `|` cycle
 split ⇄ inline · `>`/`<` eight columns sideways, `Shift+H`/`Shift+L` half a screen, `0` back to
 the first column · `/` search · `f` fold/unfold unchanged context · `W` ignore whitespace
-(view-only) · `T` wrap long lines · `r` reload ·
+(view-only) · `T` wrap long lines · `E` toggle word emphasis · `B` toggle
+inline blame · `Y` copy the patch · `U` copy the current hunk patch · `c` copy
+the current line · `]/[` with `f` jump to the next/previous changed file (also in
+an inspector or stash peek) · `r` reload ·
 `Space` stage or unstage the hunk under the cursor · `v` start a line selection
-(`Space` stages it, `d` discards it) · `Esc`/`h` back to the list.
+(`Space` stages it, `d` discards it) · `]t`/`[t` cycle open file tabs from the
+changes place · `Esc`/`h` back to the list.
 
 Discarding asks a yes or no question — `y` confirms, `n` or `Esc` backs out — and
 the prompt names the file, or the count when several are selected: one answer is
@@ -358,9 +423,14 @@ Headless, for bug reports and snapshots:
 
 ```sh
 git-diff --frame --keys "j,j,space" /path/to/repo
+git-diff --json --no-config /path/to/repo
+git-diff --json --keys "2,j" /path/to/repo
 ```
 
-`--keys` replays real keys, side effects included — `space` stages. Replay it
+`--json` prints one pretty JSON object with `repo`, `place`, `focus`, `counts`,
+`changes`, `selected`, `history`, `branches`, `remotes`, `tags`, `stash`,
+`submodules`, `workspace_tabs`, `merge` and `notice`. It is read-only and works with `--keys`,
+which replays real keys, side effects included — `space` stages. Replay it
 against a scratch clone, not a checkout you care about.
 
 ## Errors
@@ -386,8 +456,9 @@ There are three kinds, and they are told apart by where they appear:
   bytes for git argv and filesystem access (the display uses replacement
   characters), so stage/discard/diff/delete/hide and history inspection work.
 
-`--frame` and `--keys` replay the same code paths, so a bug you can describe as
-a keystroke sequence can be reproduced in a plain-text frame.
+`--frame`, `--json` and `--keys` replay the same code paths, so a bug you can
+describe as a keystroke sequence can be reproduced in a plain-text frame or a
+JSON snapshot.
 
 ## Install
 

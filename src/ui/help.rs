@@ -34,9 +34,14 @@ const GLOBAL: &[Binding] = &[
     row("?, F2", "this help"),
     row(":", "command palette (type a name, Enter to run)"),
     row("Ctrl+P", "fuzzy jump: files · commits · refs · commands"),
-    row("Ctrl+O", "switch between recently opened repositories"),
+    row(
+        "Ctrl+O",
+        "workspace: repo tabs, submodules, recent repos (d removes recent)",
+    ),
+    row("Ctrl+PgUp / PgDn", "switch between open repository tabs"),
+    row("Ctrl+W", "close the current repository tab"),
     row("{ / }", "sidebar narrower / wider (saved)"),
-    row("F1", "settings (saved as you change them)"),
+    row("F1", "settings (saved as you change; R resets defaults)"),
     row("F3", "job log"),
     row("q", "quit (waits for a running write)"),
     row("Ctrl+C", "quit now"),
@@ -44,6 +49,10 @@ const GLOBAL: &[Binding] = &[
     row(
         "mouse",
         "wheel scrolls · click picks · click again/double opens · overlays work too",
+    ),
+    row(
+        "composer",
+        "Ctrl+R recent · Ctrl+U clear field · Ctrl+W delete previous word",
     ),
 ];
 
@@ -56,13 +65,14 @@ const CHANGES: &[Binding] = &[
     row("Ctrl+j/k", "next / previous section"),
     row("]s / [s", "the same, helix style"),
     row("Tab", "keys to the patch"),
-    row("/", "filter the list by path  (every word must match)"),
+    row("]t / [t", "next / previous open file tab"),
+    row("/", "filter the list by path  (!word excludes)"),
     row("Esc", "clear the filter"),
     row("Space", "stage or unstage"),
     row("S / X", "stage / discard the whole section"),
     row("x", "discard"),
     row("u", "undo the last discard"),
-    row("y", "copy the path"),
+    row("Y / y", "copy the file patch / the path"),
     row("R / D", "rename / delete the file"),
     row("i", "add the path to .gitignore"),
     row(
@@ -74,8 +84,10 @@ const CHANGES: &[Binding] = &[
     row("Enter", "open the diff, or the resolver on a conflict"),
     row("e", "open the file in $EDITOR"),
     row("B", "blame the file"),
+    row("L", "history of the selected file"),
     row("c / a", "commit / amend"),
     row("Ctrl+Z", "undo the last commit"),
+    row("Ctrl+Y", "redo that undo while HEAD and index still match"),
     row("Ctrl+K", "cancel queued writes"),
     row("r", "refresh"),
 ];
@@ -90,9 +102,19 @@ const DIFF: &[Binding] = &[
     row("Tab", "keys back to the list"),
     row("z", "zoom the patch; z again to go back"),
     row("n / p", "next / previous change block"),
+    row("N", "previous search match when a search is active"),
     row("|", "split ⇄ inline"),
     row("f", "fold / unfold unchanged context"),
     row("W / T", "ignore whitespace · wrap long lines"),
+    row("E", "toggle word emphasis"),
+    row("B", "toggle inline blame"),
+    row("Y / y / c", "copy patch · path · current line"),
+    row("U", "copy the current hunk as a standalone patch"),
+    row(
+        "]f / [f",
+        "next / previous changed file (also inspector/peek)",
+    ),
+    row("]t / [t", "next / previous open file tab (from any pane)"),
     row("> / <", "scroll sideways  (l / → / + / − too)"),
     row("H / L", "half a screen sideways"),
     row("0", "back to the first column"),
@@ -108,11 +130,25 @@ const HISTORY: &[Binding] = &[
     row("j / k", "move (pages load as you scroll)"),
     row("Shift+J/K", "half a page down / up  (Ctrl+D/U too)"),
     row("Ctrl+F/B", "a page down / up"),
-    row("Enter", "commit inspector"),
-    row("/ a p", "filter by message · author · path"),
-    row("s", "search code: what the commit added or removed"),
+    row(
+        "Enter",
+        "commit inspector, or range patch when a range is marked",
+    ),
+    row("/ a p s", "filter by message · author · path · code"),
+    row("A", "filter by the selected commit's author"),
+    row("B / R", "filter by branch/ref · revision range A..B"),
+    row("d / D", "filter since / until date"),
+    row("V / Y", "mark range anchor · copy selected range summary"),
     row("Esc", "clear filters, then leave"),
     row("b / t", "branch / tag at this commit"),
+    row("T", "annotated tag at this commit"),
+    row("V / Y", "mark range · copy summary/markdown"),
+    row("P / O", "copy commit/range patch · copy commit/MR link"),
+    row(
+        "S / F / I",
+        "squash / fixup HEAD into parent · interactive rebase",
+    ),
+    row("L", "reflog / undo-history overlay"),
     row("z", "zoom the inspector; z again to go back"),
     row("c / v", "cherry-pick / revert"),
     row("x", "reset (soft · mixed · hard)"),
@@ -125,21 +161,51 @@ const GRAPH: &[Binding] = &[
     row("j / k", "move the graph (pages load as you scroll)"),
     row("Shift+J/K", "half a page down / up  (Ctrl+D/U too)"),
     row("Ctrl+F/B", "a page down / up"),
-    row("Enter", "open files and patch for this commit"),
+    row(
+        "Enter",
+        "open files and patch, or the range patch when a range is marked",
+    ),
     row("/ a p s", "filter by message · author · path · code"),
+    row("A", "filter by the selected commit's author"),
+    row("B / R", "filter by branch/ref · revision range A..B"),
+    row("d / D", "filter since / until date"),
+    row("V / Y", "mark range anchor · copy selected range summary"),
     row("Esc", "clear filters, then leave"),
     row("b / t", "branch / tag at this commit"),
+    row("T", "annotated tag at this commit"),
+    row("c / v / x", "cherry-pick / revert / reset"),
+    row("o / w", "check out detached · commit vs worktree"),
     row("y", "copy the sha"),
+    row("V / Y", "mark range · copy summary/markdown"),
+    row("P / O", "copy commit/range patch · copy commit/MR link"),
+    row(
+        "S / F / I",
+        "squash / fixup HEAD into parent · interactive rebase",
+    ),
+    row("L", "reflog / undo-history overlay"),
+    row("X", "copy the graph as text"),
+    row("z", "zoom the graph: hide details and fill the pane"),
+    row(
+        "M",
+        "toggle compact/diagonal graph style (true multi-row lanes)",
+    ),
+    row(
+        "mouse",
+        "hover a lane to highlight it; click picks the commit",
+    ),
 ];
 
 const INSPECTOR: &[Binding] = &[
     row("j / k", "line in the patch"),
     row("Tab", "changed files (j/k picks there)"),
     row("n / p", "next / previous change block"),
+    row("N", "previous search match when a search is active"),
     row("Shift+J/K", "half a page down / up"),
     row("PgDn/PgUp", "a page down / up"),
     row("Ctrl+F/B", "a page down / up"),
     row("w", "commit patch ⇄ commit vs worktree"),
+    row("U", "copy the current hunk patch"),
+    row("L", "history filtered to the selected file's path"),
     row("| / /", "layout · search inside the patch"),
     row("f", "fold / unfold unchanged context"),
     row(
@@ -155,14 +221,23 @@ const BRANCHES: &[Binding] = &[
     row("Shift+J/K", "half a page down / up"),
     row("Ctrl+F/B", "a page down / up"),
     row("Tab", "local → remotes → tags"),
-    row("Enter", "check out"),
+    row(
+        "Enter",
+        "check out the branch, track a remote, or detach at a tag",
+    ),
+    row("y", "copy the selected branch, remote or tag name"),
     row("n", "new branch / remote / tag"),
+    row("N", "new annotated tag (tags section)"),
+    row("C", "compare the selected ref with HEAD"),
     row("R", "rename branch · rename remote (per section)"),
     row("d", "delete (typed) · remote: remove it"),
-    row("u", "undo the last delete"),
+    row("u", "undo the last delete (tag restores its annotation)"),
     row("U", "upstream · remote url (per section)"),
     row("m / b", "merge / rebase into the current branch"),
-    row("f / p / l", "fetch · push · pull"),
+    row(
+        "f / l / p / P",
+        "fetch · pull · push current · prune (selected remote in remotes)",
+    ),
     row("P", "force-push (--force-with-lease)"),
 ];
 
@@ -172,10 +247,20 @@ const STASH: &[Binding] = &[
     row("Ctrl+F/B", "a page down / up"),
     row("Enter", "peek: files, then the patch"),
     row("z", "zoom the patch; z again to go back"),
-    row("s", "stash (choose a scope)"),
+    row(
+        "s / m",
+        "stash (choose scope) · named stash at chosen/remembered scope",
+    ),
+    row("b", "new branch from the selected stash"),
+    row("P / y", "copy the selected stash patch / reference"),
     row("a / p", "apply / pop"),
     row("d", "drop (typed)"),
     row("u", "undo the last drop"),
+    row("R", "rename/edit the stash message"),
+    row(
+        "A / y / Y",
+        "apply the selected file · copy its patch / its path in the peek",
+    ),
     row("> / <", "scroll the patch sideways in the peek"),
     row("f / T", "fold context · wrap long lines"),
 ];
@@ -183,11 +268,29 @@ const STASH: &[Binding] = &[
 const MERGE: &[Binding] = &[
     row("j / k", "conflict block (gg / ge / G ends)"),
     row("o / t", "take ours / theirs"),
-    row("b / x", "take both / neither"),
+    row("O / T", "take ours / theirs in every block"),
+    row(
+        "b / B / x",
+        "take both (ours then theirs) / both reversed / neither",
+    ),
     row("r / u", "take base / undo the choice"),
     row("s / m", "save · save and stage"),
+    row(
+        "R / A",
+        "save the current choices as a named recipe · open saved recipes",
+    ),
     row("e", "edit the file in $EDITOR (fine merges)"),
-    row("n", "next conflicted file"),
+    row(
+        "f",
+        "fine merge: pick and order individual lines from ours/base/theirs",
+    ),
+    row(
+        "E",
+        "edit the resolved result directly (ctrl+s / f5 applies, esc cancels)",
+    ),
+    row("v", "start / clear a block-range selection"),
+    row("w", "toggle word-level conflict emphasis"),
+    row("n / N", "next / previous conflicted file"),
     row("c / a", "continue / abort the operation"),
 ];
 
@@ -339,6 +442,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, area: Rect, offset: usize) {
         ..inner
     };
     frame.render_widget(Paragraph::new(chunk), body_area);
+    crate::ui::layout::draw_scrollbar(frame, body_area, offset, rows, total, &theme);
 
     // Say which slice is on screen: a silently clipped key list reads as a
     // complete one, and the reader never learns there is more.

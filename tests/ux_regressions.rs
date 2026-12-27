@@ -56,11 +56,15 @@ impl Fixture {
         let cli = Cli {
             path: self.root.clone(),
             frame: true,
+            json: false,
             keys: Some(keys.to_owned()),
             color: Some(ColorMode::Never),
             no_syntax: true,
             config: None,
             no_config: true,
+            repo: None,
+            init: false,
+            clone_url: None,
         };
         git_diff::render_frame(
             &cli,
@@ -73,11 +77,15 @@ impl Fixture {
         let cli = Cli {
             path: self.root.clone(),
             frame: true,
+            json: false,
             keys: None,
             color: Some(ColorMode::Never),
             no_syntax: true,
             config: None,
             no_config: true,
+            repo: None,
+            init: false,
+            clone_url: None,
         };
         App::new(
             git_diff::git::Repo::discover(&self.root).expect("repo"),

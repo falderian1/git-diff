@@ -1,6 +1,6 @@
 //! Settings that survive a restart.
 //!
-//! There are nine of them and they are all on one screen (` , `), because a
+//! Every setting lives on one screen (` , `), because a
 //! terminal app that needs a config file edited by hand to change a colour is a
 //! bad terminal app. The file is:
 //!
@@ -22,6 +22,31 @@ use serde::{Deserialize, Serialize};
 use crate::cli::{Cli, ColorMode, FocusStyle};
 use crate::diff::view::Layout as DiffLayout;
 use crate::term::theme::{ThemeFamily, ThemeMode};
+
+/// How the Graph place draws branch connectors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphStyle {
+    #[default]
+    Compact,
+    Diagonal,
+}
+
+impl GraphStyle {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "compact",
+            Self::Diagonal => "diagonal",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Compact => Self::Diagonal,
+            Self::Diagonal => Self::Compact,
+        }
+    }
+}
 
 /// Old `palette` values accepted from pre-theme config files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -62,6 +87,14 @@ pub struct Config {
     /// Explicit sidebar width in columns; `None` uses the responsive default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<u16>,
+    /// Emphasise the changed words inside a changed line.
+    pub word_emphasis: bool,
+    /// Unchanged lines kept around a change when context folding is on; 0 = off.
+    pub fold_context: usize,
+    /// Show inline blame annotations in the diff pane.
+    pub inline_blame: bool,
+    /// Graph connector style.
+    pub graph_style: GraphStyle,
 }
 
 impl Default for Config {
@@ -78,6 +111,10 @@ impl Default for Config {
             minimap: false,
             colorblind: false,
             sidebar_width: None,
+            word_emphasis: true,
+            fold_context: 3,
+            inline_blame: false,
+            graph_style: GraphStyle::Compact,
         }
     }
 }
@@ -125,10 +162,14 @@ pub enum Setting {
     Minimap,
     Colorblind,
     Focus,
+    WordEmphasis,
+    ContextFold,
+    InlineBlame,
+    GraphStyle,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 9] = [
+    pub const ALL: [Setting; 13] = [
         Setting::DiffLayout,
         Setting::Color,
         Setting::Theme,
@@ -137,6 +178,10 @@ impl Setting {
         Setting::Watch,
         Setting::Minimap,
         Setting::Colorblind,
+        Setting::WordEmphasis,
+        Setting::ContextFold,
+        Setting::InlineBlame,
+        Setting::GraphStyle,
         Setting::Focus,
     ];
 
@@ -151,6 +196,10 @@ impl Setting {
             Setting::Minimap => "minimap",
             Setting::Colorblind => "colorblind",
             Setting::Focus => "active pane",
+            Setting::WordEmphasis => "word emphasis",
+            Setting::ContextFold => "fold context",
+            Setting::InlineBlame => "inline blame",
+            Setting::GraphStyle => "graph style",
         }
     }
 
@@ -166,6 +215,10 @@ impl Setting {
             Setting::Minimap => "minimap",
             Setting::Colorblind => "a11y",
             Setting::Focus => "focus",
+            Setting::WordEmphasis => "words",
+            Setting::ContextFold => "context",
+            Setting::InlineBlame => "blame",
+            Setting::GraphStyle => "graph",
         }
     }
 
@@ -180,6 +233,10 @@ impl Setting {
             Setting::Minimap => "one-column change-tick ruler at the right edge",
             Setting::Colorblind => "symbols and underlines instead of colour washes",
             Setting::Focus => "border, dim, or wash on the active pane",
+            Setting::WordEmphasis => "bold/underline changed words inside a line",
+            Setting::ContextFold => "unchanged lines kept around a change (0 = off)",
+            Setting::InlineBlame => "show the last author beside each line",
+            Setting::GraphStyle => "compact rounded lanes, or diagonal connectors",
         }
     }
 
@@ -201,11 +258,25 @@ impl Setting {
                 FocusStyle::Dim => "dim",
                 FocusStyle::Wash => "wash",
             },
-            Setting::Syntax | Setting::Watch | Setting::Minimap | Setting::Colorblind => {
+            Setting::ContextFold => match config.fold_context {
+                0 => "off",
+                3 => "3",
+                5 => "5",
+                _ => "10",
+            },
+            Setting::GraphStyle => config.graph_style.label(),
+            Setting::Syntax
+            | Setting::Watch
+            | Setting::Minimap
+            | Setting::Colorblind
+            | Setting::WordEmphasis
+            | Setting::InlineBlame => {
                 let on = match self {
                     Setting::Syntax => config.syntax,
                     Setting::Watch => config.watch,
                     Setting::Minimap => config.minimap,
+                    Setting::WordEmphasis => config.word_emphasis,
+                    Setting::InlineBlame => config.inline_blame,
                     _ => config.colorblind,
                 };
                 if on { "on" } else { "off" }
@@ -237,6 +308,17 @@ impl Setting {
                     FocusStyle::Wash => FocusStyle::Border,
                 }
             }
+            Setting::WordEmphasis => config.word_emphasis = !config.word_emphasis,
+            Setting::InlineBlame => config.inline_blame = !config.inline_blame,
+            Setting::ContextFold => {
+                config.fold_context = match config.fold_context {
+                    0 => 3,
+                    3 => 5,
+                    5 => 10,
+                    _ => 0,
+                }
+            }
+            Setting::GraphStyle => config.graph_style = config.graph_style.next(),
         }
         true
     }
@@ -256,6 +338,16 @@ impl Setting {
                 for _ in 0..(ThemeFamily::ALL.len() - 1) {
                     self.next(config);
                 }
+                true
+            }
+            Setting::ContextFold => {
+                for _ in 0..3 {
+                    self.next(config);
+                }
+                true
+            }
+            Setting::GraphStyle => {
+                self.next(config);
                 true
             }
             _ => self.next(config),

@@ -9,20 +9,22 @@
  ✓ Commit         3 files +2 │⌄  3+ version = "0.2.0"
  STAGED CHANGES  3        [−]    4  edition = "2021"
    Cargo.toml      +1 [+] [×] M  5  license = "MIT"
-  README.md               +1 M   6  description = "demo crate"
-  core.rs src  <- src/lib.rs R    ⋯ 3 unchanged lines 7–9 — f shows the whole file
-                        ┌ settings  ·  read only (--no-config or --frame) ─────────────────────┐
- CHANGES  2             │ › diff pane       inline     side by side, or inline                 │
-  Cargo.toml           +│   colour          never      auto follows NO_COLOR and TERM          │
-                        │   theme           terminal   vscode, kanagawa, kaolin, gruvbox, eve… │
- ▸ Untracked            │   mode            auto       dark, light, or auto from COLORFGBG     │
-  notes.txt             │   syntax colours  on         highlight code, lazily parsed           │
-                        │   watch files     on         refresh when files change               │
-                        │   minimap         off        one-column change-tick ruler at the ri… │
+  README.md             ┌ settings  ·  read only (--no-config, --frame or --json) ─────────────┐
+  core.rs src  <- src/li│ › diff pane       inline     side by side, or inline                 │
+                        │   colour          never      auto follows NO_COLOR and TERM          │
+ CHANGES  2             │   theme           terminal   vscode, kanagawa, kaolin, gruvbox, eve… │
+  Cargo.toml           +│   mode            auto       dark, light, or auto from COLORFGBG     │
+                        │   syntax colours  on         highlight code, lazily parsed           │
+ ▸ Untracked            │   watch files     on         refresh when files change               │
+  notes.txt             │   minimap         off        one-column change-tick ruler at the ri… │
                         │   colorblind      off        symbols and underlines instead of colo… │
+                        │   word emphasis   on         bold/underline changed words inside a … │
+                        │   fold context    3          unchanged lines kept around a change (… │
+                        │   inline blame    off        show the last author beside each line   │
+                        │   graph style     compact    compact rounded lanes, or diagonal con… │
                         │   active pane     dim        border, dim, or wash on the active pane │
                         │  theme ██ ██ ██ ██ ██ ██  branch · change · add · delete · rename ·  │
-                        │  space or ←/→ change · j/k move · / search · esc closes · ? keys     │
+                        │  space/←/→ change · j/k · / search · R reset · esc closes · ? keys   │
                         └──────────────────────────────────────────────────────────────────────┘
 
 
@@ -34,7 +36,5 @@
 
 
 
-
-
  j/k move  space stage  c commi
-Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  |
+Cargo.toml   q quit  tab list  z zoom  esc back  space stage hunk  d discard  v lines  n/p hunk  f fold  W ws  T wrap  E

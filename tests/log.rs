@@ -342,6 +342,7 @@ fn log_filters_by_grep_author_and_path() {
             grep: Some(String::new()),
             path: None,
             pickaxe: Some(String::new()),
+            ..LogFilter::new()
         })
         .len(),
         3,

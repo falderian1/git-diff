@@ -1,4 +1,4 @@
- repo — main                                          ⌕ main — repo                                           ● watched
+ repo — main                                        ⌕ main — repo                                         ○ not watched
  changes  history  branches  stash  merge  graph                                                                       ⚙
 ─────────━━━━━━━━━──────────────────────────────────────────────────────────────────────────────────────────────────────
 ▸ 90ddd3e  fix off-by-one  git-diff tests  2021-03-01 00:00

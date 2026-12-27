@@ -1,4 +1,4 @@
- repo — main                                          ⌕ main — repo                                           ● watched
+ repo — main                                        ⌕ main — repo                                         ○ not watched
  changes 5  history  branches  stash  merge  graph                                                                     ⚙
 ━━━━━━━━━━━─────────────────────────────────────────────────────────────────────────────────────────────────────────────
  SOURCE CONTROL              ⟳ ▌ README.md (Staged) ×
@@ -37,4 +37,4 @@
 
 
  j/k move  space stage  c commi
-README.md   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  / filter  f2 help
+README.md   q quit  space stage  tab diff  z zoom  m mark  x discard  c commit  a amend  L history  / filter  f2 help

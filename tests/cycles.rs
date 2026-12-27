@@ -53,11 +53,15 @@ impl Fixture {
         let cli = Cli {
             path: self.root.clone(),
             frame: true,
+            json: false,
             keys: None,
             color: Some(ColorMode::Never),
             no_syntax: true,
             config: None,
             no_config: true,
+            repo: None,
+            init: false,
+            clone_url: None,
         };
         let repo = Repo::discover(&self.root).expect("repository");
         App::new(repo, &cli).expect("app")
@@ -147,6 +151,33 @@ impl Fixture {
         Self { _temp: temp, root }
     }
 
+    /// Two conflicted files so resolver file cycling has somewhere to go.
+    fn new_two_conflicts() -> Self {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let root = temp.path().join("repo");
+        fs::create_dir_all(&root).expect("repo directory");
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["config", "user.name", "git-diff tests"]);
+        git(&root, &["config", "user.email", "tests@localhost"]);
+        write(&root, "a.txt", "base a\n");
+        write(&root, "b.txt", "base b\n");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-m", "base"]);
+
+        git(&root, &["switch", "-c", "topic"]);
+        write(&root, "a.txt", "topic a\n");
+        write(&root, "b.txt", "topic b\n");
+        git(&root, &["commit", "-am", "topic change"]);
+
+        git(&root, &["switch", "main"]);
+        write(&root, "a.txt", "main a\n");
+        write(&root, "b.txt", "main b\n");
+        git(&root, &["commit", "-am", "main change"]);
+
+        git_try(&root, &["merge", "topic"]);
+        Self { _temp: temp, root }
+    }
+
     /// A repository with one pushed remote (`origin`) and one tag (`v1`).
     fn new_with_remote() -> Self {
         let temp = tempfile::tempdir().expect("temporary directory");
@@ -207,6 +238,28 @@ fn git(cwd: &Path, args: &[&str]) {
         args.join(" "),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+fn git_text(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(cwd)
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "git-diff tests")
+        .env("GIT_AUTHOR_EMAIL", "tests@localhost")
+        .env("GIT_COMMITTER_NAME", "git-diff tests")
+        .env("GIT_COMMITTER_EMAIL", "tests@localhost")
+        .output()
+        .unwrap_or_else(|err| panic!("could not spawn git: {err}"));
+    assert!(
+        output.status.success(),
+        "`git {}` failed: {}",
+        args.join(" "),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
 /// Like [`git`], but a non-zero exit is the expected result (a conflicted
@@ -521,6 +574,88 @@ fn stash_scope_menu_and_peek_render() {
     assert_eq!(h.app.stash.entries.len(), 1);
     h.key(KeyCode::Enter);
     h.expect_text("stash@{0}");
+}
+
+#[test]
+fn history_range_enter_previews_patch_and_p_copies_range() {
+    let fixture = Fixture::new_long();
+    let mut h = Harness::new(fixture.app(), 120, 30);
+
+    h.key(KeyCode::Char('2'));
+    h.expect_text("rewrite every line");
+    h.key(KeyCode::Char('V'));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    h.expect_text("range ");
+    h.expect_text("+LINE 1");
+    h.expect_text("2 commits");
+
+    h.key(KeyCode::Esc);
+    assert!(h.app.overlay.is_none(), "escape closes the range patch");
+    h.key(KeyCode::Char('P'));
+    assert!(h.app.overlay.is_none());
+    assert!(
+        h.screen().contains("copied diff --git"),
+        "copy should report the range patch:\n{}",
+        h.screen()
+    );
+}
+
+#[test]
+fn merge_recipes_save_apply_persist_delete_and_reject_mismatch() {
+    use git_diff::merge::Choice;
+
+    let fixture = Fixture::new_conflict();
+    let path = fixture.root.join(".git/git-diff-recipes.toml");
+
+    let mut h = Harness::new(fixture.app(), 120, 30);
+    h.key(KeyCode::Char('5'));
+    h.expect_text("unresolved");
+    h.key(KeyCode::Char('t'));
+    h.expect_text("0 unresolved");
+    h.key(KeyCode::Char('R'));
+    h.expect_text("save merge recipe");
+    h.text_keys("theirs");
+    h.key(KeyCode::Enter);
+    h.expect_text("saved merge recipe");
+    let saved = fs::read_to_string(&path).expect("recipe file");
+    assert!(saved.contains("name = \"theirs\""), "{saved}");
+    assert!(saved.contains("theirs"), "{saved}");
+
+    // A fresh app reads the recipe from the repository's git dir and applies
+    // it to the still-unresolved conflict.
+    let mut h = Harness::new(fixture.app(), 120, 30);
+    h.key(KeyCode::Char('5'));
+    h.key(KeyCode::Char('A'));
+    h.expect_text("merge recipes");
+    h.expect_text("theirs");
+    h.key(KeyCode::Enter);
+    h.expect_text("applied recipe theirs");
+    h.expect_text("0 unresolved");
+    let resolver = h.app.resolver.as_ref().expect("resolver stays open");
+    assert_eq!(resolver.recipe_choices(), vec![Choice::Theirs]);
+
+    h.key(KeyCode::Char('A'));
+    h.key(KeyCode::Char('d'));
+    h.expect_text("deleted recipe");
+    let saved = fs::read_to_string(&path).expect("recipe file after delete");
+    assert!(!saved.contains("name = \"theirs\""), "{saved}");
+    h.key(KeyCode::Esc);
+
+    // A recipe with a different block count is refused rather than partially
+    // applied.
+    fs::write(
+        &path,
+        "[[recipes]]\nname = \"two\"\nchoices = [\"theirs\", \"ours\"]\n",
+    )
+    .expect("write mismatch recipe");
+    let mut h = Harness::new(fixture.app(), 120, 30);
+    h.key(KeyCode::Char('5'));
+    h.key(KeyCode::Char('A'));
+    h.expect_text("two");
+    h.key(KeyCode::Enter);
+    h.expect_text("could not apply recipe");
+    h.expect_text("unresolved");
 }
 
 #[test]
@@ -1039,11 +1174,15 @@ fn settings_cycle_forward_and_back() {
     let cli = Cli {
         path: fixture.root.clone(),
         frame: true,
+        json: false,
         keys: None,
         color: Some(ColorMode::Never),
         no_syntax: true,
         config: None,
         no_config: true,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let mut h = Harness::new(App::new(repo, &cli).expect("app"), 100, 30);
@@ -1103,6 +1242,7 @@ fn a_saved_session_restores_selection_filter_and_open_diff() {
         open_diff: Some("alpha.txt".to_owned()),
         staged: false,
         diff_row: 2,
+        ..Default::default()
     };
     fs::write(
         config.with_file_name("session.toml"),
@@ -1113,11 +1253,15 @@ fn a_saved_session_restores_selection_filter_and_open_diff() {
     let cli = Cli {
         path: fixture.root.clone(),
         frame: false,
+        json: false,
         keys: None,
         color: Some(ColorMode::Never),
         no_syntax: true,
         config: Some(config),
         no_config: false,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     let repo = Repo::discover(&fixture.root).expect("repository");
     let app = App::new(repo, &cli).expect("app");
@@ -2234,4 +2378,998 @@ fn merge_controls_take_clicks() {
         })
         .expect("a conflict");
     assert_eq!(chosen, target);
+}
+
+#[test]
+fn graph_hover_highlights_lane_and_workspace_tabs_cycle_and_close() {
+    let fixture = Fixture::new();
+    let second_temp = tempfile::tempdir().expect("second temp");
+    let second = second_temp.path().join("second");
+    fs::create_dir_all(&second).expect("second repo dir");
+    git(&second, &["init", "-b", "main"]);
+    git(&second, &["config", "user.name", "git-diff tests"]);
+    git(&second, &["config", "user.email", "tests@localhost"]);
+    write(&second, "second.txt", "second\n");
+    git(&second, &["add", "."]);
+    git(&second, &["commit", "-m", "second repo commit"]);
+    let root = fs::canonicalize(&fixture.root).expect("root canonical");
+    let second = fs::canonicalize(&second).expect("second canonical");
+
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.app.workspace_tabs = vec![root.clone(), second.clone()];
+    h.key(KeyCode::Char('6'));
+    h.redraw();
+    let (rect, lane) = h
+        .app
+        .hit_graph_lanes
+        .iter()
+        .find(|(_, lane)| *lane == 0)
+        .copied()
+        .expect("graph lane hit rect");
+    assert!(h.app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Moved,
+        column: rect.x,
+        row: rect.y,
+        modifiers: KeyModifiers::NONE,
+    }));
+    h.redraw();
+    assert_eq!(h.app.hover_lane, Some(0));
+    assert!(
+        h.screen().contains("workspace"),
+        "sidebar missing:\n{}",
+        h.screen()
+    );
+
+    h.app
+        .handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::CONTROL));
+    h.redraw();
+    assert_eq!(h.app.repo_name, "second");
+    assert_eq!(h.app.workspace_tabs.len(), 2);
+
+    h.app
+        .handle_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::CONTROL));
+    h.redraw();
+    assert_eq!(h.app.repo_name, "repo");
+    assert_eq!(h.app.workspace_tabs.len(), 2);
+
+    h.app
+        .handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    h.redraw();
+    assert_eq!(h.app.repo_name, "second");
+    assert_eq!(h.app.workspace_tabs.len(), 1);
+
+    h.app
+        .handle_key(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL));
+    h.redraw();
+    assert!(
+        h.screen().contains("cannot close the last workspace tab"),
+        "last tab refusal missing:\n{}",
+        h.screen()
+    );
+    let _ = lane;
+}
+
+#[test]
+fn fine_merge_picks_and_orders_individual_lines() {
+    let fixture = Fixture::new_conflict();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+
+    h.key(KeyCode::Char('5')).key(KeyCode::Char('f'));
+    let screen = h.screen();
+    assert!(
+        screen.contains("fine merge"),
+        "fine title missing:\n{screen}"
+    );
+    assert!(screen.contains("ours") && screen.contains("base") && screen.contains("theirs"));
+    assert!(screen.contains("main") && screen.contains("topic"));
+
+    // Esc cancels the picker without touching the block.
+    h.key(KeyCode::Esc);
+    assert!(h.app.resolver.as_ref().expect("resolver").fine.is_none());
+    assert!(h.screen().contains("main"));
+
+    h.key(KeyCode::Char('f'));
+    // Clear, then pick ours, move to theirs and pick it, then move theirs up.
+    h.key(KeyCode::Char('x'));
+    h.key(KeyCode::Char(' '));
+    h.key(KeyCode::Char('j')).key(KeyCode::Char('j'));
+    h.key(KeyCode::Char(' '));
+    h.key(KeyCode::Char('K'));
+    assert!(
+        h.screen().contains("[1]"),
+        "order marker missing:\n{}",
+        h.screen()
+    );
+    h.key(KeyCode::Enter);
+
+    let resolver = h.app.resolver.as_ref().expect("resolver");
+    assert_eq!(resolver.unresolved(), 0);
+    assert_eq!(resolver.render(), "topic\nmain\n");
+    assert!(resolver.fine.is_none());
+
+    h.key(KeyCode::Char('s'));
+    let saved = fs::read_to_string(fixture.root.join("conflict.txt")).expect("saved conflict");
+    assert_eq!(saved, "topic\nmain\n");
+}
+
+#[test]
+fn result_editor_edits_applies_cancels_and_saves() {
+    let fixture = Fixture::new_conflict();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+
+    h.key(KeyCode::Char('5'));
+    // Refused while any conflict is unresolved.
+    h.key(KeyCode::Char('E'));
+    assert!(h.app.resolver.as_ref().expect("resolver").editor.is_none());
+    assert!(h.screen().contains("still unresolved"));
+
+    h.key(KeyCode::Char('t'));
+    h.key(KeyCode::Char('E'));
+    assert!(h.app.resolver.as_ref().expect("resolver").editor.is_some());
+    assert!(
+        h.screen().contains("editing result"),
+        "editor title missing:\n{}",
+        h.screen()
+    );
+
+    h.key(KeyCode::End).key(KeyCode::Enter);
+    h.text_keys("edit");
+    h.key(KeyCode::F(5));
+
+    let resolver = h.app.resolver.as_ref().expect("resolver");
+    assert!(resolver.editor.is_none());
+    assert_eq!(resolver.render(), "topic\nedit\n");
+    assert!(!resolver.saved);
+    assert!(
+        h.screen().contains("edited"),
+        "edited marker missing:\n{}",
+        h.screen()
+    );
+
+    // Esc cancels a second edit without changing the applied result.
+    h.key(KeyCode::Char('E')).text_keys("zzz").key(KeyCode::Esc);
+    assert_eq!(
+        h.app.resolver.as_ref().expect("resolver").render(),
+        "topic\nedit\n"
+    );
+    // Ctrl+C also cancels the editor mode instead of quitting the app.
+    h.key(KeyCode::Char('E')).text_keys("qq").ctrl('c');
+    assert!(h.app.resolver.as_ref().expect("resolver").editor.is_none());
+    assert!(!h.app.should_quit);
+    assert_eq!(
+        h.app.resolver.as_ref().expect("resolver").render(),
+        "topic\nedit\n"
+    );
+
+    h.key(KeyCode::Char('s'));
+    let saved = fs::read_to_string(fixture.root.join("conflict.txt")).expect("saved conflict");
+    assert_eq!(saved, "topic\nedit\n");
+
+    // A block choice invalidates the manual override.
+    h.key(KeyCode::Char('o'));
+    let resolver = h.app.resolver.as_ref().expect("resolver");
+    assert!(resolver.result_override.is_none());
+    assert_eq!(resolver.render(), "main\n");
+}
+
+#[test]
+fn file_history_filters_history_to_selected_path() {
+    let fixture = Fixture::new();
+    // Unstage the fixture's staged beta, then commit only a new path so the
+    // path filter has a commit it must hide.
+    git(&fixture.root, &["reset", "--quiet"]);
+    write(&fixture.root, "delta.txt", "delta\n");
+    git(&fixture.root, &["add", "delta.txt"]);
+    git(&fixture.root, &["commit", "-m", "delta only"]);
+
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    let mut selected = 0;
+    while h.selected_path() != Some("alpha.txt") && selected < 6 {
+        h.key(KeyCode::Char('j'));
+        selected += 1;
+    }
+    assert_eq!(h.selected_path(), Some("alpha.txt"));
+    h.key(KeyCode::Char('L'));
+    assert_eq!(h.app.place, Place::History);
+    h.expect_text("initial")
+        .expect_text("path:alpha.txt")
+        .expect_no_text("delta only");
+}
+
+#[test]
+fn compare_selected_ref_shows_changes_against_head() {
+    let fixture = Fixture::new();
+    git(&fixture.root, &["stash", "push", "-u", "-m", "work"]);
+    git(&fixture.root, &["switch", "-c", "topic"]);
+    write(&fixture.root, "topic.txt", "topic\n");
+    git(&fixture.root, &["add", "topic.txt"]);
+    git(&fixture.root, &["commit", "-m", "topic commit"]);
+    git(&fixture.root, &["switch", "main"]);
+
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('3'));
+    h.key(KeyCode::Char('j'));
+    assert_eq!(h.app.branches.selected_name(), Some("topic"));
+    h.key(KeyCode::Char('C'));
+    h.expect_text("compare topic")
+        .expect_text("topic.txt")
+        .expect_text("+topic");
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::RangePatch { .. })
+    ));
+    h.key(KeyCode::Esc);
+    assert!(h.app.overlay.is_none());
+}
+
+#[test]
+fn stash_branch_creates_branch_and_restores_changes() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.root,
+        &["stash", "push", "-u", "-m", "stash for branch"],
+    );
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('4'));
+    h.expect_text("stash for branch");
+    h.key(KeyCode::Char('b'));
+    h.expect_text("branch from stash");
+    h.text_keys("from-stash");
+    h.key(KeyCode::Enter);
+    assert_eq!(
+        git_text(&fixture.root, &["branch", "--show-current"]),
+        "from-stash"
+    );
+    assert_eq!(git_text(&fixture.root, &["stash", "list"]), "");
+    assert!(
+        fs::read_to_string(fixture.root.join("alpha.txt"))
+            .expect("alpha restored")
+            .contains("worktree")
+    );
+    assert!(fixture.root.join("notes.txt").exists());
+}
+
+#[test]
+fn stash_with_message_and_copy_patch_from_list_and_peek() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('4'));
+    h.key(KeyCode::Char('m'));
+    h.expect_text("stash message");
+    h.text_keys("custom stash");
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.stash.entries.len(), 1);
+    assert!(
+        h.app.stash.entries[0].subject.contains("custom stash"),
+        "{}",
+        h.app.stash.entries[0].subject
+    );
+    h.key(KeyCode::Char('P'));
+    h.expect_text("copied diff --git");
+    h.key(KeyCode::Enter);
+    assert!(h.app.stash.peek.is_some());
+    h.key(KeyCode::Char('y'));
+    h.expect_text("copied diff --git");
+}
+
+#[test]
+fn submodule_update_and_sync_from_workspace_picker() {
+    let temp = tempfile::tempdir().expect("temp");
+    let sub = temp.path().join("sub");
+    fs::create_dir_all(&sub).expect("sub dir");
+    git(&sub, &["init", "-b", "main"]);
+    git(&sub, &["config", "user.name", "git-diff tests"]);
+    git(&sub, &["config", "user.email", "tests@localhost"]);
+    write(&sub, "inside.txt", "inside\n");
+    git(&sub, &["add", "."]);
+    git(&sub, &["commit", "-m", "sub init"]);
+
+    let root = temp.path().join("repo");
+    fs::create_dir_all(&root).expect("repo dir");
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "user.name", "git-diff tests"]);
+    git(&root, &["config", "user.email", "tests@localhost"]);
+    git(&root, &["config", "protocol.file.allow", "always"]);
+    write(&root, "root.txt", "root\n");
+    git(&root, &["add", "."]);
+    git(&root, &["commit", "-m", "root init"]);
+    git(
+        &root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            sub.to_str().expect("sub path"),
+            "mods/sub",
+        ],
+    );
+    git(&root, &["commit", "-m", "add submodule"]);
+    git(&root, &["submodule", "deinit", "-f", "--", "mods/sub"]);
+    let sub_path = root.join("mods/sub");
+    if sub_path.exists() {
+        fs::remove_dir_all(&sub_path).expect("remove submodule worktree");
+    }
+    assert!(
+        git_text(&root, &["submodule", "status"]).starts_with('-'),
+        "submodule should start uninitialised: {}",
+        git_text(&root, &["submodule", "status"])
+    );
+
+    let cli = Cli {
+        path: root.clone(),
+        frame: true,
+        json: false,
+        keys: None,
+        color: Some(ColorMode::Never),
+        no_syntax: true,
+        config: None,
+        no_config: true,
+        repo: None,
+        init: false,
+        clone_url: None,
+    };
+    let repo = Repo::discover(&root).expect("repository");
+    let app = App::new(repo, &cli).expect("app");
+    let mut h = Harness::new(app, 120, 40);
+    assert_eq!(h.app.submodules.len(), 1);
+    h.ctrl('o');
+    h.expect_text("mods/sub");
+    let repo_count = h.app.recent_repos.len();
+    for _ in 0..repo_count {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Char('u'));
+    assert!(
+        root.join("mods/sub/inside.txt").exists(),
+        "submodule update must restore the worktree"
+    );
+    h.key(KeyCode::Char('s'));
+    assert_eq!(
+        h.app.notice.as_deref(),
+        Some("synchronised submodule mods/sub")
+    );
+    h.expect_text("synchronised submodule mods/sub");
+}
+
+#[test]
+fn reflog_can_create_branch_and_checkout_commit() {
+    let fixture = Fixture::new();
+    git(&fixture.root, &["commit", "-m", "second commit"]);
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('2'));
+    h.key(KeyCode::Char('L'));
+    h.expect_text("reflog").expect_text("second commit");
+    h.key(KeyCode::Char('b'));
+    h.expect_text("new branch");
+    h.text_keys("from-reflog");
+    h.key(KeyCode::Enter);
+    assert_eq!(
+        git_text(&fixture.root, &["branch", "--list", "from-reflog"]),
+        "from-reflog"
+    );
+
+    h.key(KeyCode::Char('L'));
+    h.key(KeyCode::Char('o'));
+    h.expect_text("check out");
+    h.key(KeyCode::Char('y'));
+    assert_eq!(
+        git_text(&fixture.root, &["branch", "--show-current"]),
+        "",
+        "checkout from reflog should detach HEAD"
+    );
+}
+
+#[test]
+fn resolver_can_take_all_ours_or_all_theirs() {
+    let fixture = Fixture::new_conflict_two_blocks();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('5'));
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").unresolved(), 2);
+    h.key(KeyCode::Char('O'));
+    let resolver = h.app.resolver.as_ref().expect("resolver");
+    assert_eq!(resolver.unresolved(), 0);
+    assert!(
+        resolver
+            .conflicts_iter()
+            .all(|(_, conflict)| conflict.choice == git_diff::merge::Choice::Ours)
+    );
+    h.key(KeyCode::Char('T'));
+    let resolver = h.app.resolver.as_ref().expect("resolver");
+    assert!(
+        resolver
+            .conflicts_iter()
+            .all(|(_, conflict)| conflict.choice == git_diff::merge::Choice::Theirs)
+    );
+    h.expect_text("0 unresolved");
+}
+
+#[test]
+fn composer_recent_messages_picker_reuses_subject_and_body() {
+    let fixture = Fixture::new();
+    git(
+        &fixture.root,
+        &["commit", "-m", "subject line", "-m", "body text"],
+    );
+    write(&fixture.root, "staged.txt", "staged\n");
+    git(&fixture.root, &["add", "staged.txt"]);
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('c'));
+    h.text_keys("draft");
+    h.ctrl('r');
+    h.expect_text("recent commit messages")
+        .expect_text("subject line");
+    h.key(KeyCode::Esc);
+    match &h.app.overlay {
+        Some(git_diff::app::Overlay::Composer(composer)) => {
+            assert_eq!(composer.subject, "draft");
+        }
+        _ => panic!("cancel should return to the composer"),
+    }
+    h.ctrl('r');
+    h.key(KeyCode::Enter);
+    match &h.app.overlay {
+        Some(git_diff::app::Overlay::Composer(composer)) => {
+            assert_eq!(composer.subject, "subject line");
+            assert_eq!(composer.body, "body text");
+        }
+        _ => panic!("enter should return to the composer with the message"),
+    }
+}
+
+#[test]
+fn history_creates_an_annotated_tag_with_message() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('2'));
+    h.key(KeyCode::Char('T'));
+    h.expect_text("new annotated tag");
+    h.text_keys("v2");
+    h.key(KeyCode::Enter);
+    h.expect_text("tag message");
+    h.text_keys("release two");
+    h.key(KeyCode::Enter);
+    assert_eq!(git_text(&fixture.root, &["cat-file", "-t", "v2"]), "tag");
+    assert_eq!(
+        git_text(
+            &fixture.root,
+            &[
+                "for-each-ref",
+                "refs/tags/v2",
+                "--format=%(contents:subject)"
+            ]
+        ),
+        "release two"
+    );
+}
+
+#[test]
+fn blame_copies_line_commit_and_jumps_to_inspector() {
+    let fixture = Fixture::new();
+    let head = git_text(&fixture.root, &["rev-parse", "HEAD"]);
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('j'));
+    while h.selected_path() != Some("alpha.txt") {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Char('B'));
+    h.expect_text("blame alpha.txt");
+    h.key(KeyCode::Char('y'));
+    assert_eq!(
+        h.app.notice.as_deref(),
+        Some(format!("copied {head}").as_str())
+    );
+    assert!(h.app.overlay.is_none());
+
+    h.key(KeyCode::Char('B'));
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.place, Place::History);
+    assert_eq!(h.app.focus, Focus::Inspector);
+    let inspector = h.app.history.inspector.as_ref().expect("inspector");
+    assert_eq!(inspector.oid, head);
+    assert!(
+        h.app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("from blame line 2")),
+        "notice was {:?}",
+        h.app.notice
+    );
+}
+
+#[test]
+fn file_filter_excludes_bang_terms() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('/'));
+    h.text_keys("!alpha");
+    assert_eq!(h.app.filter, "!alpha");
+    h.key(KeyCode::Enter);
+    h.expect_no_text("alpha.txt")
+        .expect_text("beta.txt")
+        .expect_text("notes.txt");
+    // A lone `!` is a no-op instead of narrowing everything away.
+    h.key(KeyCode::Esc).key(KeyCode::Char('/')).text_keys("!");
+    h.key(KeyCode::Enter);
+    h.expect_text("alpha.txt").expect_text("beta.txt");
+}
+
+#[test]
+fn tag_checkout_and_copy_ref_name() {
+    let fixture = Fixture::new_with_remote();
+    let tag_target = git_text(&fixture.root, &["rev-parse", "v1^{}"]);
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('3'));
+    h.key(KeyCode::Tab).key(KeyCode::Tab);
+    assert_eq!(h.app.branches.selected_name(), Some("v1"));
+    h.key(KeyCode::Char('y'));
+    assert_eq!(h.app.notice.as_deref(), Some("copied v1"));
+    h.key(KeyCode::Enter);
+    h.expect_text("check out");
+    h.key(KeyCode::Char('y'));
+    assert_eq!(git_text(&fixture.root, &["branch", "--show-current"]), "");
+    assert_eq!(git_text(&fixture.root, &["rev-parse", "HEAD"]), tag_target);
+}
+
+#[test]
+fn file_history_opens_from_blame_and_inspector_files() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    while h.selected_path() != Some("alpha.txt") {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Char('B'));
+    h.key(KeyCode::Char('L'));
+    assert_eq!(h.app.place, Place::History);
+    assert_eq!(h.app.history.filter.path.as_deref(), Some("alpha.txt"));
+    h.expect_text("path:alpha.txt").expect_text("initial");
+
+    h.key(KeyCode::Esc);
+    assert_eq!(h.app.place, Place::History);
+    h.key(KeyCode::Enter);
+    assert!(h.app.history.inspector.is_some());
+    h.key(KeyCode::Tab);
+    assert_eq!(h.app.focus, Focus::Worktree);
+    let path = h
+        .app
+        .history
+        .inspector
+        .as_ref()
+        .and_then(|inspector| {
+            inspector.detail.as_ref().and_then(|detail| {
+                detail
+                    .files
+                    .get(inspector.selected)
+                    .map(|file| file.path.clone())
+            })
+        })
+        .expect("inspector file");
+    h.key(KeyCode::Char('L'));
+    assert_eq!(h.app.place, Place::History);
+    assert_eq!(h.app.history.filter.path.as_deref(), Some(path.as_str()));
+    assert!(h.app.history.inspector.is_none());
+}
+
+#[test]
+fn resolver_cycles_previous_and_next_conflicted_file() {
+    let fixture = Fixture::new_two_conflicts();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('5'));
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").path, "a.txt");
+    h.key(KeyCode::Char('n'));
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").path, "b.txt");
+    h.key(KeyCode::Char('n'));
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").path, "a.txt");
+    h.key(KeyCode::Char('N'));
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").path, "b.txt");
+    h.key(KeyCode::Char('N'));
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").path, "a.txt");
+}
+
+#[test]
+fn resolver_reversed_both_keeps_theirs_then_ours_order() {
+    let fixture = Fixture::new_conflict();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('5'));
+    h.key(KeyCode::Char('B'));
+    let resolver = h.app.resolver.as_ref().expect("resolver");
+    assert_eq!(resolver.unresolved(), 0);
+    assert_eq!(resolver.render(), "topic\nmain\n");
+    h.key(KeyCode::Char('u'));
+    assert_eq!(h.app.resolver.as_ref().expect("resolver").unresolved(), 1);
+}
+
+#[test]
+fn ctrl_y_redoes_an_undo_and_refuses_after_index_changes() {
+    let fixture = Fixture::new();
+    git(&fixture.root, &["commit", "-m", "second commit"]);
+    let before = git_text(&fixture.root, &["rev-parse", "HEAD"]);
+    let mut h = Harness::new(fixture.app(), 120, 40);
+
+    h.ctrl('z');
+    h.key(KeyCode::Char('y'));
+    assert_ne!(git_text(&fixture.root, &["rev-parse", "HEAD"]), before);
+    h.ctrl('y');
+    assert_eq!(git_text(&fixture.root, &["rev-parse", "HEAD"]), before);
+    h.expect_text("redid commit");
+
+    // A second undo followed by an index change makes redo refuse safely.
+    h.ctrl('z');
+    h.key(KeyCode::Char('y'));
+    let undone = git_text(&fixture.root, &["rev-parse", "HEAD"]);
+    git(
+        &fixture.root,
+        &["reset", "--quiet", "HEAD", "--", "beta.txt"],
+    );
+    h.ctrl('y');
+    assert_eq!(git_text(&fixture.root, &["rev-parse", "HEAD"]), undone);
+    h.expect_text("index changed since that undo");
+}
+
+#[test]
+fn ctrl_y_redoes_an_undone_root_commit_with_staged_work_present() {
+    let fixture = Fixture::new();
+    let before = git_text(&fixture.root, &["rev-parse", "HEAD"]);
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.ctrl('z');
+    h.key(KeyCode::Char('y'));
+    assert!(!h.app.repo.head_exists().expect("head check"));
+    h.ctrl('y');
+    assert_eq!(git_text(&fixture.root, &["rev-parse", "HEAD"]), before);
+    h.expect_text("redid commit");
+}
+
+#[test]
+fn bracket_t_cycles_open_editor_tabs() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Enter);
+    assert_eq!(
+        h.app.diff.as_ref().map(|diff| diff.path.as_str()),
+        Some("beta.txt")
+    );
+    h.key(KeyCode::Tab);
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Enter);
+    assert_eq!(
+        h.app.diff.as_ref().map(|diff| diff.path.as_str()),
+        Some("alpha.txt")
+    );
+    assert_eq!(h.app.open_tabs.len(), 2);
+
+    h.key(KeyCode::Char(']')).key(KeyCode::Char('t'));
+    assert_eq!(
+        h.app.diff.as_ref().map(|diff| diff.path.as_str()),
+        Some("beta.txt")
+    );
+    h.key(KeyCode::Char(']')).key(KeyCode::Char('t'));
+    assert_eq!(
+        h.app.diff.as_ref().map(|diff| diff.path.as_str()),
+        Some("alpha.txt")
+    );
+    h.key(KeyCode::Char('[')).key(KeyCode::Char('t'));
+    assert_eq!(
+        h.app.diff.as_ref().map(|diff| diff.path.as_str()),
+        Some("beta.txt")
+    );
+}
+
+#[test]
+fn scope_menu_message_key_creates_named_stash_with_chosen_scope() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('4'));
+    h.key(KeyCode::Char('s'));
+    h.key(KeyCode::Char('u'));
+    h.key(KeyCode::Char('m'));
+    h.expect_text("stash message");
+    h.text_keys("scope message");
+    h.key(KeyCode::Enter);
+    assert_eq!(h.app.stash.entries.len(), 1);
+    assert!(
+        h.app.stash.entries[0].subject.contains("scope message"),
+        "{}",
+        h.app.stash.entries[0].subject
+    );
+    assert!(
+        !fixture.root.join("notes.txt").exists(),
+        "the untracked scope should take the new file too"
+    );
+}
+
+#[test]
+fn list_copies_staged_and_untracked_file_patches() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    assert_eq!(h.selected_path(), Some("beta.txt"));
+    h.key(KeyCode::Char('Y'));
+    let notice = h.app.notice.clone().expect("copy notice");
+    assert!(notice.contains("copied diff --git"), "{notice}");
+    assert!(notice.contains("beta.txt"), "{notice}");
+
+    h.key(KeyCode::Char('j')).key(KeyCode::Char('j'));
+    assert_eq!(h.selected_path(), Some("notes.txt"));
+    h.key(KeyCode::Char('Y'));
+    let notice = h.app.notice.clone().expect("copy notice");
+    assert!(notice.contains("notes.txt"), "{notice}");
+}
+
+#[test]
+fn history_quick_filters_by_selected_commit_author() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('2'));
+    h.key(KeyCode::Char('A'));
+    assert_eq!(
+        h.app.history.filter.author.as_deref(),
+        Some("git-diff tests")
+    );
+    h.expect_text("author:git-diff tests");
+    h.key(KeyCode::Esc);
+    assert!(h.app.history.filter.author.is_none());
+}
+
+#[test]
+fn settings_reset_to_defaults_with_capital_r() {
+    use git_diff::config::{Config, Setting};
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::F(1));
+    let index = Setting::ALL
+        .iter()
+        .position(|setting| *setting == Setting::DiffLayout)
+        .expect("diff layout setting");
+    assert_eq!(index, 0, "the first settings row is diff layout");
+    h.key(KeyCode::Char(' '));
+    assert_ne!(h.app.config.diff_layout, Config::default().diff_layout);
+    h.key(KeyCode::Char('R'));
+    assert_eq!(h.app.config.diff_layout, Config::default().diff_layout);
+    assert_eq!(h.app.notice.as_deref(), Some("settings reset to defaults"));
+}
+
+#[test]
+fn capital_n_walks_search_matches_backwards() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    while h.selected_path() != Some("alpha.txt") {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Enter);
+    h.key(KeyCode::Char('/'));
+    h.text_keys("o");
+    h.key(KeyCode::Enter);
+    let first = h.app.diff.as_ref().expect("diff").row;
+    h.key(KeyCode::Char('N'));
+    let wrapped = h.app.diff.as_ref().expect("diff").row;
+    assert_ne!(wrapped, first, "N should move to another match");
+    h.key(KeyCode::Char('N'));
+    let previous = h.app.diff.as_ref().expect("diff").row;
+    assert_ne!(previous, wrapped, "a second N should keep walking back");
+}
+
+#[test]
+fn copy_current_hunk_patch_under_cursor() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    while h.selected_path() != Some("alpha.txt") {
+        h.key(KeyCode::Char('j'));
+    }
+    h.key(KeyCode::Enter);
+    h.key(KeyCode::Char('G'));
+    h.key(KeyCode::Char('U'));
+    let notice = h.app.notice.clone().expect("copy notice");
+    assert!(notice.contains("copied diff --git"), "{notice}");
+    assert!(notice.contains("@@"), "{notice}");
+    assert!(notice.contains("+worktree"), "{notice}");
+}
+
+#[test]
+fn bracket_f_steps_inspector_and_stash_peek_files() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('2')).key(KeyCode::Enter);
+    let first = h
+        .app
+        .history
+        .inspector
+        .as_ref()
+        .expect("inspector")
+        .selected;
+    h.key(KeyCode::Char(']')).key(KeyCode::Char('f'));
+    let second = h
+        .app
+        .history
+        .inspector
+        .as_ref()
+        .expect("inspector")
+        .selected;
+    assert_ne!(first, second, "inspector file stepping should move");
+    h.key(KeyCode::Char('[')).key(KeyCode::Char('f'));
+    assert_eq!(
+        h.app
+            .history
+            .inspector
+            .as_ref()
+            .expect("inspector")
+            .selected,
+        first
+    );
+
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('4'))
+        .key(KeyCode::Char('s'))
+        .key(KeyCode::Enter)
+        .key(KeyCode::Enter);
+    assert!(
+        h.app
+            .stash
+            .peek
+            .as_ref()
+            .is_some_and(|peek| peek.files.len() >= 2)
+    );
+    h.key(KeyCode::Char(']')).key(KeyCode::Char('f'));
+    assert_eq!(h.app.stash.peek.as_ref().expect("peek").selected, 1);
+    h.key(KeyCode::Char('[')).key(KeyCode::Char('f'));
+    assert_eq!(h.app.stash.peek.as_ref().expect("peek").selected, 0);
+}
+
+#[test]
+fn undo_restores_a_deleted_annotated_tag() {
+    let fixture = Fixture::new();
+    git(&fixture.root, &["tag", "-a", "v1", "-m", "release one"]);
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('3'));
+    h.key(KeyCode::Tab).key(KeyCode::Tab);
+    assert_eq!(h.app.branches.selected_name(), Some("v1"));
+    h.key(KeyCode::Char('d'));
+    h.text_keys("v1");
+    h.key(KeyCode::Enter);
+    assert_eq!(git_text(&fixture.root, &["tag", "--list", "v1"]), "");
+    h.key(KeyCode::Char('u'));
+    assert_eq!(git_text(&fixture.root, &["cat-file", "-t", "v1"]), "tag");
+    assert_eq!(
+        git_text(
+            &fixture.root,
+            &[
+                "for-each-ref",
+                "refs/tags/v1",
+                "--format=%(contents:subject)"
+            ]
+        ),
+        "release one"
+    );
+}
+
+#[test]
+fn workspace_picker_removes_other_recent_repositories() {
+    let fixture = Fixture::new();
+    let other = fixture.root.parent().expect("temp root").join("elsewhere");
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    let current = h.app.current_repo.clone();
+    h.app.recent_repos = vec![current, other.clone()];
+    h.ctrl('o');
+    assert!(matches!(
+        h.app.overlay,
+        Some(git_diff::app::Overlay::Repos { .. })
+    ));
+    h.key(KeyCode::Char('d'));
+    assert_eq!(h.app.recent_repos.len(), 2);
+    assert!(
+        h.app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("cannot remove the open"))
+    );
+    h.key(KeyCode::Char('j'));
+    h.key(KeyCode::Char('d'));
+    assert_eq!(h.app.recent_repos.len(), 1);
+    assert!(
+        h.app
+            .notice
+            .as_deref()
+            .is_some_and(|notice| notice.contains("removed"))
+    );
+}
+
+#[test]
+fn stash_copies_reference_and_peek_path() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('4'))
+        .key(KeyCode::Char('s'))
+        .key(KeyCode::Enter);
+    h.key(KeyCode::Char('y'));
+    assert_eq!(h.app.notice.as_deref(), Some("copied stash@{0}"));
+    h.key(KeyCode::Enter);
+    let path = h
+        .app
+        .stash
+        .peek
+        .as_ref()
+        .and_then(|peek| peek.files.get(peek.selected))
+        .map(|file| file.path.clone())
+        .expect("peek file");
+    h.key(KeyCode::Char('Y'));
+    assert_eq!(
+        h.app.notice.as_deref(),
+        Some(format!("copied {path}").as_str())
+    );
+}
+
+#[test]
+fn remote_section_push_uses_the_selected_remote() {
+    let fixture = Fixture::new_with_remote();
+    let backup = fixture.root.parent().expect("temp root").join("backup.git");
+    git(
+        fixture.root.parent().expect("temp root"),
+        &[
+            "init",
+            "--bare",
+            "-b",
+            "main",
+            backup.to_str().expect("backup path"),
+        ],
+    );
+    git(
+        &fixture.root,
+        &[
+            "remote",
+            "add",
+            "backup",
+            backup.to_str().expect("backup path"),
+        ],
+    );
+    git(&fixture.root, &["push", "backup", "main"]);
+    write(&fixture.root, "fresh.txt", "fresh\n");
+    git(&fixture.root, &["add", "fresh.txt"]);
+    git(&fixture.root, &["commit", "-m", "fresh commit"]);
+    let head = git_text(&fixture.root, &["rev-parse", "HEAD"]);
+
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('3'));
+    h.key(KeyCode::Tab);
+    let mut guard = 0;
+    while h.app.branches.selected_name() != Some("backup/main") && guard < 10 {
+        h.key(KeyCode::Char('j'));
+        guard += 1;
+    }
+    assert_eq!(h.app.branches.selected_name(), Some("backup/main"));
+    h.key(KeyCode::Char('p'));
+    assert_eq!(
+        git_text(
+            &fixture.root,
+            &[
+                "--git-dir",
+                backup.to_str().expect("backup path"),
+                "rev-parse",
+                "main"
+            ]
+        ),
+        head,
+        "push should target the selected remote"
+    );
+}
+
+#[test]
+fn composer_ctrl_u_and_ctrl_w_edit_the_active_field() {
+    let fixture = Fixture::new();
+    let mut h = Harness::new(fixture.app(), 120, 40);
+    h.key(KeyCode::Char('c'));
+    h.text_keys("hello world");
+    h.ctrl('w');
+    match &h.app.overlay {
+        Some(git_diff::app::Overlay::Composer(composer)) => {
+            assert_eq!(composer.subject, "hello ");
+        }
+        _ => panic!("composer should stay open"),
+    }
+    h.ctrl('u');
+    match &h.app.overlay {
+        Some(git_diff::app::Overlay::Composer(composer)) => {
+            assert!(composer.subject.is_empty());
+        }
+        _ => panic!("composer should stay open"),
+    }
 }

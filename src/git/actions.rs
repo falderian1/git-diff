@@ -50,6 +50,81 @@ impl ResetMode {
 }
 
 impl Repo {
+    /// The complete patch of one commit, all files, for copy/export.
+    pub fn full_commit_patch(&self, oid: &str) -> Result<String, RepoError> {
+        let full = self.resolve_full_rev(oid)?;
+        self.git()
+            .run_text(&[
+                "-c",
+                "core.quotePath=false",
+                "show",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                "--format=",
+                &full,
+            ])
+            .map_err(RepoError::from)
+    }
+
+    /// The combined patch for an inclusive commit range, oldest through newest.
+    ///
+    /// The diff starts at the oldest commit's parent, or at git's empty tree
+    /// when the range reaches a root commit, so the result works for the first
+    /// commit in a repository too.
+    pub fn full_range_patch(&self, oldest: &str, newest: &str) -> Result<String, RepoError> {
+        let oldest = self.resolve_full_rev(oldest)?;
+        let newest = self.resolve_full_rev(newest)?;
+        let parents = self
+            .git()
+            .run_text(&["rev-list", "--parents", "-n", "1", &oldest])?;
+        let base = match parents.split_whitespace().nth(1) {
+            Some(parent) => parent.to_owned(),
+            None => {
+                let output = self.git().run_ok_with_input(&["mktree"], b"")?;
+                String::from_utf8_lossy(&output.stdout).trim().to_owned()
+            }
+        };
+        self.git()
+            .run_text(&[
+                "-c",
+                "core.quotePath=false",
+                "-c",
+                "core.fsmonitor=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                &base,
+                &newest,
+            ])
+            .map_err(RepoError::from)
+    }
+
+    /// Changes a named ref contributes since it diverged from the current HEAD:
+    /// `git diff HEAD...<rev>`, resolved to object ids first so a ref name
+    /// cannot be mistaken for an option.
+    pub fn diff_ref_against_head(&self, rev: &str) -> Result<String, RepoError> {
+        let head = self.resolve_full_rev("HEAD")?;
+        let other = self.resolve_full_rev(rev)?;
+        self.git()
+            .run_text(&[
+                "-c",
+                "core.quotePath=false",
+                "-c",
+                "core.fsmonitor=false",
+                "diff",
+                "--no-color",
+                "--no-ext-diff",
+                "--no-textconv",
+                "-M",
+                &format!("{head}...{other}"),
+            ])
+            .map_err(RepoError::from)
+    }
+
     /// The patch a commit introduced. `path = None` means the whole commit.
     ///
     /// `git show` diffs a root commit against the empty tree, so the result has
@@ -284,6 +359,63 @@ impl Repo {
         Ok(format!("reverted {short}"))
     }
 
+    /// Cherry-pick several commits (oldest first) in one git invocation.
+    pub fn cherry_pick_many(&self, oids: &[String]) -> Result<String, RepoError> {
+        if oids.is_empty() {
+            return Err(invalid(&["cherry-pick"], "no commits to cherry-pick"));
+        }
+        let mut full = Vec::new();
+        for oid in oids {
+            full.push(self.resolve_full_rev(oid)?);
+        }
+        let mut args = vec!["cherry-pick", "--no-edit"];
+        args.extend(full.iter().map(String::as_str));
+        self.git().run_ok(&args)?;
+        Ok(format!("cherry-picked {} commits", full.len()))
+    }
+
+    /// Revert several commits in one git invocation.
+    pub fn revert_many(&self, oids: &[String]) -> Result<String, RepoError> {
+        if oids.is_empty() {
+            return Err(invalid(&["revert"], "no commits to revert"));
+        }
+        let mut full = Vec::new();
+        for oid in oids {
+            full.push(self.resolve_full_rev(oid)?);
+        }
+        let mut args = vec!["revert", "--no-edit"];
+        args.extend(full.iter().map(String::as_str));
+        self.git().run_ok(&args)?;
+        Ok(format!("reverted {} commits", full.len()))
+    }
+
+    /// Squash HEAD into its parent. `keep_message = false` is a fixup: the
+    /// parent's message survives; true uses HEAD's message for the new commit.
+    pub fn squash_head(&self, keep_message: bool) -> Result<String, RepoError> {
+        if !self.head_exists()? {
+            return Err(invalid(&["reset"], "there is no commit to squash"));
+        }
+        let parent = self
+            .git()
+            .run(&["rev-parse", "--verify", "--quiet", "HEAD~1"]);
+        if !parent.as_ref().is_ok_and(|out| out.status.success()) {
+            return Err(invalid(&["reset"], "HEAD has no parent to squash into"));
+        }
+        let message = self.git().run_text(&["log", "-1", "--pretty=%B", "HEAD"])?;
+        let message = message.trim_end_matches('\n').to_owned();
+        self.git().run_ok(&["reset", "--soft", "HEAD~1"])?;
+        if keep_message {
+            self.git()
+                .run_ok(&["commit", "--amend", "--no-edit", "--no-gpg-sign"])?;
+        } else {
+            self.git().run_ok_with_input(
+                &["commit", "--amend", "-F", "-", "--no-gpg-sign"],
+                message.as_bytes(),
+            )?;
+        }
+        Ok("squashed HEAD into its parent".to_owned())
+    }
+
     /// Move the current branch (and, depending on `mode`, the index/worktree)
     /// to `rev`.
     ///
@@ -351,7 +483,7 @@ impl Repo {
     }
 
     /// Reject `name` unless `git check-ref-format --branch` accepts it.
-    fn validate_ref(&self, name: &str, kind: &str) -> Result<(), RepoError> {
+    pub(crate) fn validate_ref(&self, name: &str, kind: &str) -> Result<(), RepoError> {
         let args = ["check-ref-format", "--branch", name];
         let output = self.git().run(&args)?;
         if output.status.success() {

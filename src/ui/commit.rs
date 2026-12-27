@@ -4,11 +4,9 @@
 //! either a state transition ([`Composer::handle_key`]) or a pure paint
 //! ([`draw`]), so the whole screen can be rendered headlessly.
 //!
-//! Editing is deliberately append-only — a TUI commit message is short and a
-//! caret that can be moved into the middle of a line would need a horizontal
-//! scroll for the subject, a row/column caret for the body and a full
-//! grapheme-aware editor. Appending keeps the caret trivially at the end of the
-//! active field, which is exactly what `git commit -m` composition feels like.
+//! The editor is deliberately small but not append-only: each field keeps a
+//! character cursor with Left/Right/Home/End/Delete and midline insertion, so a
+//! subject or body line can be fixed without retyping its tail.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::Frame;
@@ -25,6 +23,25 @@ use crate::term::theme::Theme;
 pub enum Field {
     Subject,
     Body,
+    Coauthors,
+}
+
+impl Field {
+    fn next(self) -> Self {
+        match self {
+            Self::Subject => Self::Body,
+            Self::Body => Self::Coauthors,
+            Self::Coauthors => Self::Subject,
+        }
+    }
+
+    fn previous(self) -> Self {
+        match self {
+            Self::Subject => Self::Coauthors,
+            Self::Body => Self::Subject,
+            Self::Coauthors => Self::Body,
+        }
+    }
 }
 
 /// What the app should do after a key press.
@@ -33,6 +50,7 @@ pub enum Action {
     None,
     Submit,
     Cancel,
+    Recent,
 }
 
 /// Prefix of the active row: a marker that survives `Mono` terminals, where a
@@ -42,14 +60,20 @@ const ACTIVE_PREFIX: &str = "› ";
 /// when the focus moves.
 const IDLE_PREFIX: &str = "  ";
 
-const HINTS: &str = "ctrl+enter commit  f5 works too  esc cancel  ctrl+s signoff";
+const HINTS: &str = "ctrl+enter commit  f5 works too  ctrl+r recent  tab co-authors  esc cancel";
 const BUSY: &str = "(a write is running…)";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Composer {
     pub subject: String,
     pub body: String,
+    /// Comma-separated co-authors; emitted as `Co-authored-by:` trailers.
+    pub coauthors: String,
     pub field: Field,
+    /// Character cursor into each field; `None` means "at the end".
+    pub subject_cursor: Option<usize>,
+    pub body_cursor: Option<usize>,
+    pub coauthors_cursor: Option<usize>,
     pub signoff: bool,
     /// True when the composer is amending HEAD: the message was pre-filled and
     /// the commit will run with `--amend`.
@@ -69,7 +93,11 @@ impl Composer {
         Self {
             subject: String::new(),
             body: String::new(),
+            coauthors: String::new(),
             field: Field::Subject,
+            subject_cursor: None,
+            body_cursor: None,
+            coauthors_cursor: None,
             signoff: false,
             amend: false,
         }
@@ -78,17 +106,30 @@ impl Composer {
     /// Split a previous message: first line → subject, the rest (leading blank
     /// lines trimmed) → body. Used to pre-fill an amend.
     pub fn from_message(message: &str, amend: bool) -> Self {
-        let (subject, body) = match message.split_once('\n') {
-            Some((subject, body)) => (subject, body.trim_start_matches(['\n', '\r'])),
-            None => (message.trim_end_matches('\r'), ""),
-        };
+        let (subject, body) = split_message(message);
         Self {
-            subject: subject.trim_end_matches('\r').to_owned(),
-            body: body.trim_end_matches(['\n', '\r']).to_owned(),
+            subject,
+            body: body.to_owned(),
+            coauthors: String::new(),
             field: Field::Subject,
+            subject_cursor: None,
+            body_cursor: None,
+            coauthors_cursor: None,
             signoff: false,
             amend,
         }
+    }
+
+    /// Replace subject and body from a previous full commit message while
+    /// keeping amend/signoff/co-author toggles and clearing the carets.
+    pub fn fill_message(&mut self, message: &str) {
+        let (subject, body) = split_message(message);
+        self.subject = subject;
+        self.body = body.to_owned();
+        self.subject_cursor = None;
+        self.body_cursor = None;
+        self.coauthors_cursor = None;
+        self.field = Field::Subject;
     }
 
     /// The message that will be committed: subject, a blank line, body; trailing
@@ -96,13 +137,36 @@ impl Composer {
     pub fn message(&self) -> String {
         let subject = self.subject.trim_end();
         let body = self.body.trim_end();
-        if body.is_empty() {
+        let trailers: Vec<String> = self
+            .coauthors
+            .split([',', ';', '\n'])
+            .map(str::trim)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                if entry.to_ascii_lowercase().starts_with("co-authored-by:") {
+                    entry.to_owned()
+                } else {
+                    format!("Co-authored-by: {entry}")
+                }
+            })
+            .collect();
+        let mut out = if body.is_empty() {
             // Git strips nothing here, but a `-m` style message without a body
             // still ends in a newline; keep the shape stable for the caller.
             format!("{subject}\n")
         } else {
             format!("{subject}\n\n{body}")
+        };
+        if !trailers.is_empty() {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            if !body.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&trailers.join("\n"));
         }
+        out
     }
 
     /// A commit needs a subject; the app refuses to submit when this is true.
@@ -116,24 +180,26 @@ impl Composer {
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         match key.code {
             KeyCode::Esc => Action::Cancel,
-            // Inside a modal Esc is the cancel key. Ctrl+C also cancels because
-            // it is what the app uses for "quit" everywhere else, and a write
-            // that has not been submitted yet cannot be lost.
             KeyCode::Char('c' | 'C') if ctrl => Action::Cancel,
-            // Legacy terminals cannot send Ctrl+Enter as a distinct key; F5
-            // and Alt+Enter are the fallbacks that always arrive.
             KeyCode::Enter if ctrl || alt => Action::Submit,
             KeyCode::F(5) => Action::Submit,
+            KeyCode::Char('r' | 'R') if ctrl => Action::Recent,
+            KeyCode::Char('u' | 'U') if ctrl => {
+                self.clear_field();
+                Action::None
+            }
+            KeyCode::Char('w' | 'W') if ctrl => {
+                self.delete_previous_word();
+                Action::None
+            }
             KeyCode::Enter => {
-                // A subject must stay a single line, so Enter only ever changes
-                // fields; the body is where newlines are allowed.
-                self.field = match self.field {
-                    Field::Subject => Field::Body,
-                    Field::Body => {
-                        self.body.push('\n');
-                        Field::Body
-                    }
-                };
+                // A subject must stay a single line, so Enter moves through
+                // fields; only the body accepts a literal newline.
+                if self.field == Field::Body {
+                    self.insert_char('\n');
+                } else {
+                    self.field = self.field.next();
+                }
                 Action::None
             }
             KeyCode::Char('s' | 'S') if ctrl => {
@@ -148,58 +214,228 @@ impl Composer {
                 self.backspace();
                 Action::None
             }
+            KeyCode::Delete => {
+                self.delete_at_cursor();
+                Action::None
+            }
+            KeyCode::Left => {
+                self.move_cursor(-1);
+                Action::None
+            }
+            KeyCode::Right => {
+                self.move_cursor(1);
+                Action::None
+            }
+            KeyCode::Home => {
+                self.set_cursor(0);
+                Action::None
+            }
+            KeyCode::End => {
+                self.set_cursor(self.field_chars());
+                Action::None
+            }
             KeyCode::Tab => {
-                self.field = Field::Body;
+                self.field = self.field.next();
                 Action::None
             }
             KeyCode::BackTab => {
-                self.field = Field::Subject;
+                self.field = self.field.previous();
                 Action::None
             }
             KeyCode::Up | KeyCode::Down => {
-                self.field = match self.field {
-                    Field::Subject => Field::Body,
-                    Field::Body => Field::Subject,
+                self.field = if key.code == KeyCode::Down {
+                    self.field.next()
+                } else {
+                    self.field.previous()
                 };
                 Action::None
             }
             // Printable characters only: a control character would arrive as a
             // `Char` on some terminals and must never end up in the message.
             KeyCode::Char(ch) if !ctrl && !ch.is_control() => {
-                match self.field {
-                    Field::Subject => self.subject.push(ch),
-                    Field::Body => self.body.push(ch),
-                }
+                self.insert_char(ch);
                 Action::None
             }
             _ => Action::None,
         }
     }
 
-    fn backspace(&mut self) {
-        let target = match self.field {
-            Field::Subject => &mut self.subject,
-            Field::Body if !self.body.is_empty() => &mut self.body,
-            // An empty body delegates the key to the subject and moves the
-            // focus with it, so the caret never points at a field that did not
-            // just change.
-            Field::Body => {
-                self.field = Field::Subject;
-                &mut self.subject
-            }
+    fn cursor_of(&self) -> usize {
+        let chars = self.field_chars();
+        match self.field {
+            Field::Subject => self.subject_cursor,
+            Field::Body => self.body_cursor,
+            Field::Coauthors => self.coauthors_cursor,
+        }
+        .unwrap_or(chars)
+        .min(chars)
+    }
+
+    fn set_cursor(&mut self, index: usize) {
+        let chars = self.field_chars();
+        let index = Some(index.min(chars));
+        match self.field {
+            Field::Subject => self.subject_cursor = index,
+            Field::Body => self.body_cursor = index,
+            Field::Coauthors => self.coauthors_cursor = index,
+        }
+    }
+
+    fn move_cursor(&mut self, delta: isize) {
+        let next =
+            (self.cursor_of() as isize + delta).clamp(0, self.field_chars() as isize) as usize;
+        self.set_cursor(next);
+    }
+
+    pub fn field_cursor_chars(&self) -> usize {
+        self.cursor_of()
+    }
+
+    fn field_chars(&self) -> usize {
+        match self.field {
+            Field::Subject => self.subject.chars().count(),
+            Field::Body => self.body.chars().count(),
+            Field::Coauthors => self.coauthors.chars().count(),
+        }
+    }
+
+    fn byte_at(&self, field: Field, char_index: usize) -> usize {
+        let text = match field {
+            Field::Subject => &self.subject,
+            Field::Body => &self.body,
+            Field::Coauthors => &self.coauthors,
         };
-        target.pop();
+        text.char_indices()
+            .nth(char_index)
+            .map_or(text.len(), |(byte, _)| byte)
     }
 
-    /// The body line the caret sits on (always its last line, since editing is
-    /// append-only).
+    fn insert_char(&mut self, ch: char) {
+        let field = self.field;
+        let index = self.cursor_of();
+        let byte = self.byte_at(field, index);
+        let target = match field {
+            Field::Subject => &mut self.subject,
+            Field::Body => &mut self.body,
+            Field::Coauthors => &mut self.coauthors,
+        };
+        target.insert(byte, ch);
+        self.set_cursor(index + 1);
+    }
+
+    fn delete_at_cursor(&mut self) {
+        let field = self.field;
+        let index = self.cursor_of();
+        if index >= self.field_chars() {
+            return;
+        }
+        let start = self.byte_at(field, index);
+        let end = self.byte_at(field, index + 1);
+        let target = match field {
+            Field::Subject => &mut self.subject,
+            Field::Body => &mut self.body,
+            Field::Coauthors => &mut self.coauthors,
+        };
+        target.replace_range(start..end, "");
+        self.set_cursor(index);
+    }
+
+    fn clear_field(&mut self) {
+        match self.field {
+            Field::Subject => self.subject.clear(),
+            Field::Body => self.body.clear(),
+            Field::Coauthors => self.coauthors.clear(),
+        }
+        self.set_cursor(0);
+    }
+
+    fn delete_previous_word(&mut self) {
+        let field = self.field;
+        let index = self.cursor_of();
+        if index == 0 {
+            return;
+        }
+        let chars: Vec<char> = match field {
+            Field::Subject => self.subject.chars().collect(),
+            Field::Body => self.body.chars().collect(),
+            Field::Coauthors => self.coauthors.chars().collect(),
+        };
+        let mut start = index.min(chars.len());
+        while start > 0 && chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        while start > 0 && !chars[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let byte_start = self.byte_at(field, start);
+        let byte_end = self.byte_at(field, index.min(chars.len()));
+        let target = match field {
+            Field::Subject => &mut self.subject,
+            Field::Body => &mut self.body,
+            Field::Coauthors => &mut self.coauthors,
+        };
+        target.replace_range(byte_start..byte_end, "");
+        self.set_cursor(start);
+    }
+
+    fn backspace(&mut self) {
+        match self.field {
+            Field::Subject => {
+                if self.cursor_of() > 0 {
+                    self.move_cursor(-1);
+                    self.delete_at_cursor();
+                }
+            }
+            Field::Body => {
+                if !self.body.is_empty() && self.cursor_of() > 0 {
+                    self.move_cursor(-1);
+                    self.delete_at_cursor();
+                } else if self.body.is_empty() {
+                    // An empty body delegates the key to the subject and moves
+                    // the focus with it, so the caret never points at a field
+                    // that did not just change.
+                    self.field = Field::Subject;
+                    if self.cursor_of() > 0 {
+                        self.move_cursor(-1);
+                        self.delete_at_cursor();
+                    }
+                }
+            }
+            Field::Coauthors => {
+                if self.cursor_of() > 0 {
+                    self.move_cursor(-1);
+                    self.delete_at_cursor();
+                } else {
+                    self.field = Field::Body;
+                }
+            }
+        }
+    }
+
+    /// The body line the caret sits on, derived from the body character cursor.
     fn caret_line(&self) -> usize {
-        self.body.matches('\n').count()
+        let index = self
+            .body_cursor
+            .unwrap_or_else(|| self.body.chars().count());
+        self.body
+            .chars()
+            .take(index)
+            .filter(|ch| *ch == '\n')
+            .count()
     }
 
-    /// The last line of the body, i.e. the one the caret is on.
-    fn caret_text(&self) -> &str {
-        self.body.rsplit('\n').next().unwrap_or_default()
+    /// The body line and column (in characters) the caret is on.
+    fn caret_column(&self) -> usize {
+        let index = self
+            .body_cursor
+            .unwrap_or_else(|| self.body.chars().count());
+        let before: String = self.body.chars().take(index).collect();
+        before
+            .rsplit('\n')
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .count()
     }
 }
 
@@ -230,10 +466,15 @@ pub fn draw(
 
     draw_subject(frame, composer, theme, inner);
 
-    // subject row, one blank row, then the body, then the footer.
+    // subject row, one blank row, then the body, co-authors and the footer.
     let footer_y = inner.y + inner.height.saturating_sub(1);
     let body_top = inner.y.saturating_add(2);
-    let body_height = footer_y.saturating_sub(body_top);
+    let coauthor_y = footer_y.saturating_sub(1);
+    let body_height = if footer_y > body_top + 1 {
+        coauthor_y.saturating_sub(body_top)
+    } else {
+        footer_y.saturating_sub(body_top)
+    };
     let body_area = Rect {
         y: body_top,
         height: body_height,
@@ -264,8 +505,45 @@ pub fn draw(
         };
         frame.render_widget(Paragraph::new(footer_line(composer, theme, busy)), footer);
     }
+    if footer_y > body_top + 1 && coauthor_y >= body_top {
+        let active = composer.field == Field::Coauthors;
+        let prefix = if active { ACTIVE_PREFIX } else { IDLE_PREFIX };
+        let text = if composer.coauthors.is_empty() {
+            "Co-authors (optional, comma separated)"
+        } else {
+            composer.coauthors.as_str()
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(prefix, if active { theme.selected } else { theme.dim }),
+                Span::styled(
+                    text.to_owned(),
+                    if active {
+                        theme.selected
+                    } else if composer.coauthors.is_empty() {
+                        theme.faint
+                    } else {
+                        theme.path
+                    },
+                ),
+            ])),
+            Rect {
+                y: coauthor_y,
+                height: 1,
+                ..inner
+            },
+        );
+    }
 
-    place_caret(frame, composer, inner, body_top, body_height, scroll);
+    place_caret(
+        frame,
+        composer,
+        inner,
+        body_top,
+        body_height,
+        coauthor_y,
+        scroll,
+    );
 }
 
 fn draw_subject(frame: &mut Frame, composer: &Composer, theme: &Theme, inner: Rect) {
@@ -348,6 +626,18 @@ fn body_lines(composer: &Composer, theme: &Theme, caret_line: usize) -> Vec<Line
         .collect()
 }
 
+/// Split a commit message into its single-line subject and trimmed body.
+fn split_message(message: &str) -> (String, &str) {
+    let (subject, body) = match message.split_once('\n') {
+        Some((subject, body)) => (subject, body.trim_start_matches(['\n', '\r'])),
+        None => (message.trim_end_matches('\r'), ""),
+    };
+    (
+        subject.trim_end_matches('\r').to_owned(),
+        body.trim_end_matches(['\n', '\r']),
+    )
+}
+
 fn footer_line(composer: &Composer, theme: &Theme, busy: bool) -> Line<'static> {
     let signoff = if composer.signoff { "on" } else { "off" };
     let amend = if composer.amend { "yes" } else { "no" };
@@ -369,22 +659,30 @@ fn footer_line(composer: &Composer, theme: &Theme, busy: bool) -> Line<'static> 
     Line::from(spans)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn place_caret(
     frame: &mut Frame,
     composer: &Composer,
     inner: Rect,
     body_top: u16,
     body_height: u16,
+    coauthor_y: u16,
     scroll: usize,
 ) {
     // Text starts after the two-column marker, so the caret does too. The
     // width (not the byte length) matters: the marker is a multi-byte glyph.
     let base_x = inner.x.saturating_add(ACTIVE_PREFIX.width() as u16);
+    let before = |text: &str, index: usize| -> String { text.chars().take(index).collect() };
     let (x, y) = match composer.field {
-        Field::Subject => (
-            base_x.saturating_add(composer.subject.width() as u16),
-            inner.y,
-        ),
+        Field::Subject => {
+            let heading = before(
+                &composer.subject,
+                composer
+                    .subject_cursor
+                    .unwrap_or_else(|| composer.subject.chars().count()),
+            );
+            (base_x.saturating_add(heading.width() as u16), inner.y)
+        }
         Field::Body => {
             if body_height == 0 {
                 // No room to show the caret row; leaving it hidden beats
@@ -393,9 +691,18 @@ fn place_caret(
             }
             let row = composer.caret_line().saturating_sub(scroll);
             (
-                base_x.saturating_add(composer.caret_text().width() as u16),
+                base_x.saturating_add(composer.caret_column() as u16),
                 body_top.saturating_add(u16::try_from(row).unwrap_or(u16::MAX)),
             )
+        }
+        Field::Coauthors => {
+            let heading = before(
+                &composer.coauthors,
+                composer
+                    .coauthors_cursor
+                    .unwrap_or_else(|| composer.coauthors.chars().count()),
+            );
+            (base_x.saturating_add(heading.width() as u16), coauthor_y)
         }
     };
 

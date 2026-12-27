@@ -1,4 +1,4 @@
- repo — main                                    ⌕ main — repo                                    origin/main  ● watched
+ repo — main                                  ⌕ main — repo                                  origin/main  ○ not watched
  changes  history  branches  stash  merge  graph                                                                       ⚙
 ────────────────────────────━━━━━━━─────────────────────────────────────────────────────────────────────────────────────
 ▌ stash@{0}                    ▐   notes.txt ·  stash@{0}   Ln 1/1                                             +1 split
@@ -37,4 +37,4 @@
                                ·
                                ·
                                ·
-stash@{0}   esc list  j/k file  | layout  q quit
+stash@{0}   esc list  j/k file  A apply file  y copy file patch  | layout  q quit

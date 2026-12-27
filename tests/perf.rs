@@ -124,11 +124,15 @@ fn first_paint_and_scrolling_stay_inside_the_budget() {
     let cli = Cli {
         path: fixture.root.clone(),
         frame: true,
+        json: false,
         keys: None,
         color: Some(ColorMode::Never),
         no_syntax: false,
         config: None,
         no_config: true,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     let mut app = App::new(repo, &cli).expect("app");
     app.diff_layout = DiffLayout::Split;

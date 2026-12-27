@@ -621,6 +621,7 @@ dependencies = [
  "notify",
  "ratatui",
  "serde",
+ "serde_json",
  "similar",
  "syntect",
  "tempfile",

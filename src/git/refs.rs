@@ -573,6 +573,16 @@ impl Repo {
     }
 
     /// Configured remotes, in `git remote -v` order.
+    /// HTTPS web base URL of the origin (or first) remote, for commit/MR links.
+    pub fn web_base(&self) -> Option<String> {
+        let remotes = self.remotes().ok()?;
+        let remote = remotes
+            .iter()
+            .find(|remote| remote.name == "origin")
+            .or_else(|| remotes.first())?;
+        Some(normalise_remote_url(&remote.url))
+    }
+
     pub fn remotes(&self) -> Result<Vec<Remote>, RepoError> {
         let text = self.git().run_text(&["remote", "-v"])?;
         Ok(parse_remotes(&text))
@@ -802,4 +812,21 @@ fn git_exit(args: &[&str], output: &Output) -> RepoError {
         code: output.status.code(),
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
     })
+}
+
+fn normalise_remote_url(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let url = url.strip_suffix(".git").unwrap_or(url);
+    if let Some(rest) = url.strip_prefix("git@")
+        && let Some((host, path)) = rest.split_once(':')
+    {
+        return format!("https://{host}/{path}");
+    }
+    if let Some(rest) = url.strip_prefix("ssh://") {
+        let rest = rest.split_once('@').map_or(rest, |(_, after)| after);
+        if let Some((host, path)) = rest.split_once('/') {
+            return format!("https://{host}/{path}");
+        }
+    }
+    url.to_owned()
 }

@@ -78,6 +78,12 @@ pub enum Op {
     },
     /// Drop the last commit but keep its content staged (`git reset --soft`).
     UndoCommit,
+    /// Restore the last soft-undone commit after verifying HEAD and index.
+    RedoCommit {
+        oid: String,
+        expected_head: Option<String>,
+        expected_index: String,
+    },
     /// Leave the branch: move HEAD to a commit without a branch.
     CheckoutDetached(String),
     CheckoutBranch(String),
@@ -154,6 +160,34 @@ pub enum Op {
         oid: String,
         message: String,
     },
+    /// Edit a stash's message by storing the same commit under a new one.
+    RenameStash {
+        reference: String,
+        oid: String,
+        message: String,
+    },
+    /// Apply one file's patch from a stash peek to index + worktree.
+    ApplyStashFile {
+        path: String,
+        patch: String,
+    },
+    /// Create and switch to a branch from a stash, restoring its changes.
+    StashBranch {
+        name: String,
+        reference: String,
+    },
+    SubmoduleUpdate {
+        path: String,
+    },
+    SubmoduleSync {
+        path: String,
+    },
+    CherryPickMany(Vec<String>),
+    RevertMany(Vec<String>),
+    /// Squash HEAD into its parent (`keep_message` = fixup keeps parent's).
+    SquashHead {
+        keep_message: bool,
+    },
     /// Finish the merge/rebase/cherry-pick/revert that left conflicts behind.
     Continue,
     /// Throw the whole operation away and go back to where it started.
@@ -213,6 +247,7 @@ impl Op {
                 }
             }
             Self::UndoCommit => "undo last commit".to_owned(),
+            Self::RedoCommit { .. } => "redo last undo".to_owned(),
             Self::CheckoutDetached(rev) => format!("check out {}", truncate(rev, 40)),
             Self::CheckoutBranch(branch) => format!("switch to {branch}"),
             Self::CreateBranch { name, at } => {
@@ -277,6 +312,26 @@ impl Op {
             }
             Self::StashDrop(reference) => format!("drop {reference}"),
             Self::RestoreStash { .. } => "restore the dropped stash".to_owned(),
+            Self::RenameStash {
+                reference, message, ..
+            } => {
+                format!("rename {reference} to {message}")
+            }
+            Self::ApplyStashFile { path, .. } => format!("apply stash file {path}"),
+            Self::StashBranch { name, reference } => {
+                format!("branch {name} from {reference}")
+            }
+            Self::SubmoduleUpdate { path } => format!("update submodule {path}"),
+            Self::SubmoduleSync { path } => format!("sync submodule {path}"),
+            Self::CherryPickMany(oids) => format!("cherry-pick {} commits", oids.len()),
+            Self::RevertMany(oids) => format!("revert {} commits", oids.len()),
+            Self::SquashHead { keep_message } => {
+                if *keep_message {
+                    "fixup HEAD into its parent".to_owned()
+                } else {
+                    "squash HEAD into its parent".to_owned()
+                }
+            }
             Self::Continue => "continue the operation".to_owned(),
             Self::Abort => "abort the operation".to_owned(),
             Self::QuitOperation => "quit the rebase".to_owned(),
@@ -361,6 +416,13 @@ impl Op {
                 let oid = repo.undo_commit().map_err(display)?;
                 Ok(format!("undid commit {oid}, changes are staged"))
             }
+            Self::RedoCommit {
+                oid,
+                expected_head,
+                expected_index,
+            } => repo
+                .redo_commit(oid, expected_head.as_deref(), expected_index)
+                .map_err(display),
             Self::CheckoutDetached(rev) => repo.checkout_detached(rev).map_err(display),
             Self::CheckoutBranch(branch) => repo.checkout_branch(branch).map_err(display),
             Self::CreateBranch { name, at } => repo.create_branch(name, at).map_err(display),
@@ -399,6 +461,20 @@ impl Op {
             Self::RestoreStash { oid, message } => {
                 repo.restore_stash(oid, message).map_err(display)
             }
+            Self::RenameStash {
+                reference,
+                oid,
+                message,
+            } => repo.rename_stash(reference, oid, message).map_err(display),
+            Self::ApplyStashFile { patch, .. } => repo.apply_index(patch).map_err(display),
+            Self::StashBranch { name, reference } => {
+                repo.stash_branch(name, reference).map_err(display)
+            }
+            Self::SubmoduleUpdate { path } => repo.update_submodule(path).map_err(display),
+            Self::SubmoduleSync { path } => repo.sync_submodule(path).map_err(display),
+            Self::CherryPickMany(oids) => repo.cherry_pick_many(oids).map_err(display),
+            Self::RevertMany(oids) => repo.revert_many(oids).map_err(display),
+            Self::SquashHead { keep_message } => repo.squash_head(*keep_message).map_err(display),
             Self::Continue => repo.continue_operation().map_err(display),
             Self::Abort => repo.abort_operation().map_err(display),
             Self::QuitOperation => repo.quit_operation().map_err(display),

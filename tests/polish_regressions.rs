@@ -68,11 +68,15 @@ impl Fixture {
         Cli {
             path: self.root.clone(),
             frame: true,
+            json: false,
             keys: keys.map(str::to_owned),
             color: Some(ColorMode::Never),
             no_syntax: true,
             config,
             no_config,
+            repo: None,
+            init: false,
+            clone_url: None,
         }
     }
 
@@ -383,11 +387,15 @@ fn composer_highlights_the_active_field_before_typing() {
     let cli = Cli {
         path: f.root.clone(),
         frame: false,
+        json: false,
         keys: None,
         color: Some(ColorMode::Always),
         no_syntax: true,
         config: None,
         no_config: true,
+        repo: None,
+        init: false,
+        clone_url: None,
     };
     let mut app = App::new(Repo::discover(&f.root).expect("repo"), &cli).expect("app");
     app.handle_key(key(KeyCode::Char('c')));

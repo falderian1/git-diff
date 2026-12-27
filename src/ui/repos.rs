@@ -28,7 +28,8 @@ fn parent(path: &std::path::Path) -> String {
 pub fn draw(frame: &mut Frame, app: &mut App, selected: usize, area: Rect) {
     let theme = app.theme;
     let width = area.width.saturating_sub(8).min(78);
-    let height = (app.recent_repos.len() as u16 + 5)
+    let total_rows = app.recent_repos.len() + app.submodules.len() + 4;
+    let height = (total_rows as u16 + 5)
         .min(area.height.saturating_sub(4).max(3))
         .min(area.height);
     let panel = Rect {
@@ -43,7 +44,7 @@ pub fn draw(frame: &mut Frame, app: &mut App, selected: usize, area: Rect) {
         .border_style(theme.dim)
         .style(theme.panel)
         .title(Span::styled(
-            " repositories  ·  ctrl+o  ·  esc closes ",
+            " repositories  ·  repo tabs + submodules  ·  ctrl+o  ·  esc closes ",
             theme.path,
         ));
     let inner = block.inner(panel);
@@ -56,16 +57,26 @@ pub fn draw(frame: &mut Frame, app: &mut App, selected: usize, area: Rect) {
         crate::app::MouseAction::CloseOverlay,
     ));
 
-    let rows = inner.height.saturating_sub(2) as usize;
-    let start = selected.saturating_sub(rows.saturating_sub(1));
-    let mut lines = Vec::new();
+    let rows = inner.height.saturating_sub(1) as usize;
+    let repo_count = app.recent_repos.len();
+    let total = repo_count + app.submodules.len();
+    let start = if rows == 0 {
+        0
+    } else {
+        selected.saturating_sub(rows.saturating_sub(1))
+    };
+    let mut all_lines: Vec<Line<'static>> = Vec::new();
+    all_lines.push(Line::from(Span::styled(
+        " repo tabs",
+        theme.group.add_modifier(Modifier::BOLD),
+    )));
     if app.recent_repos.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  no repositories remembered yet",
+        all_lines.push(Line::from(Span::styled(
+            "   no repositories remembered yet",
             theme.dim,
         )));
     }
-    for (index, path) in app.recent_repos.iter().enumerate().skip(start).take(rows) {
+    for (index, path) in app.recent_repos.iter().enumerate() {
         let active = index == selected;
         let is_current = *path == app.current_repo;
         let marker = if is_current {
@@ -99,24 +110,75 @@ pub fn draw(frame: &mut Frame, app: &mut App, selected: usize, area: Rect) {
                 theme.dim,
             ));
         }
-        lines.push(Line::from(spans).style(theme.panel));
-        app.mouse_hits.push((
-            Rect {
-                x: inner.x,
-                y: inner.y + (index - start) as u16,
-                width: inner.width,
-                height: 1,
-            },
-            crate::app::MouseAction::OverlayRow(index),
-        ));
+        all_lines.push(Line::from(spans).style(theme.panel));
     }
-    frame.render_widget(Paragraph::new(lines).style(theme.panel), inner);
+    all_lines.push(Line::from(Span::styled(
+        " submodules",
+        theme.group.add_modifier(Modifier::BOLD),
+    )));
+    if app.submodules.is_empty() {
+        all_lines.push(Line::from(Span::styled(
+            "   no submodules in this repository",
+            theme.dim,
+        )));
+    }
+    for (offset, sub) in app.submodules.iter().enumerate() {
+        let index = repo_count + offset;
+        let active = index == selected;
+        let (glyph, label) = match sub.status {
+            '+' => ('+', "different commit"),
+            '-' => ('-', "not initialised"),
+            'U' => ('!', "conflict"),
+            _ => ('✓', "in sync"),
+        };
+        let mut spans = vec![
+            Span::styled(
+                format!(" {} ", if active { "›" } else { " " }),
+                if active { theme.selected } else { theme.dim },
+            ),
+            Span::styled(format!("{glyph} "), theme.modified),
+            Span::styled(
+                sub.path.clone(),
+                if active { theme.selected } else { theme.path },
+            ),
+            Span::styled(
+                format!("  {} {}", crate::history::short(&sub.oid), label),
+                theme.dim,
+            ),
+        ];
+        if active {
+            spans = spans
+                .into_iter()
+                .map(|span| Span::styled(span.content, span.style.patch(theme.selected)))
+                .collect();
+        }
+        all_lines.push(Line::from(spans).style(theme.panel));
+    }
+    let visible: Vec<Line<'static>> = all_lines.into_iter().skip(start).take(rows).collect();
+    frame.render_widget(Paragraph::new(visible).style(theme.panel), inner);
+    for row in 0..rows.min(total) {
+        let index = start + row;
+        if index < total {
+            app.mouse_hits.push((
+                Rect {
+                    x: inner.x,
+                    y: inner.y + row as u16,
+                    width: inner.width,
+                    height: 1,
+                },
+                crate::app::MouseAction::OverlayRow(index),
+            ));
+        }
+    }
 
-    let footer = format!(
-        " ↑↓ select · enter switch · {}/{} · esc closes",
-        app.recent_repos.len().min(selected.saturating_add(1)),
-        app.recent_repos.len()
-    );
+    let footer = match &app.notice {
+        Some(notice) => truncate(notice, inner.width as usize),
+        None => format!(
+            " ↑↓ select · enter switch/open · d remove recent · u update · s sync · {}/{} · esc closes",
+            total.min(selected.saturating_add(1)),
+            total
+        ),
+    };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
             truncate(&footer, inner.width as usize),

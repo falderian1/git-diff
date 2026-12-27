@@ -25,6 +25,21 @@ pub struct Session {
     pub open_diff: Option<String>,
     pub staged: bool,
     pub diff_row: usize,
+    /// Commit selected in History/Graph, by oid so a refresh can find it again.
+    pub selected_commit: Option<String>,
+    pub zoomed: bool,
+    /// Scroll offsets across restart for the places that keep one.
+    pub diff_offset: usize,
+    pub list_offset: usize,
+    pub history_offset: usize,
+    pub branches_offset: usize,
+    pub stash_offset: usize,
+    /// Unfinished commit message, restored across switches and restarts.
+    pub draft_subject: Option<String>,
+    pub draft_body: Option<String>,
+    pub draft_coauthors: Option<String>,
+    pub draft_signoff: bool,
+    pub draft_amend: bool,
 }
 
 fn path(explicit: Option<&Path>) -> Option<PathBuf> {
@@ -173,6 +188,74 @@ pub fn remember_recent(repos: &mut Vec<PathBuf>, path: PathBuf) {
     repos.truncate(12);
 }
 
+/// Open workspace tabs, in sidebar order.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceTabs {
+    pub tabs: Vec<String>,
+}
+
+fn workspace_path(explicit: Option<&Path>) -> Option<PathBuf> {
+    crate::config::path(explicit).map(|config| config.with_file_name("workspace.toml"))
+}
+
+pub fn load_workspace(explicit: Option<&Path>) -> Vec<PathBuf> {
+    let Some(path) = workspace_path(explicit) else {
+        return Vec::new();
+    };
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| toml::from_str::<WorkspaceTabs>(&text).ok())
+        .map(|workspace| {
+            workspace
+                .tabs
+                .into_iter()
+                .map(|path| {
+                    let path = PathBuf::from(path);
+                    std::fs::canonicalize(&path).unwrap_or(path)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn save_workspace(explicit: Option<&Path>, tabs: &[PathBuf]) -> Result<(), String> {
+    let Some(path) = workspace_path(explicit) else {
+        return Ok(());
+    };
+    let workspace = WorkspaceTabs {
+        tabs: tabs
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+    };
+    let text = toml::to_string_pretty(&workspace)
+        .map_err(|err| format!("cannot render workspace tabs ({err})"))?;
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .map_err(|err| format!("cannot create {} ({err})", parent.display()))?;
+    }
+    std::fs::write(&path, text)
+        .map_err(|err| format!("cannot write {} ({err})", path.display()))?;
+    Ok(())
+}
+
+/// Add `path` to the workspace tabs without duplicating or reordering it.
+pub fn remember_workspace(tabs: &mut Vec<PathBuf>, path: PathBuf) {
+    let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+    if tabs.iter().any(|existing| {
+        let existing_canonical =
+            std::fs::canonicalize(existing).unwrap_or_else(|_| existing.clone());
+        existing_canonical == canonical
+    }) {
+        return;
+    }
+    tabs.push(canonical);
+    tabs.truncate(12);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -188,6 +271,7 @@ mod tests {
             open_diff: Some("src/main.rs".to_owned()),
             staged: false,
             diff_row: 12,
+            ..Session::default()
         };
         let text = toml::to_string_pretty(&session).expect("session serialises");
         assert_eq!(toml::from_str::<Session>(&text).expect("parses"), session);
@@ -205,5 +289,26 @@ mod tests {
         assert_eq!(repos.len(), 2);
         save_recent(Some(&config), &repos).expect("save");
         assert_eq!(load_recent(Some(&config)), repos);
+    }
+
+    #[test]
+    fn workspace_tabs_round_trip_and_deduplicate() {
+        let dir = std::env::temp_dir().join(format!("git-diff-workspace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let config = dir.join("config.toml");
+        let mut tabs = vec![PathBuf::from("/tmp/a"), PathBuf::from("/tmp/b")];
+        remember_workspace(&mut tabs, PathBuf::from("/tmp/b"));
+        remember_workspace(&mut tabs, PathBuf::from("/tmp/c"));
+        assert_eq!(
+            tabs,
+            vec![
+                PathBuf::from("/tmp/a"),
+                PathBuf::from("/tmp/b"),
+                PathBuf::from("/tmp/c")
+            ]
+        );
+        save_workspace(Some(&config), &tabs).expect("save");
+        assert_eq!(load_workspace(Some(&config)), tabs);
     }
 }

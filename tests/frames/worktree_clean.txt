@@ -1,4 +1,4 @@
- repo — main                                          ⌕ main — repo                                           ● watched
+ repo — main                                        ⌕ main — repo                                         ○ not watched
  changes  history  branches  stash  merge  graph                                                                       ⚙
 ━━━━━━━━━───────────────────────────────────────────────────────────────────────────────────────────────────────────────
  SOURCE CONTROL                      ⟳
